@@ -204,6 +204,125 @@ struct Item {
     kind: Kind,
 }
 
+/// The items, in a slab (as FreeBSD's `workitem_alloc` takes them from a
+/// zone): an id is a slot's index and the slot's generation, so a look-up
+/// is an index, where a hash map hashed, probed, and moved each item into
+/// a table slot. A stale id (its item done and the slot reused) finds a
+/// newer generation and nothing. The slots come in fixed chunks, so no
+/// allocation grows with the number of items (a ring indexed by id grew
+/// to one of 32 MiB behind a long-lived item, and failed).
+#[derive(Debug, Default)]
+struct Items {
+    chunks: Vec<alloc::boxed::Box<[ItemSlot]>>,
+    free: Vec<u32>,
+    len: usize,
+}
+
+#[derive(Debug, Default)]
+struct ItemSlot {
+    /// Starts at 1: no id is `Id(0)`, the bound searches start from.
+    generation: u32,
+    item: Option<Item>,
+}
+
+const ITEM_CHUNK: usize = 1024;
+
+impl Items {
+    fn split(id: Id) -> (u32, usize) {
+        let generation = u32::try_from(id.0 >> 32).unwrap_or(0);
+        let index = usize::try_from(id.0 & 0xffff_ffff).unwrap_or(usize::MAX);
+        (generation, index)
+    }
+
+    fn slot(&self, index: usize) -> Option<&ItemSlot> {
+        self.chunks.get(index / ITEM_CHUNK)?.get(index % ITEM_CHUNK)
+    }
+
+    fn slot_mut(&mut self, index: usize) -> Option<&mut ItemSlot> {
+        self.chunks
+            .get_mut(index / ITEM_CHUNK)?
+            .get_mut(index % ITEM_CHUNK)
+    }
+
+    fn get(&self, id: &Id) -> Option<&Item> {
+        let (generation, index) = Self::split(*id);
+        self.slot(index)
+            .filter(|s| s.generation == generation)?
+            .item
+            .as_ref()
+    }
+
+    fn get_mut(&mut self, id: &Id) -> Option<&mut Item> {
+        let (generation, index) = Self::split(*id);
+        self.slot_mut(index)
+            .filter(|s| s.generation == generation)?
+            .item
+            .as_mut()
+    }
+
+    fn contains_key(&self, id: &Id) -> bool {
+        self.get(id).is_some()
+    }
+
+    /// Holds `item`; its id.
+    fn add(&mut self, item: Item) -> Id {
+        let index = match self.free.pop() {
+            Some(i) => i as usize,
+            None => {
+                let index = self.chunks.len() * ITEM_CHUNK;
+                let chunk: Vec<ItemSlot> = (0..ITEM_CHUNK).map(|_| ItemSlot::default()).collect();
+                self.chunks.push(chunk.into_boxed_slice());
+                // The rest of the new chunk, lowest taken first.
+                self.free.extend(
+                    (index + 1..index + ITEM_CHUNK)
+                        .rev()
+                        .filter_map(|i| u32::try_from(i).ok()),
+                );
+                index
+            }
+        };
+        let Some(slot) = self.slot_mut(index) else {
+            unreachable!("a free index has a slot");
+        };
+        slot.generation = slot.generation.wrapping_add(1).max(1);
+        slot.item = Some(item);
+        let generation = slot.generation;
+        self.len += 1;
+        Id((u64::from(generation) << 32) | index as u64)
+    }
+
+    fn remove(&mut self, id: &Id) -> Option<Item> {
+        let (generation, index) = Self::split(*id);
+        let slot = self
+            .slot_mut(index)
+            .filter(|s| s.generation == generation)?;
+        let item = slot.item.take()?;
+        self.len -= 1;
+        self.free.push(u32::try_from(index).unwrap_or(u32::MAX));
+        Some(item)
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The items held, for a log.
+    fn iter(&self) -> impl Iterator<Item = (Id, &Item)> {
+        self.chunks.iter().enumerate().flat_map(|(c, chunk)| {
+            chunk.iter().enumerate().filter_map(move |(i, s)| {
+                let index = (c * ITEM_CHUNK + i) as u64;
+                s.item
+                    .as_ref()
+                    .map(|it| (Id((u64::from(s.generation) << 32) | index), it))
+            })
+        })
+    }
+}
+
 /// An inode with dependencies.
 #[derive(Debug, Default)]
 struct InodeDep {
@@ -252,8 +371,7 @@ const SECTOR: u64 = 512;
 pub struct Deps {
     sb: Superblock,
     seq: u64,
-    next: u64,
-    items: IntMap<Id, Item>,
+    items: Items,
     /// How many of `items` are of each kind ([`Kind::index`]).
     counts: [usize; 4],
     buf_watch: IntMap<u64, Vec<(Stamp, Id)>>,
@@ -289,8 +407,7 @@ impl Deps {
         Self {
             sb: sb.clone(),
             seq: 0,
-            next: 0,
-            items: IntMap::new(),
+            items: Items::default(),
             counts: [0; 4],
             buf_watch: IntMap::new(),
             item_watch: IntMap::new(),
@@ -334,16 +451,11 @@ impl Deps {
     }
 
     fn add(&mut self, kind: Kind, waits: &[Wait]) -> Id {
-        self.next += 1;
-        let id = Id(self.next);
         self.counts[kind.index()] += 1;
-        self.items.insert(
-            id,
-            Item {
-                waits: Vec::new(),
-                kind,
-            },
-        );
+        let id = self.items.add(Item {
+            waits: Vec::new(),
+            kind,
+        });
         for &w in waits {
             self.add_wait(id, w);
         }
@@ -1339,7 +1451,7 @@ impl Deps {
     pub fn describe(&self) -> alloc::string::String {
         use core::fmt::Write;
         let mut out = alloc::string::String::new();
-        for (id, item) in &self.items {
+        for (id, item) in self.items.iter() {
             let _ = writeln!(out, "{id:?}: {:?} waits {:?}", item.kind, item.waits);
         }
         let _ = writeln!(out, "slots {:?}", self.slots);
