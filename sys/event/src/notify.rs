@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering, fence};
 use sched::WaitQueue;
 
 use abi::event::{EV_EOF, EV_ONESHOT};
-use sync::SpinLock;
+use sync::PreemptLock;
 
 use crate::kqueue::{Knote, Kqueue};
 
@@ -98,7 +98,7 @@ pub struct Notify {
     changes: AtomicU32,
     /// How the last spins went ([`Notify::may_spin`]).
     spin_missed: AtomicU8,
-    inner: SpinLock<Inner>,
+    inner: PreemptLock<Inner>,
     /// Threads blocked on the object itself (`sbwait`'s sleep on the
     /// buffer, FreeBSD's sleepqueue keyed by `&sb_acc`): no poller to
     /// make or register, no list to take; a notification wakes the queue.
@@ -135,7 +135,7 @@ impl Notify {
             armed: AtomicBool::new(false),
             changes: AtomicU32::new(0),
             spin_missed: AtomicU8::new(0),
-            inner: SpinLock::new(Inner {
+            inner: PreemptLock::new(Inner {
                 knotes: Vec::new(),
                 pollers: Pollers::new(),
             }),

@@ -13,7 +13,7 @@ use abi::event::{
     EV_ADD, EV_CLEAR, EV_DELETE, EV_DISABLE, EV_DISPATCH, EV_DROP, EV_ENABLE, EV_FLAG1, EV_FLAG2,
     EV_FORCEONESHOT, EV_KEEPUDATA, EV_ONESHOT, EVFILT_PROC, Kevent,
 };
-use sync::{SpinGuard, SpinLock};
+use sync::{PreemptLock, PreemptLockGuard};
 
 use crate::notify::{Notify, Wake};
 
@@ -189,7 +189,7 @@ impl core::fmt::Debug for Knote {
 /// A kqueue's lock, held.
 struct Held<'a> {
     kq: &'a Kqueue,
-    st: SpinGuard<'a, State>,
+    st: PreemptLockGuard<'a, State>,
 }
 
 impl Knote {
@@ -300,7 +300,7 @@ struct State {
 pub struct Kqueue {
     /// `KQ_LOCK`: the queue, the index, and every knote's status and
     /// note.
-    st: SpinLock<State>,
+    st: PreemptLock<State>,
     /// Knotes queued (`kq_count`), for polling and `EVFILT_READ` on it.
     count: AtomicUsize,
     /// The threads scanning it, waiting for an event.
@@ -331,7 +331,7 @@ impl Kqueue {
     /// An empty kqueue; `wake` wakes the threads waiting in its scans.
     pub fn new(wake: Box<dyn Wake>) -> Arc<Self> {
         Arc::new(Self {
-            st: SpinLock::new(State {
+            st: PreemptLock::new(State {
                 queue: VecDeque::new(),
                 fds: Vec::new(),
                 other: BTreeMap::new(),
