@@ -383,6 +383,8 @@ pub(crate) fn set_realtime(unix_ns: u64) {
     }
     let now = to_ns(uptime());
     windup(Some(from_ns(unix_ns.saturating_sub(now))));
+    // The coarse time of day follows a step at once.
+    crate::fs::coarse_refresh();
 }
 
 /// Allocates the page, publishes the time keeping, and starts the windup

@@ -69,6 +69,34 @@ pub(crate) fn now() -> Timespec {
     }
 }
 
+/// The time of day as a statistics tick or a CPU coming out of idle last
+/// read it, in nanoseconds since the epoch (0 before the first).
+static COARSE_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Takes the time of day for [`now_coarse`] (from each statistics tick of
+/// a busy CPU, and as a CPU leaves idle: FreeBSD's `tc_windup` from
+/// `hardclock`, which a tickless CPU catches up on waking).
+pub(crate) fn coarse_refresh() {
+    let t = now();
+    let ns = t.tv_sec.cast_unsigned() * 1_000_000_000 + t.tv_nsec.cast_unsigned();
+    COARSE_NS.store(ns, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The time of day to within a statistics period (FreeBSD's
+/// `getnanotime`, a tick's precision), without reading the counter: for
+/// time stamps whose precision nobody needs, as a pipe's (`pipe_timestamp`:
+/// "the higher precision is unnecessary").
+pub(crate) fn now_coarse() -> Timespec {
+    let ns = COARSE_NS.load(core::sync::atomic::Ordering::Relaxed);
+    if ns == 0 {
+        return now();
+    }
+    Timespec {
+        tv_sec: (ns / 1_000_000_000).cast_signed(),
+        tv_nsec: (ns % 1_000_000_000).cast_signed(),
+    }
+}
+
 /// Whether [`cred`] holds privilege `p` (`priv_check`, `EPERM` if not),
 /// taking no reference to it; kernel threads hold every privilege.
 pub(crate) fn priv_check(p: crate::cred::Priv) -> Result<(), Errno> {

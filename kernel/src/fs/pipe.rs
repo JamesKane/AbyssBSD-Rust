@@ -256,7 +256,7 @@ fn pair_with(notify: Option<&Arc<Notify>>) -> (End, End) {
             Channel::new(SMALL_PIPE_SIZE, n()),
         ],
         ino: [ino, ino + 1],
-        ctime: super::now(),
+        ctime: super::now_coarse(),
         named: notify.is_some(),
     });
     (
@@ -311,7 +311,7 @@ impl End {
                         ch.outgoing.store(false, Ordering::Release);
                     }
                     let n = n?;
-                    r.atime = super::now();
+                    r.atime = super::now_coarse();
                     ch.len.store(r.len, Ordering::Release);
                     let wanted = core::mem::take(&mut r.want_write);
                     drop(r);
@@ -390,7 +390,7 @@ impl End {
                         ch.incoming.store(false, Ordering::Release);
                     }
                     let n = n?;
-                    r.mtime = super::now();
+                    r.mtime = super::now_coarse();
                     ch.len.store(r.len, Ordering::Release);
                     let wanted = core::mem::take(&mut r.want_read);
                     r.want_write |= uio.resid() != 0 && !nonblock;

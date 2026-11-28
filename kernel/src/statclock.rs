@@ -97,6 +97,7 @@ pub(crate) fn resume() {
         return;
     };
     let now = crate::time::now_ns();
+    crate::fs::coarse_refresh();
     let missed = passed(cpu, now);
     CP_TIME[cpu][CP_IDLE].fetch_add(missed, Ordering::Relaxed);
     ARMED[cpu].store(true, Ordering::Relaxed);
@@ -133,6 +134,7 @@ fn tick(cpu: usize, _: &IrqCx) {
         TickState::Idle => CP_IDLE,
     };
     let now = crate::time::now_ns();
+    crate::fs::coarse_refresh();
     let runs = match passed(cpu, now) {
         // A hair early (the timer rounds): the point it was armed for.
         0 => {
