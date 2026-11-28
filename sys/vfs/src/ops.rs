@@ -103,7 +103,7 @@ fn attr_of(s: &Sleepable, st: &State) -> Result<Attr, Errno> {
 /// (`VOP_ACCESS`).
 fn access_st(s: &Sleepable, v: &Vnode, st: &State, cred: &Cred, want: u32) -> Result<(), Errno> {
     let node = st.live()?.node();
-    crate::acl::access_locked(s, v, node, &node.attr(s), cred, want)
+    crate::acl::access_locked(s, v, node, &node.perm(s), cred, want)
 }
 
 fn read_only(dir: &Vnode) -> Result<(), Errno> {

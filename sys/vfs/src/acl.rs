@@ -410,7 +410,7 @@ pub fn access(s: &Sleepable, v: &Vnode, cred: &Cred, want: u32) -> Result<(), Er
     }
     let st = v.read(s);
     let node = st.live()?.node();
-    access_locked(s, v, node, &node.attr(s), cred, want)
+    access_locked(s, v, node, &node.perm(s), cred, want)
 }
 
 /// `access`, for `v` locked, its node `node` with attributes `a`.
@@ -418,7 +418,7 @@ pub(crate) fn access_locked(
     s: &Sleepable,
     v: &Vnode,
     node: &dyn Node,
-    a: &Attr,
+    a: &crate::node::Perm,
     cred: &Cred,
     want: u32,
 ) -> Result<(), Errno> {
@@ -437,7 +437,7 @@ pub(crate) fn access_locked(
         acl.sync_from_mode(a.mode);
         return acl.access(v.kind(), a.uid, a.gid, cred, want);
     }
-    ops::access(a, v.kind(), cred, want)
+    ops::access_perm(a, v.kind(), cred, want)
 }
 
 /// Which kind of ACL a mount keeps: `EOPNOTSUPP` for none, `EINVAL` for
