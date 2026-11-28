@@ -2283,12 +2283,49 @@ suite_p7(const char *peer)
 }
 #endif /* UB_P6 */
 
+/*
+ * clock CPU...: each CPU's clock in MHz, from a chain of dependent adds
+ * (one a cycle) timed by the system clock, the same way on both kernels;
+ * perf-run.sh checks the pin with it, as dev.cpu.0.freq can read the
+ * pinned level while the package boosts.
+ */
+static int
+ub_clock(int argc, char **argv)
+{
+	const uint64_t n = 200000000;
+
+	for (int a = 2; a < argc; a++) {
+		int cpu = (int)strtol(argv[a], NULL, 10);
+		cpuset_t set;
+		uint64_t x = 0, t;
+
+		CPU_ZERO(&set);
+		CPU_SET(cpu, &set);
+		if (cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1,
+		    sizeof(set), &set) != 0)
+			die("cpuset_setaffinity");
+		t = now();
+		for (uint64_t i = 0; i < n; i++)
+#if defined(__aarch64__)
+			__asm__ volatile("add %0, %0, #1" : "+r"(x));
+#else
+			__asm__ volatile("add $1, %0" : "+r"(x));
+#endif
+		t = now() - t;
+		printf("kbench env clock cpu%d=%llu\n", cpu,
+		    (unsigned long long)(n * 1000 / t));
+	}
+	return (0);
+}
+
 int
 main(int argc, char **argv)
 {
 	self = argv[0];
 	if (argc >= 2 && strcmp(argv[1], "exit") == 0)
 		return (0);
+	if (argc >= 3 && strcmp(argv[1], "clock") == 0)
+		return (ub_clock(argc, argv));
 	if (argc == 5 && strcmp(argv[1], "chain") == 0)
 		return (exec_chain(argv));
 #ifdef UB_P6

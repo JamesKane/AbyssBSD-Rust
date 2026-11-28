@@ -1,0 +1,68 @@
+perf on the Ryzen 9 7900X / X870E: AbyssBSD e525136 vs FreeBSD 15.1-RELEASE GENERIC (stock)
+3 FreeBSD runs, 3 AbyssBSD runs; FreeBSD 15.1 userland on both
+
+freebsd: side=freebsd ident=GENERIC 15.1-RELEASE
+freebsd: cpu0 freq=3000 cx=C1
+freebsd: clock cpu0=2992
+freebsd: clock cpu6=2992
+freebsd: clock cpu14=2992
+freebsd: processes=47 load={ 0.19 0.17 0.09 }
+abyss: side=abyss ident=ABYSSBSD 15.1-RELEASE
+abyss: cpu0 freq=2994 cx=none
+abyss: clock cpu0=2993
+abyss: clock cpu6=2994
+abyss: clock cpu14=2994
+abyss: processes=30 load={ 0.12 0.03 0.01 }
+
+core class all, AbyssBSD e525136 vs FreeBSD 15.1-RELEASE GENERIC (stock), 3/3 runs
+ratio = median(AbyssBSD) / median(FreeBSD); pass <= 1.02; noisy = FreeBSD CV > 1%
+
+benchmark                     FreeBSD       AbyssBSD   ratio  95% CI              CV  verdict
+event.kevent.pipe1        440.7 ns/op    430.1 ns/op   0.976  [0.969, 0.984]   0.4%  Win
+event.kevent.pipe1000     497.3 ns/op    496.2 ns/op   0.998  [0.972, 1.020]   1.7%  Noisy
+event.poll1000         111072.9 ns/op  69001.4 ns/op   0.621  [0.616, 0.644]   1.8%  Noisy
+event.select1000        92181.8 ns/op  54534.5 ns/op   0.592  [0.588, 0.607]   1.3%  Noisy
+event.timer              3436.6 ns/op   3379.7 ns/op   0.983  [0.977, 1.014]   0.0%  Pass
+event.user.pingpong      4101.1 ns/op   2062.2 ns/op   0.503  [0.500, 0.515]   0.8%  Win
+exec.lib10             1008074.2 ns/op 968406.4 ns/op   0.961  [0.958, 0.968]   0.2%  Win
+exec.rcsubr            195840893.2 ns/op 179462685.8 ns/op   0.916  [0.907, 0.923]   0.3%  Win
+exec.true              263610.3 ns/op 246203.2 ns/op   0.934  [0.922, 0.943]   1.0%  Win
+pty.canon                2652.6 ns/op   2527.9 ns/op   0.953  [0.948, 0.955]   0.2%  Win
+pty.raw                  7798.6 ns/op   3616.3 ns/op   0.464  [0.459, 0.471]   0.3%  Win
+pty.relay                6598.5 ns/op   6589.2 ns/op   0.999  [0.991, 1.025]   0.8%  Pass
+thr.cond.pingpong        4556.0 ns/op   2533.5 ns/op   0.556  [0.539, 0.562]   0.8%  Win
+thr.create               4318.4 ns/op   3614.9 ns/op   0.837  [0.826, 0.848]   0.7%  Win
+thr.mutex.pi.t1            12.1 ns/op     12.1 ns/op   1.000  [0.992, 1.000]   0.0%  Pass
+thr.mutex.pi.t2            28.3 ns/op     14.7 ns/op   0.519  [0.514, 0.532]   1.4%  Noisy
+thr.mutex.pi.t4            94.8 ns/op     27.3 ns/op   0.288  [0.286, 0.307]   0.9%  Win
+thr.mutex.pi.t8           104.7 ns/op     52.3 ns/op   0.500  [0.459, 0.528]   1.6%  Noisy
+thr.mutex.pshared.t1       34.4 ns/op     34.1 ns/op   0.991  [0.980, 1.044]   1.0%  Noisy
+thr.mutex.pshared.t2      151.3 ns/op     39.2 ns/op   0.259  [0.258, 0.262]   0.7%  Win
+thr.mutex.pshared.t4      102.2 ns/op     55.8 ns/op   0.546  [0.544, 0.563]   1.5%  Noisy
+thr.mutex.pshared.t8       91.0 ns/op     81.3 ns/op   0.893  [0.878, 0.905]   0.7%  Win
+thr.mutex.t1               12.4 ns/op     12.4 ns/op   1.000  [0.992, 1.008]   0.5%  Pass
+thr.mutex.t2               25.1 ns/op     13.9 ns/op   0.554  [0.547, 0.554]   0.7%  Win
+thr.mutex.t4               46.1 ns/op     21.2 ns/op   0.460  [0.458, 0.465]   0.6%  Win
+thr.mutex.t8               43.2 ns/op     30.8 ns/op   0.713  [0.693, 0.724]   0.2%  Win
+thr.rwlock.t1              10.7 ns/op     10.5 ns/op   0.981  [0.928, 1.039]   3.7%  Noisy
+thr.rwlock.t2             364.7 ns/op     72.1 ns/op   0.198  [0.193, 0.202]   0.9%  Win
+thr.rwlock.t4             262.1 ns/op    153.1 ns/op   0.584  [0.445, 0.725]  15.3%  Noisy
+thr.rwlock.t8             355.2 ns/op    241.1 ns/op   0.679  [0.577, 0.700]   6.5%  Noisy
+thr.sem.pingpong         3933.3 ns/op   1805.4 ns/op   0.459  [0.449, 0.460]   0.4%  Win
+unix.connect             5209.8 ns/op   1979.9 ns/op   0.380  [0.378, 0.391]   0.5%  Win
+unix.dgram                499.8 ns/op    397.1 ns/op   0.795  [0.788, 0.846]   1.5%  Noisy
+unix.rights               576.4 ns/op    607.9 ns/op   1.055  [0.977, 1.072]   4.6%  Noisy
+unix.seqpacket.pingpong   4156.8 ns/op    860.2 ns/op   0.207  [0.202, 0.215]   0.7%  Win
+unix.stream.bw4k          523.1 ns/op    515.0 ns/op   0.985  [0.962, 0.996]   1.3%  Noisy
+unix.stream.bw64k        4899.2 ns/op   4996.5 ns/op   1.020  [1.004, 1.032]   0.7%  Pass
+unix.stream.pingpong     4164.6 ns/op    850.7 ns/op   0.204  [0.202, 0.212]   1.0%  Noisy
+
+geometric mean ratio 0.630; 5 pass, 19 win, 0 slower, 14 noisy, 0 missing
+
+components (gate: geometric mean <= 1.02):
+event                    6 benchmarks   0.749  pass
+exec                     3 benchmarks   0.937  pass
+pty                      3 benchmarks   0.761  pass
+thr                     19 benchmarks   0.576  pass
+unix                     7 benchmarks   0.541  pass
+xtask: perf: report in /tmp/claude-1000/-home-jkane-Projects-OS-AbyssBSD-Rust/01d51f32-26f6-4b7d-be3b-2d355f75cbcf/scratchpad/p6-clk/report.txt

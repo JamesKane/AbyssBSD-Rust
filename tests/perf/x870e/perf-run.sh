@@ -50,15 +50,32 @@ cleanup() {
 	[ -z "$cron" ] || service cron onestart >/dev/null 2>&1
 }
 trap cleanup EXIT
-if [ $side = freebsd ]; then
-	# Another level first: cpufreq skips a write of the level it believes
-	# is current, and after boot it can believe the pinned one while the
-	# package boosts (2026-11-27: freq read 3000 with the cores at 5.47 GHz).
+# Stock's pin. Another level first: cpufreq skips a write of the level it
+# believes is current, and after boot it can believe the pinned one while
+# the package boosts (2026-11-27: freq read 3000 with the cores at 5.47
+# GHz). The other level is one of freq_levels: a value between levels is
+# rounded to the current one and skipped as well.
+pin() {
 	other=$(sysctl -n dev.cpu.0.freq_levels | tr ' ' '\n' | cut -d/ -f1 | grep -vx "$PIN" | head -1)
 	for c in $(jot "$(sysctl -n hw.ncpu)" 0); do
 		[ -z "$other" ] || sysctl -q dev.cpu.$c.freq=$other >/dev/null 2>&1 || true
 		sysctl -q dev.cpu.$c.freq=$PIN >/dev/null 2>&1 || true
 	done
+}
+# Whether CPUs 0, 6 and 14 run within 2% of the pin, measured (ubench
+# clock: dev.cpu.0.freq reads the level cpufreq believes in, not the
+# clock); prints their kbench env clock lines.
+clock_ok() {
+	ok=0
+	for line in $($IN/ubench clock 0 6 14 | awk '{ print $4 }'); do
+		echo "kbench env clock $line"
+		mhz=${line#*=}
+		[ $((mhz * 100)) -ge $((PIN * 98)) ] && [ $((mhz * 100)) -le $((PIN * 102)) ] || ok=1
+	done
+	return $ok
+}
+if [ $side = freebsd ]; then
+	pin
 	sysctl -q hw.acpi.cpu.cx_lowest=C1 >/dev/null
 	mkdir -p $root
 	df $root | grep -q abyssroot || mount -r /dev/gpt/abyssroot $root
@@ -71,6 +88,13 @@ for c in 0 6 14; do
 	[ $((cur * 100)) -ge $((PIN * 99)) ] && [ $((cur * 100)) -le $((PIN * 101)) ] ||
 	    { echo "perf-run: cpu$c at $cur MHz, not $PIN" >&2; exit 1; }
 done
+if ! clock=$(clock_ok); then
+	echo "$clock" >&2
+	[ $side = freebsd ] || { echo "perf-run: the clock is not at $PIN MHz" >&2; exit 1; }
+	echo "perf-run: the clock is not at $PIN MHz: pinning again" >&2
+	pin
+	clock=$(clock_ok) || { echo "$clock" >&2; echo "perf-run: the clock is not at $PIN MHz" >&2; exit 1; }
+fi
 for d in tmp bench benchtmp; do
 	[ -d $root/$d ] || { echo "perf-run: no $root/$d" >&2; exit 1; }
 done
@@ -93,6 +117,7 @@ for i in $(jot 60); do
 done
 echo "kbench env side=$side ident=$ident $(uname -r)"
 echo "kbench env cpu0 freq=$(sysctl -n dev.cpu.0.freq) cx=$(sysctl -n dev.cpu.0.cx_lowest 2>/dev/null || echo none)"
+echo "$clock"
 echo "kbench env processes=$(ps -ax | wc -l | tr -d ' ') load=$(sysctl -n vm.loadavg)"
 
 run() {
@@ -110,3 +135,5 @@ for suite in "$@"; do
 	*) run /tmp/ubench $suite ;;
 	esac
 done
+# Still at the pin at the end: a run that left it does not count.
+clock=$(clock_ok) || { echo "$clock" >&2; echo "perf-run: the clock left $PIN MHz during the run" >&2; exit 1; }
