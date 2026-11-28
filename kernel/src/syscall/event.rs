@@ -543,9 +543,19 @@ fn scan(
         let mut pass = None;
         let mut total = 0;
         while total < max {
-            let mut buf = [Kevent::default(); event::KQ_NEVENTS];
-            let room = (max - total).min(buf.len());
-            let n = k.kq.collect(&mut pass, &mut buf[..room]);
+            // `keva[KQ_NEVENTS]`, set up only as far as this pass may fill
+            // it: a wait for one event zeroed all eight (512 bytes) each
+            // call.
+            let mut space = [core::mem::MaybeUninit::<Kevent>::uninit(); event::KQ_NEVENTS];
+            let room = (max - total).min(space.len());
+            for e in &mut space[..room] {
+                e.write(Kevent::default());
+            }
+            // SAFETY: the first `room` entries were just written.
+            let buf = unsafe {
+                core::slice::from_raw_parts_mut(space.as_mut_ptr().cast::<Kevent>(), room)
+            };
+            let n = k.kq.collect(&mut pass, buf);
             if n > 0 {
                 // SAFETY: `Kevent` is plain.
                 let bytes = unsafe {
