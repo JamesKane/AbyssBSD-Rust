@@ -628,6 +628,17 @@ stock 15.1. Open:
   merge, one ACK per 23. Pure ACKs were at first not folded: folded, our sends to the build server lost data. The cause was
   `rge` (below), and they are folded now, as FreeBSD does. `p7`
   (3 runs): every component passes, geometric mean 0.849, `tcp.cpu.rx` 1.50 to 0.89.
+  **fs.ufs write and create paths (2026-11-28):** `seq_write` was waiting on a fixed 16 MiB of writes
+  in flight with a wakeup at every finished write; FreeBSD sizes `hirunningspace`/`lorunningspace` from
+  RAM (26/17 MiB on 64 GiB) and wakes writers only at the fall to the low mark: adopted (30837e1).
+  `extract` was a uniform ~10% of create-path CPU, not leftover work (a 35 s settle changed nothing).
+  Profiled by subsystem against stock with DTrace, the shares that differed went one by one: the
+  fragment search a word at a time (scanc's cost, d226472), dirhash names in one buffer per directory
+  (d0ba099), check-hashes with the crc32 instruction (68f7c7d), soft-update items in a chunked slab
+  with generation ids (d792e63; a ring indexed by id first grew to 32 MiB behind a long-lived item and
+  panicked). `p5` (3 runs): extract 1.153 to 1.016, seq_write 0.887, create 0.838, rename 0.640,
+  `fs.ufs` 0.774, `fs.tmpfs` 0.971. Left: `stat.miss` 1.07, tmpfs rename/unlink/create 1.16-1.28
+  (noisy).
   **One status read reverted (2026-11-27):** reading `rge`'s status once a service episode (8ae7352)
   passed the pinned gate, but at full clock it lost receive interrupts: connections to the build server
   took 1 to 100 ms each (a SYN-ACK or a byte waited in the ring until TCP retransmitted), found with
