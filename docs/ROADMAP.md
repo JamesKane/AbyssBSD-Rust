@@ -628,6 +628,14 @@ stock 15.1. Open:
   merge, one ACK per 23. Pure ACKs were at first not folded: folded, our sends to the build server lost data. The cause was
   `rge` (below), and they are folded now, as FreeBSD does. `p7`
   (3 runs): every component passes, geometric mean 0.849, `tcp.cpu.rx` 1.50 to 0.89.
+  **Clock check and unix.rights (2026-11-28):** the x870e runs measure each side's clock (`ubench clock`)
+  before and after the suites (bcddaa4): `dev.cpu.0.freq` reads the level cpufreq believes in, and a write
+  it thinks changes nothing leaves the package boosting at 5.45 GHz. A by-hand pin wrote 2900, between
+  stock's two levels (4700, 3000), and so did nothing: that, not a fast mode of stock's, was its 305 ns
+  `unix.rights`. Both sides measured at 2989-2994 MHz: `unix.rights` 1.055 (576 vs 608 ns), the reader
+  the bottleneck on both. Its time is spread: the receive path about 75 ns over stock's and close about
+  30, against 38 ns stock spends spinning on its contended socket lock; syscall entry and user copies
+  even. No one design difference found; left open.
   **tmpfs storms and kevent (2026-11-28):** access checks read a node's permission bits (`Node::perm`), not a
   copy of its whole attributes (9a63d8e, 876b7e1): tmpfs create/rename/unlink per file 1015/1210/900 to
   973/1114/805 ns in isolation (stock 940/1085/766); in the suite both kernels run 9-21% slower than in
