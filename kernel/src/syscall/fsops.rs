@@ -25,7 +25,7 @@ use abi::time::Timespec;
 use sched::Sleepable;
 use vfs::{Create, NewNode, SetAttr, Vnode};
 
-use super::path::path;
+use super::path::user_path;
 use super::{SysResult, int, process};
 use crate::fs::{At, Walk};
 use crate::proc::Process;
@@ -64,14 +64,14 @@ pub(super) fn create_as(s: &Sleepable, mode: u16) -> Create {
 fn make(s: &Sleepable, fd: u64, path_ptr: u64, node: &NewNode, mode: u16) -> SysResult {
     use crate::capsicum::rights as R;
     let p = process()?;
-    let path = path(path_ptr)?;
+    user_path!(path = path_ptr);
     let need = match node {
         NewNode::Directory => R::MKDIRAT,
         NewNode::Fifo => R::MKFIFOAT,
         NewNode::Symlink(_) => R::SYMLINKAT,
         _ => R::MKNODAT,
     };
-    let parent = crate::fs::parent_of(s, &p, At::new(int(fd), need), &path, false)?;
+    let parent = crate::fs::parent_of(s, &p, At::new(int(fd), need), path, false)?;
     if parent.trailing_slash && *node != NewNode::Directory {
         return Err(Errno::ENOENT);
     }
@@ -141,7 +141,7 @@ pub(super) fn mknodat(s: &Sleepable, fd: u64, path: u64, mode: u64, dev: u64) ->
 /// `symlinkat(target, fd, path)`.
 pub(super) fn symlinkat(s: &Sleepable, target_ptr: u64, fd: u64, path_ptr: u64) -> SysResult {
     let p = process()?;
-    let target = path(target_ptr)?;
+    user_path!(target = target_ptr);
     let mode = ACCESSPERMS & !umask(&p);
     make(s, fd, path_ptr, &NewNode::Symlink(target.to_vec()), mode)
 }
@@ -159,12 +159,12 @@ pub(super) fn funlinkat(s: &Sleepable, dfd: u64, path_ptr: u64, fd: u64, flag: u
         return Err(Errno::EINVAL);
     }
     let p = process()?;
-    let path = path(path_ptr)?;
+    user_path!(path = path_ptr);
     let parent = crate::fs::parent_of(
         s,
         &p,
         At::new(int(dfd), crate::capsicum::rights::UNLINKAT),
-        &path,
+        path,
         flag & AT_RESOLVE_BENEATH != 0,
     )?;
     // With a descriptor, it must still be the file the name names.
@@ -227,20 +227,20 @@ pub(super) fn renameat2(
         return Err(Errno::EINVAL);
     }
     let p = process()?;
-    let from = path(from_ptr)?;
-    let to = path(to_ptr)?;
+    user_path!(from = from_ptr);
+    user_path!(to = to_ptr);
     let f = crate::fs::parent_of(
         s,
         &p,
         At::new(int(fromfd), crate::capsicum::rights::RENAMEAT_SOURCE),
-        &from,
+        from,
         false,
     )?;
     let t = crate::fs::parent_of(
         s,
         &p,
         At::new(int(tofd), crate::capsicum::rights::RENAMEAT_TARGET),
-        &to,
+        to,
         false,
     )?;
     vfs::ops::rename(
@@ -274,7 +274,7 @@ pub(super) fn linkat(
         return Err(Errno::EINVAL);
     }
     let p = process()?;
-    let from = path(path1)?;
+    user_path!(from = path1);
     let walk = Walk {
         follow: flag & AT_SYMLINK_FOLLOW != 0,
         beneath: flag & AT_RESOLVE_BENEATH != 0,
@@ -284,17 +284,17 @@ pub(super) fn linkat(
         s,
         &p,
         fd1,
-        &from,
+        from,
         walk,
         flag & AT_EMPTY_PATH != 0,
         &crate::capsicum::rights::LINKAT_SOURCE,
     )?;
-    let to = path(path2)?;
+    user_path!(to = path2);
     let t = crate::fs::parent_of(
         s,
         &p,
         At::new(int(fd2), crate::capsicum::rights::LINKAT_TARGET),
-        &to,
+        to,
         false,
     )?;
     vfs::ops::link(s, &target, &t.dir, &t.name, crate::fs::cred(s))?;
@@ -317,13 +317,13 @@ fn target(
     flag: u32,
     need: &abi::capsicum::CapRights,
 ) -> Result<Arc<Vnode>, Errno> {
-    let path = path(path_ptr)?;
+    user_path!(path = path_ptr);
     let walk = Walk {
         follow: flag & AT_SYMLINK_NOFOLLOW == 0,
         beneath: flag & AT_RESOLVE_BENEATH != 0,
         create: false,
     };
-    super::path::at_vnode(s, p, fd, &path, walk, flag & AT_EMPTY_PATH != 0, need)
+    super::path::at_vnode(s, p, fd, path, walk, flag & AT_EMPTY_PATH != 0, need)
 }
 
 fn check_flags(flag: u64) -> Result<u32, Errno> {
@@ -1306,10 +1306,10 @@ pub(super) fn unmount(s: &Sleepable, path_ptr: u64, flags: u64) -> SysResult {
         return Err(Errno::EPERM);
     }
     p.priv_check(crate::cred::Priv::VfsUnmount)?;
-    let path = path(path_ptr)?;
+    user_path!(path = path_ptr);
     let force = flags & abi::mount::MNT_FORCE != 0;
     let m = if flags & abi::mount::MNT_BYFSID != 0 {
-        let want = parse_fsid(&path).ok_or(Errno::EINVAL)?;
+        let want = parse_fsid(path).ok_or(Errno::EINVAL)?;
         crate::fs::namespace()
             .mounts()
             .into_iter()
@@ -1318,7 +1318,7 @@ pub(super) fn unmount(s: &Sleepable, path_ptr: u64, flags: u64) -> SysResult {
     } else {
         // `kern_unmount` finds the mount by its name, so a path that is
         // not there is `EINVAL` too, as a path that is no mount point.
-        let v = crate::fs::lookup(s, &p, At::Cwd, &path, Walk::FOLLOW)
+        let v = crate::fs::lookup(s, &p, At::Cwd, path, Walk::FOLLOW)
             .map_err(|e| if e == Errno::ENOENT { Errno::EINVAL } else { e })?;
         if !v.is_mount_root() {
             return Err(Errno::EINVAL);

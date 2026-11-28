@@ -16,6 +16,7 @@ use sched::Sleepable;
 use vfs::inotify::Inotify;
 use vfs::ops::VREAD;
 
+use super::path::user_path;
 use super::{SysResult, int, process};
 use crate::fs::Walk;
 use crate::fs::file::FileKind;
@@ -47,13 +48,13 @@ pub(super) fn inotify_add_watch_at(
     }
     let sc = inotify_of(s, fd, &crate::capsicum::rights::INOTIFY_ADD)?;
     let p = process()?;
-    let path = super::path::path(path_ptr)?;
+    user_path!(path = path_ptr);
     let walk = Walk {
         follow: mask & IN_DONT_FOLLOW == 0,
         beneath: false,
         create: false,
     };
-    let v = super::path::at_vnode(s, &p, dfd, &path, walk, false, &crate::capsicum::rights::NO)?;
+    let v = super::path::at_vnode(s, &p, dfd, path, walk, false, &crate::capsicum::rights::NO)?;
     vfs::acl::access(s, &v, &p.cred(), VREAD)?;
     if mask & IN_ONLYDIR != 0 && !v.is_dir() {
         return Err(Errno::ENOTDIR);

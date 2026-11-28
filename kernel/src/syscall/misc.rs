@@ -14,6 +14,7 @@ use abi::thr::{
 
 use alloc::sync::Arc;
 
+use super::path::user_path;
 use super::{SysResult, process};
 use crate::proc::Process;
 use crate::uaccess;
@@ -599,13 +600,13 @@ const BUILT_IN: &[&[u8]] = &[
 /// `kldload(file)`: there are no loadable modules; one built in is
 /// `EEXIST`, as FreeBSD answers for a module compiled into its kernel.
 pub(super) fn kldload(s: &sched::Sleepable, file: u64) -> SysResult {
-    let file = super::path::path(file)?;
+    user_path!(file = file);
     let p = Process::current().ok_or(Errno::EINVAL)?;
     // Nothing loads above securelevel 0 (FreeBSD's `kern_kldload`).
     let cred = p.cred();
     cred.securelevel_gt(0)?;
     cred.priv_check(crate::cred::Priv::KldLoad)?;
-    let name = file.rsplit(|&b| b == b'/').next().unwrap_or(&file);
+    let name = file.rsplit(|&b| b == b'/').next().unwrap_or(file);
     let name = name.strip_suffix(b".ko").unwrap_or(name);
     if name == HIDRAW_NAME {
         // A driver that is a module on FreeBSD (not in GENERIC): built
@@ -747,8 +748,8 @@ pub(super) fn kldnext(fileid: u64) -> SysResult {
 
 /// `kldfind(file)`: the kernel's id for `kernel`, by base name.
 pub(super) fn kldfind(file: u64) -> SysResult {
-    let file = super::path::path(file)?;
-    let name = file.rsplit(|&b| b == b'/').next().unwrap_or(&file);
+    user_path!(file = file);
+    let name = file.rsplit(|&b| b == b'/').next().unwrap_or(file);
     // A built-in module's file is the kernel that holds it: `kldstat -n
     // if_epair.ko` succeeds as it does where the module was loaded, which
     // is what a jail, unable to load it, checks for (`vnet_init`).

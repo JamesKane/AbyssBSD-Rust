@@ -169,14 +169,37 @@ fn find_nul(b: &[u8]) -> Option<usize> {
 /// length without the NUL. Reads a page at a time, so a string that ends
 /// just before unmapped memory is not a fault.
 pub(crate) fn copy_in_str(src: u64, buf: &mut [u8]) -> Result<usize, StrError> {
+    // SAFETY: `MaybeUninit<u8>` has `u8`'s layout, and what is written
+    // through the view is initialized bytes only.
+    let buf = unsafe { &mut *(core::ptr::from_mut(buf) as *mut [core::mem::MaybeUninit<u8>]) };
+    copy_in_str_uninit(src, buf)
+}
+
+/// [`copy_in_str`] into a buffer not set up first (FreeBSD's
+/// `copyinstr` into `namei`'s uninitialized `cn_pnbuf`): on success the
+/// first `len + 1` bytes are initialized, the string and its NUL.
+#[inline]
+pub(crate) fn copy_in_str_uninit(
+    src: u64,
+    buf: &mut [core::mem::MaybeUninit<u8>],
+) -> Result<usize, StrError> {
     let page = vm::PAGE_SIZE;
     let mut done = 0;
     while done < buf.len() {
         let at = src.checked_add(done as u64).ok_or(StrError::Fault)?;
         let to_page = usize::try_from(page - at % page).unwrap_or(usize::MAX);
         let n = to_page.min(buf.len() - done);
-        copy_in(&mut buf[done..done + n], at).map_err(|_| StrError::Fault)?;
-        if let Some(nul) = find_nul(&buf[done..done + n]) {
+        if !in_user(at, n) {
+            return Err(StrError::Fault);
+        }
+        let piece = &mut buf[done..done + n];
+        // SAFETY: `piece` is writable for `n` bytes, and the user range
+        // was checked above.
+        unsafe { arch::user::copy_from_user(piece.as_mut_ptr().cast::<u8>(), at, n) }
+            .map_err(|_| StrError::Fault)?;
+        // SAFETY: the copy just initialized all `n` bytes of `piece`.
+        let piece = unsafe { core::slice::from_raw_parts(piece.as_ptr().cast::<u8>(), n) };
+        if let Some(nul) = find_nul(piece) {
             return Ok(done + nul);
         }
         done += n;

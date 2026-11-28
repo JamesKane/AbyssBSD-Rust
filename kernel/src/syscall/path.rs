@@ -29,46 +29,54 @@ use crate::uaccess::{self, UserPtr};
 /// Paths this long or shorter (most of them) are copied in on the stack.
 const SHORT_PATH: usize = 128;
 
-/// A path argument: a short one inline, so most cost no allocation.
-pub(super) enum PathArg {
-    Short { len: u8, bytes: [u8; SHORT_PATH] },
-    Long(Vec<u8>),
+/// A path argument's buffer, in the caller's frame and not set up first
+/// (FreeBSD's `cn_pnbuf`, copied into uninitialized): a short path on
+/// the stack, so most cost no allocation and no zeroing; a longer one on
+/// the heap.
+pub(super) struct PathBuf {
+    short: [core::mem::MaybeUninit<u8>; SHORT_PATH],
+    long: Vec<u8>,
 }
 
-impl core::ops::Deref for PathArg {
-    type Target = [u8];
+impl PathBuf {
+    #[inline(always)]
+    pub(super) const fn new() -> Self {
+        Self {
+            short: [core::mem::MaybeUninit::uninit(); SHORT_PATH],
+            long: Vec::new(),
+        }
+    }
 
-    fn deref(&self) -> &[u8] {
-        match self {
-            Self::Short { len, bytes } => &bytes[..usize::from(*len)],
-            Self::Long(v) => v,
+    /// Copies in the path at user address `addr`; returns it.
+    #[inline(always)]
+    pub(super) fn fill(&mut self, addr: u64) -> Result<&[u8], Errno> {
+        match uaccess::copy_in_str_uninit(addr, &mut self.short) {
+            Ok(n) => {
+                // SAFETY: the copy initialized the first `n` bytes.
+                let path =
+                    unsafe { core::slice::from_raw_parts(self.short.as_ptr().cast::<u8>(), n) };
+                Ok(path)
+            }
+            Err(uaccess::StrError::TooLong) => {
+                self.long = uaccess::copy_in_str_vec(addr, PATH_MAX)?;
+                Ok(&self.long)
+            }
+            Err(e) => Err(e.into()),
         }
     }
 }
 
-/// A path argument. Inlined, so that it is made in its caller's frame
-/// and not copied there.
-#[inline(always)]
-pub(super) fn path(addr: u64) -> Result<PathArg, Errno> {
-    // Copied straight into the argument returned, not moved there.
-    let mut arg = PathArg::Short {
-        len: 0,
-        bytes: [0; SHORT_PATH],
+/// `user_path!(name = addr)`: binds `name` to the path argument at user
+/// address `addr`, copied into a [`PathBuf`] in the calling frame (where
+/// it stays: not returned through a result and moved), or returns its
+/// error.
+macro_rules! user_path {
+    ($name:ident = $addr:expr) => {
+        let mut buf = $crate::syscall::path::PathBuf::new();
+        let $name: &[u8] = buf.fill($addr)?;
     };
-    let PathArg::Short { len, bytes } = &mut arg else {
-        unreachable!("just made short");
-    };
-    match uaccess::copy_in_str(addr, bytes) {
-        Ok(n) => {
-            *len = u8::try_from(n).map_err(|_| Errno::ENAMETOOLONG)?;
-            Ok(arg)
-        }
-        Err(uaccess::StrError::TooLong) => uaccess::copy_in_str_vec(addr, PATH_MAX)
-            .map(PathArg::Long)
-            .map_err(Errno::from),
-        Err(e) => Err(e.into()),
-    }
 }
+pub(super) use user_path;
 
 /// The vnode an `*at` call names: `path` from `fd`, or with an empty path
 /// and `AT_EMPTY_PATH` (`O_EMPTY_PATH`), the file on `fd` itself.
@@ -108,7 +116,7 @@ fn stored_here(kind: Kind) -> bool {
 pub(super) fn openat(s: &Sleepable, fd: u64, path_ptr: u64, flags: u64, mode: u64) -> SysResult {
     with_process(|p| {
         let flags = u32::try_from(flags & 0xffff_ffff).unwrap_or(0);
-        let path = path(path_ptr)?;
+        user_path!(path = path_ptr);
         if flags & O_ACCMODE == O_ACCMODE || (flags & O_EXEC != 0 && flags & O_ACCMODE != 0) {
             return Err(Errno::EINVAL);
         }
@@ -131,12 +139,12 @@ pub(super) fn openat(s: &Sleepable, fd: u64, path_ptr: u64, flags: u64, mode: u6
         let v = if path.is_empty() && flags & O_EMPTY_PATH != 0 {
             // The descriptor itself, reopened: its `UF_RESOLVE_BENEATH`
             // carries over as a lookup from it would.
-            let v = at_vnode(s, p, fd, &path, walk, true, &need)?;
+            let v = at_vnode(s, p, fd, path, walk, true, &need)?;
             beneath = int(fd) != AT_FDCWD && p.files.lock(s).slot(int(fd))?.flags.resolve_beneath;
             v
         } else {
             let (found, caps, b) =
-                crate::fs::resolve_caps(s, p, cred, At::new(int(fd), need), &path, walk)?;
+                crate::fs::resolve_caps(s, p, cred, At::new(int(fd), need), path, walk)?;
             inherited = caps;
             beneath = b;
             match found {
@@ -327,14 +335,14 @@ pub(crate) fn open_trace_file(
     p: &Process,
     path_ptr: u64,
 ) -> Result<Arc<File>, Errno> {
-    let path = path(path_ptr)?;
+    user_path!(path = path_ptr);
     let walk = Walk {
         follow: false,
         beneath: false,
         create: false,
     };
     let cred = p.cred();
-    let Found::Vnode(v) = crate::fs::resolve_as(s, p, &cred, At::Cwd, &path, walk)? else {
+    let Found::Vnode(v) = crate::fs::resolve_as(s, p, &cred, At::Cwd, path, walk)? else {
         return Err(Errno::ENOENT);
     };
     match v.kind() {
@@ -414,7 +422,7 @@ pub(super) fn fstatat(s: &Sleepable, fd: u64, path_ptr: u64, buf: u64, flag: u64
         return Err(Errno::EINVAL);
     }
     with_process(|p| {
-        let path = path(path_ptr)?;
+        user_path!(path = path_ptr);
         let walk = Walk {
             follow: flag & AT_SYMLINK_NOFOLLOW == 0,
             beneath: flag & AT_RESOLVE_BENEATH != 0,
@@ -428,7 +436,7 @@ pub(super) fn fstatat(s: &Sleepable, fd: u64, path_ptr: u64, buf: u64, flag: u64
                 s,
                 p,
                 fd,
-                &path,
+                path,
                 walk,
                 flag & AT_EMPTY_PATH != 0,
                 &crate::capsicum::rights::FSTAT,
@@ -451,8 +459,8 @@ pub(super) fn fstatat(s: &Sleepable, fd: u64, path_ptr: u64, buf: u64, flag: u64
 /// `chdir(path)`.
 pub(super) fn chdir(s: &Sleepable, path_ptr: u64) -> SysResult {
     let p = process()?;
-    let path = path(path_ptr)?;
-    let v = crate::fs::lookup(s, &p, At::Cwd, &path, Walk::FOLLOW)?;
+    user_path!(path = path_ptr);
+    let v = crate::fs::lookup(s, &p, At::Cwd, path, Walk::FOLLOW)?;
     if !v.is_dir() {
         return Err(Errno::ENOTDIR);
     }
@@ -472,7 +480,7 @@ fn change_root(s: &Sleepable, p: &Process, v: &Arc<Vnode>) -> SysResult {
         return Err(Errno::ENOTDIR);
     }
     vfs::acl::access(s, v, crate::fs::cred(s), VEXEC)?;
-    if p.root.lock().is_some() {
+    if p.root.is_set() {
         let t = p.files.lock(s);
         let open_dir = (0..t.len())
             .filter_map(|fd| i32::try_from(fd).ok())
@@ -486,7 +494,7 @@ fn change_root(s: &Sleepable, p: &Process, v: &Arc<Vnode>) -> SysResult {
     }
     // The system's root is no changed root (`pwd_rdir == rootvnode`).
     let new = (!Arc::ptr_eq(v, &crate::fs::root())).then(|| v.use_ref());
-    let old = core::mem::replace(&mut *p.root.lock(), new);
+    let old = p.root.set(new);
     drop(old);
     Ok(0)
 }
@@ -495,8 +503,8 @@ fn change_root(s: &Sleepable, p: &Process, v: &Arc<Vnode>) -> SysResult {
 pub(super) fn chroot(s: &Sleepable, path_ptr: u64) -> SysResult {
     let p = process()?;
     p.priv_check(crate::cred::Priv::VfsChroot)?;
-    let path = path(path_ptr)?;
-    let v = crate::fs::lookup(s, &p, At::Cwd, &path, Walk::FOLLOW)?;
+    user_path!(path = path_ptr);
+    let v = crate::fs::lookup(s, &p, At::Cwd, path, Walk::FOLLOW)?;
     change_root(s, &p, &v)
 }
 
@@ -559,12 +567,12 @@ pub(super) fn realpathat(
         return Err(Errno::EINVAL);
     }
     let p = process()?;
-    let path = path(path_ptr)?;
+    user_path!(path = path_ptr);
     let v = crate::fs::lookup(
         s,
         &p,
         At::new(int(fd), crate::capsicum::rights::NO),
-        &path,
+        path,
         Walk::FOLLOW,
     )?;
     let root = crate::fs::root_of(&p);
@@ -573,7 +581,7 @@ pub(super) fn realpathat(
     let under = if v.is_dir() {
         None
     } else {
-        crate::fs::found_under(s, &p, At::new(int(fd), crate::capsicum::rights::NO), &path)?
+        crate::fs::found_under(s, &p, At::new(int(fd), crate::capsicum::rights::NO), path)?
     };
     let mut full = match under {
         Some((dir, name)) => {
@@ -606,7 +614,7 @@ pub(super) fn faccessat(s: &Sleepable, fd: u64, path_ptr: u64, amode: u64, flag:
         return Err(Errno::EINVAL);
     }
     let p = process()?;
-    let path = path(path_ptr)?;
+    user_path!(path = path_ptr);
     let walk = Walk {
         follow: flag & AT_SYMLINK_NOFOLLOW == 0,
         beneath: flag & AT_RESOLVE_BENEATH != 0,
@@ -622,18 +630,10 @@ pub(super) fn faccessat(s: &Sleepable, fd: u64, path_ptr: u64, amode: u64, flag:
         &real
     };
     let v = if path.is_empty() && flag & AT_EMPTY_PATH != 0 {
-        at_vnode(
-            s,
-            &p,
-            fd,
-            &path,
-            walk,
-            true,
-            &crate::capsicum::rights::FSTAT,
-        )?
+        at_vnode(s, &p, fd, path, walk, true, &crate::capsicum::rights::FSTAT)?
     } else {
         let at = At::new(int(fd), crate::capsicum::rights::FSTAT);
-        match crate::fs::resolve_as(s, &p, cred, at, &path, walk)? {
+        match crate::fs::resolve_as(s, &p, cred, at, path, walk)? {
             Found::Vnode(v) => v,
             Found::Missing { .. } => return Err(Errno::ENOENT),
         }
@@ -679,12 +679,12 @@ pub(super) fn readlinkat(
         return Err(Errno::EINVAL);
     }
     let p = process()?;
-    let path = path(path_ptr)?;
+    user_path!(path = path_ptr);
     let v = at_vnode(
         s,
         &p,
         fd,
-        &path,
+        path,
         Walk::NOFOLLOW,
         false,
         &crate::capsicum::rights::NO,
@@ -802,8 +802,8 @@ fn statfs_mount(s: &Sleepable, m: &vfs::Mount) -> Result<alloc::boxed::Box<Statf
 /// `statfs(path, buf)`.
 pub(super) fn statfs(s: &Sleepable, path_ptr: u64, buf: u64) -> SysResult {
     let p = process()?;
-    let path = path(path_ptr)?;
-    let v = crate::fs::lookup(s, &p, At::Cwd, &path, Walk::FOLLOW)?;
+    user_path!(path = path_ptr);
+    let v = crate::fs::lookup(s, &p, At::Cwd, path, Walk::FOLLOW)?;
     let st = statfs_of(s, &v)?;
     UserPtr::<Statfs>::new(buf).write(&st)?;
     Ok(0)
@@ -838,13 +838,13 @@ pub(super) fn getfsstat(s: &Sleepable, buf: u64, bufsize: u64, mode: u64) -> Sys
 /// `pathconf(path, name)`, `lpathconf` (`nofollow`).
 pub(super) fn pathconf(s: &Sleepable, path_ptr: u64, name: u64, nofollow: bool) -> SysResult {
     let p = process()?;
-    let path = path(path_ptr)?;
+    user_path!(path = path_ptr);
     let walk = if nofollow {
         Walk::NOFOLLOW
     } else {
         Walk::FOLLOW
     };
-    let v = crate::fs::lookup(s, &p, At::Cwd, &path, walk)?;
+    let v = crate::fs::lookup(s, &p, At::Cwd, path, walk)?;
     pathconf_of(&v, name)
 }
 

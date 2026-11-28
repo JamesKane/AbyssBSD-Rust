@@ -16,6 +16,7 @@ use sched::Sleepable;
 use vfs::Vnode;
 use vfs::ops::extattr::MAXNAMELEN;
 
+use super::path::user_path;
 use super::{SysResult, int, process};
 use crate::capsicum::rights as R;
 use crate::fs::{At, Walk};
@@ -49,13 +50,13 @@ pub(super) fn file(s: &Sleepable, by: By, arg: u64, need: &CapRights) -> Result<
             .cloned()
             .ok_or(Errno::EINVAL),
         By::File | By::Link => {
-            let path = super::path::path(arg)?;
+            user_path!(path = arg);
             let walk = if matches!(by, By::Link) {
                 Walk::NOFOLLOW
             } else {
                 Walk::FOLLOW
             };
-            crate::fs::lookup(s, &p, At::Cwd, &path, walk)
+            crate::fs::lookup(s, &p, At::Cwd, path, walk)
         }
     }
 }
