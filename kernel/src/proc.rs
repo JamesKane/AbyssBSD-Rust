@@ -648,6 +648,56 @@ pub(crate) fn default_limits() -> [Rlimit; rlimit::NLIMITS] {
     l
 }
 
+/// A process's root directory when it is not the system's (`pwd_rdir`
+/// after `chroot` or in a jail), and whether it has one, readable with
+/// no lock: most processes have none, and a lookup then borrows the
+/// system's root at one load (FreeBSD reads `pwd_rdir` under SMR with no
+/// lock either). A lookup racing a change in another thread of the
+/// process starts at the old root or the new one, as FreeBSD's.
+pub(crate) struct ProcRoot {
+    root: PreemptLock<Option<vfs::VnodeUse>>,
+    /// `root` is `Some`; changed only with it, under its lock.
+    set: AtomicBool,
+}
+
+impl ProcRoot {
+    pub(crate) fn new(root: Option<vfs::VnodeUse>) -> Self {
+        Self {
+            set: AtomicBool::new(root.is_some()),
+            root: PreemptLock::new(root),
+        }
+    }
+
+    /// Whether the process has a root of its own.
+    pub(crate) fn is_set(&self) -> bool {
+        self.set.load(Ordering::Acquire)
+    }
+
+    /// The root of its own, counted.
+    pub(crate) fn get(&self) -> Option<vfs::VnodeUse> {
+        if !self.is_set() {
+            return None;
+        }
+        self.root.lock().clone()
+    }
+
+    /// Its root of its own, or `None` for the system's, as `f` sees it,
+    /// under the lock unless it has none.
+    pub(crate) fn with<R>(&self, f: impl FnOnce(Option<&vfs::VnodeUse>) -> R) -> R {
+        if !self.is_set() {
+            return f(None);
+        }
+        f(self.root.lock().as_ref())
+    }
+
+    /// Makes `new` its root (`None`: the system's); returns the old one.
+    pub(crate) fn set(&self, new: Option<vfs::VnodeUse>) -> Option<vfs::VnodeUse> {
+        let mut r = self.root.lock();
+        self.set.store(new.is_some(), Ordering::Release);
+        core::mem::replace(&mut *r, new)
+    }
+}
+
 /// A process.
 pub(crate) struct Process {
     pid: i32,
@@ -743,7 +793,7 @@ pub(crate) struct Process {
     /// The working directory.
     pub(crate) cwd: PreemptLock<vfs::VnodeUse>,
     /// The root directory, if not the system's (`chroot`, a jail's).
-    pub(crate) root: PreemptLock<Option<vfs::VnodeUse>>,
+    pub(crate) root: ProcRoot,
     /// The file creation mask.
     pub(crate) umask: AtomicU16,
     /// The routing table its new sockets use (`p_fibnum`, `setfib(2)`).
@@ -1067,7 +1117,7 @@ impl Process {
                 ),
                 files,
                 cwd: PreemptLock::new(cwd),
-                root: PreemptLock::new(parent.and_then(|p| p.root.lock().clone())),
+                root: ProcRoot::new(parent.and_then(|p| p.root.get())),
                 umask: AtomicU16::new(umask),
                 fib: AtomicU16::new(parent.map_or(0, |p| p.fib.load(Ordering::Relaxed))),
                 image: SpinLock::new(image),
@@ -2523,7 +2573,7 @@ impl Process {
         // wait (`pdescfree` in `exit1`): a zombie, or a process whose
         // last thread is still being torn down, keeps no mount busy. The
         // system's root stands in for the working directory.
-        let root = self.root.lock().take();
+        let root = self.root.set(None);
         drop(root);
         let cwd = core::mem::replace(&mut *self.cwd.lock(), crate::fs::root().use_ref());
         drop(cwd);

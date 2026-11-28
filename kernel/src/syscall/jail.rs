@@ -859,7 +859,7 @@ fn attach(s: &Sleepable, p: &Arc<crate::proc::Process>, pr: &Arc<Prison>) -> Res
     pr.proc_joined();
     p.change_cred(|c| Ok(prison::cred_in(c, pr)))?;
     let use_ref = root.use_ref();
-    drop(p.root.lock().replace(use_ref.clone()));
+    drop(p.root.set(Some(use_ref.clone())));
     drop(core::mem::replace(&mut *p.cwd.lock(), use_ref));
     if !old.is_prison0() {
         old.proc_left();

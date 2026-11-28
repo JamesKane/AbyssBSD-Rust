@@ -515,13 +515,13 @@ pub(crate) fn root() -> Arc<Vnode> {
 
 /// `p`'s root directory (`pwd_rdir`): the system's unless it called
 /// `chroot` or is in a jail; the system's is borrowed, not counted.
+#[inline]
 pub(crate) fn root_of(p: &crate::proc::Process) -> Cow<'static, Arc<Vnode>> {
-    p.root
-        .lock()
-        .as_ref()
-        .map_or(Cow::Borrowed(namespace().root()), |r| {
+    p.root.with(|r| {
+        r.map_or(Cow::Borrowed(namespace().root()), |r| {
             Cow::Owned(Arc::clone(r.vnode()))
         })
+    })
 }
 
 /// Where a relative path starts: the working directory, or the directory
@@ -619,11 +619,49 @@ fn trace_lookup(s: &Sleepable, at: At, path: &[u8]) {
 /// descriptor (`ECAPMODE` otherwise) and stay beneath it; so must one from
 /// a descriptor with Capsicum limits, which must also hold `CAP_LOOKUP`
 /// and the operation's rights.
+///
+/// The usual starts, an absolute path or the working directory outside
+/// capability mode, are made here in the caller's frame; the rest in
+/// [`start_at`].
+#[inline(always)]
 fn start_of(s: &Sleepable, p: &crate::proc::Process, at: At, path: &[u8]) -> Result<Start, Errno> {
     if p.ktrace.flags() != 0 {
         trace_lookup(s, at, path);
     }
     let capmode = p.in_capability_mode();
+    if !capmode {
+        if path.first() == Some(&b'/') {
+            let root = root_of(p);
+            return Ok(Start {
+                dir: root.clone(),
+                root,
+                strict: false,
+                beneath: false,
+                caps: None,
+            });
+        }
+        if at == At::Cwd {
+            return Ok(Start {
+                dir: Cow::Owned(Arc::clone(p.cwd.lock().vnode())),
+                root: root_of(p),
+                strict: false,
+                beneath: false,
+                caps: None,
+            });
+        }
+    }
+    start_at(s, p, at, path, capmode)
+}
+
+/// [`start_of`] in capability mode, or from a descriptor.
+#[inline(never)]
+fn start_at(
+    s: &Sleepable,
+    p: &crate::proc::Process,
+    at: At,
+    path: &[u8],
+    capmode: bool,
+) -> Result<Start, Errno> {
     if capmode && at == At::Cwd {
         return Err(Errno::ECAPMODE);
     }
