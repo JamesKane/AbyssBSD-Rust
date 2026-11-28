@@ -628,6 +628,14 @@ stock 15.1. Open:
   merge, one ACK per 23. Pure ACKs were at first not folded: folded, our sends to the build server lost data. The cause was
   `rge` (below), and they are folded now, as FreeBSD does. `p7`
   (3 runs): every component passes, geometric mean 0.849, `tcp.cpu.rx` 1.50 to 0.89.
+  **stat (2026-11-28):** against stock's profile the lookup itself was level; the gap was around it. A path
+  argument is copied into an uninitialized buffer in the system call's frame (`user_path!`, ccc3e2f; FreeBSD's
+  `cn_pnbuf`), not zeroed and returned through a result; a lookup reads whether its process has a root of its
+  own with no lock (`ProcRoot`, FreeBSD's `pwd_rdir` under SMR) and makes the usual start in the caller's
+  frame (fd179a0). Probe (tmpfs, `a/b/c/file`): hit 282 to 255 ns, miss 227 to 199 (stock 258, 211-218).
+  `p5` (3 runs, clocks measured): `fs.tmpfs.stat.hit` 0.964, `.miss` 0.895, `fs.ufs.stat.hit` 0.964, `.miss`
+  0.950; fs.tmpfs 0.933, fs.ufs 0.764. Not done: `stat` still builds an `Attr` and then a `Stat` (FreeBSD's
+  `VOP_STAT` fills the caller's); tmpfs create/rename/unlink still 1.07-1.20 in the suite.
   **Clock check and unix.rights (2026-11-28):** the x870e runs measure each side's clock (`ubench clock`)
   before and after the suites (bcddaa4): `dev.cpu.0.freq` reads the level cpufreq believes in, and a write
   it thinks changes nothing leaves the package boosting at 5.45 GHz. A by-hand pin wrote 2900, between

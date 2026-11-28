@@ -1,0 +1,58 @@
+perf on the Ryzen 9 7900X / X870E: AbyssBSD fd179a0 vs FreeBSD 15.1-RELEASE GENERIC (stock)
+3 FreeBSD runs, 3 AbyssBSD runs; FreeBSD 15.1 userland on both
+
+freebsd: side=freebsd ident=GENERIC 15.1-RELEASE
+freebsd: cpu0 freq=3000 cx=C1
+freebsd: clock cpu0=2992
+freebsd: clock cpu6=2992
+freebsd: clock cpu14=2992
+freebsd: processes=50 load={ 0.06 0.02 0.00 }
+abyss: side=abyss ident=ABYSSBSD 15.1-RELEASE
+abyss: cpu0 freq=2994 cx=none
+abyss: clock cpu0=2993
+abyss: clock cpu6=2994
+abyss: clock cpu14=2994
+abyss: processes=30 load={ 0.06 0.01 0.00 }
+
+core class all, AbyssBSD fd179a0 vs FreeBSD 15.1-RELEASE GENERIC (stock), 3/3 runs
+ratio = median(AbyssBSD) / median(FreeBSD); pass <= 1.02; noisy = FreeBSD CV > 1%
+
+benchmark                     FreeBSD       AbyssBSD   ratio  95% CI              CV  verdict
+fs.tmpfs.create          1079.1 ns/op   1151.6 ns/op   1.067  [1.046, 1.154]   3.0%  Noisy
+fs.tmpfs.extract       248433436.0 ns/op 246218032.0 ns/op   0.991  [0.963, 0.997]   0.5%  Win
+fs.tmpfs.find          12425234.6 ns/op 11644913.2 ns/op   0.937  [0.843, 0.953]   5.1%  Noisy
+fs.tmpfs.fsx           130960628.0 ns/op 126053368.0 ns/op   0.963  [0.957, 0.967]   0.2%  Win
+fs.tmpfs.fsync            399.4 ns/op    356.9 ns/op   0.894  [0.728, 0.906]  11.1%  Noisy
+fs.tmpfs.open_close       421.1 ns/op    402.1 ns/op   0.955  [0.835, 0.993]   6.9%  Noisy
+fs.tmpfs.rand_read        448.4 ns/op    391.1 ns/op   0.872  [0.807, 0.876]   4.5%  Noisy
+fs.tmpfs.rand_write       466.1 ns/op    408.6 ns/op   0.877  [0.813, 0.891]   4.7%  Noisy
+fs.tmpfs.readdir           47.6 ns/op     29.4 ns/op   0.618  [0.558, 0.629]   5.7%  Noisy
+fs.tmpfs.rename          1213.4 ns/op   1334.5 ns/op   1.100  [1.091, 1.171]   2.8%  Noisy
+fs.tmpfs.seq_read.warm   4355.6 ns/op   4598.1 ns/op   1.056  [1.048, 1.059]   0.4%  Slower
+fs.tmpfs.seq_write       7355.7 ns/op   5606.4 ns/op   0.762  [0.738, 0.800]   3.1%  Noisy
+fs.tmpfs.stat.hit         272.3 ns/op    262.5 ns/op   0.964  [0.869, 1.030]   5.6%  Noisy
+fs.tmpfs.stat.miss        229.0 ns/op    204.9 ns/op   0.895  [0.742, 0.958]   9.8%  Noisy
+fs.tmpfs.unlink           886.2 ns/op   1060.1 ns/op   1.196  [1.148, 1.302]   5.0%  Noisy
+fs.ufs.create            3158.3 ns/op   2551.3 ns/op   0.808  [0.794, 0.834]   1.2%  Noisy
+fs.ufs.extract         346591064.0 ns/op 354916749.0 ns/op   1.024  [1.014, 1.027]   0.4%  Slower
+fs.ufs.find            12509209.4 ns/op 11252045.6 ns/op   0.900  [0.809, 0.910]   4.9%  Noisy
+fs.ufs.fsx             422381712.0 ns/op 305049457.0 ns/op   0.722  [0.711, 0.726]   0.6%  Win
+fs.ufs.fsync            32819.4 ns/op   8011.8 ns/op   0.244  [0.243, 0.245]   0.2%  Win
+fs.ufs.open_close         422.0 ns/op    403.7 ns/op   0.957  [0.829, 0.987]   7.4%  Noisy
+fs.ufs.rand_read          486.9 ns/op    394.9 ns/op   0.811  [0.749, 0.819]   4.5%  Noisy
+fs.ufs.rand_write         849.7 ns/op    556.5 ns/op   0.655  [0.647, 0.665]   0.8%  Win
+fs.ufs.readdir             38.3 ns/op     25.0 ns/op   0.653  [0.651, 0.662]   0.3%  Win
+fs.ufs.rename            5278.3 ns/op   3277.7 ns/op   0.621  [0.612, 0.632]   1.1%  Noisy
+fs.ufs.seq_read.cold    21061.7 ns/op  18032.3 ns/op   0.856  [0.804, 0.879]   2.8%  Noisy
+fs.ufs.seq_read.warm     4760.4 ns/op   4673.3 ns/op   0.982  [0.956, 1.006]   2.3%  Noisy
+fs.ufs.seq_write        22159.8 ns/op  21607.2 ns/op   0.975  [0.836, 0.998]   6.2%  Noisy
+fs.ufs.stat.hit           267.1 ns/op    257.5 ns/op   0.964  [0.844, 0.975]   5.9%  Noisy
+fs.ufs.stat.miss          219.4 ns/op    208.5 ns/op   0.950  [0.778, 1.013]  10.6%  Noisy
+fs.ufs.unlink            3489.8 ns/op   2299.7 ns/op   0.659  [0.648, 0.666]   0.7%  Win
+
+geometric mean ratio 0.841; 0 pass, 7 win, 2 slower, 22 noisy, 0 missing
+
+components (gate: geometric mean <= 1.02):
+fs.tmpfs                15 benchmarks   0.933  pass
+fs.ufs                  16 benchmarks   0.764  pass
+xtask: perf: report in /tmp/claude-1000/-home-jkane-Projects-OS-AbyssBSD-Rust/01d51f32-26f6-4b7d-be3b-2d355f75cbcf/scratchpad/p5-stat/report.txt
