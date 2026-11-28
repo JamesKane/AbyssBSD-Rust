@@ -628,6 +628,16 @@ stock 15.1. Open:
   merge, one ACK per 23. Pure ACKs were at first not folded: folded, our sends to the build server lost data. The cause was
   `rge` (below), and they are folded now, as FreeBSD does. `p7`
   (3 runs): every component passes, geometric mean 0.849, `tcp.cpu.rx` 1.50 to 0.89.
+  **tmpfs storms and kevent (2026-11-28):** access checks read a node's permission bits (`Node::perm`), not a
+  copy of its whole attributes (9a63d8e, 876b7e1): tmpfs create/rename/unlink per file 1015/1210/900 to
+  973/1114/805 ns in isolation (stock 940/1085/766); in the suite both kernels run 9-21% slower than in
+  isolation, ours a little more, so those three still read 1.06-1.11 (tried and dropped: a tree-keyed
+  tmpfs directory, slower; a larger name cache, no change). `event.kevent`: an object's waiters and a
+  kqueue's state under preemption-only locks (62fc843; both are thread-context only, as FreeBSD's sleep
+  mutexes), a scan's output buffer not zeroed whole (153c305), and a pipe's times from a coarse clock
+  taken at statistics ticks and idle exits (58c1c06, FreeBSD's `getnanotime` in `pipe_timestamp`; 8 ms
+  precision where FreeBSD's is 1 ms). `p6` (3 runs): `kevent.pipe1` 1.113 to 0.953, `pipe1000` 1.139 to
+  0.961, `poll1000` 0.625, `select1000` 0.589, event 0.744, geometric mean 0.623.
   **fs.ufs write and create paths (2026-11-28):** `seq_write` was waiting on a fixed 16 MiB of writes
   in flight with a wakeup at every finished write; FreeBSD sizes `hirunningspace`/`lorunningspace` from
   RAM (26/17 MiB on 64 GiB) and wakes writers only at the fall to the low mark: adopted (30837e1).
