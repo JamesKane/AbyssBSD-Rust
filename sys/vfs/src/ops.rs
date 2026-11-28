@@ -86,8 +86,8 @@ pub fn access_perm(a: &crate::node::Perm, kind: Kind, cred: &Cred, want: u32) ->
 
 /// Whether `cred` may administer the node, changing its mode, times, or
 /// flags (`VADMIN`): its owner, or with `PRIV_VFS_ADMIN`; `EPERM` if not.
-fn owner(a: &Attr, cred: &Cred) -> Result<(), Errno> {
-    if cred.uid == a.uid {
+fn owner(uid: u32, cred: &Cred) -> Result<(), Errno> {
+    if cred.uid == uid {
         Ok(())
     } else {
         cred.priv_check(Priv::VfsAdmin)
@@ -97,6 +97,12 @@ fn owner(a: &Attr, cred: &Cred) -> Result<(), Errno> {
 /// The node's attributes, locked.
 fn attr_of(s: &Sleepable, st: &State) -> Result<Attr, Errno> {
     Ok(st.live()?.node().attr(s))
+}
+
+/// The node's permission bits, locked: what a check reads of its
+/// attributes, without copying them all.
+fn perm_of(s: &Sleepable, st: &State) -> Result<crate::node::Perm, Errno> {
+    Ok(st.live()?.node().perm(s))
 }
 
 /// `access` for `v`, locked as `st`, by its ACL where its mount keeps them
@@ -151,8 +157,12 @@ fn fixed_name(s: &Sleepable, dir: &Arc<Vnode>, name: &[u8]) -> Errno {
 /// `cred`, with write and search permission on directory `dir`, may
 /// remove or rename `child` out of it (the sticky bit, and the no-unlink
 /// flags).
-fn may_unlink(dir: &Attr, child: &Attr, cred: &Cred) -> Result<(), Errno> {
-    if dir.mode & S_ISVTX != 0 && owner(dir, cred).is_err() && owner(child, cred).is_err() {
+fn may_unlink(
+    dir: &crate::node::Perm,
+    child: &crate::node::Perm,
+    cred: &Cred,
+) -> Result<(), Errno> {
+    if dir.mode & S_ISVTX != 0 && owner(dir.uid, cred).is_err() && owner(child.uid, cred).is_err() {
         return Err(Errno::EPERM);
     }
     if child.flags & (IMMUTABLE | APPEND | NOUNLINK) != 0 || dir.flags & APPEND != 0 {
@@ -197,7 +207,7 @@ pub fn create(
         };
     }
     read_only(dir)?;
-    let da = attr_of(s, &st)?;
+    let da = perm_of(s, &st)?;
     access_st(s, dir, &st, cred, VWRITE | VEXEC)?;
     if da.flags & IMMUTABLE != 0 {
         return Err(Errno::EPERM);
@@ -276,10 +286,10 @@ pub fn remove(
             return Err(Errno::EBUSY);
         }
         read_only(dir)?;
-        let da = attr_of(s, &st)?;
+        let da = perm_of(s, &st)?;
         access_st(s, dir, &st, cred, VWRITE | VEXEC)?;
         let mut cst = child.write(s);
-        may_unlink(&da, &attr_of(s, &cst)?, cred)?;
+        may_unlink(&da, &perm_of(s, &cst)?, cred)?;
         let NodeOps::Directory(d) = st.live_mut()? else {
             return Err(Errno::ENOTDIR);
         };
@@ -342,7 +352,7 @@ pub fn link(
     read_only(dir)?;
     access_st(s, dir, &st, cred, VWRITE | VEXEC)?;
     let mut tst = target.write(s);
-    if attr_of(s, &tst)?.flags & (IMMUTABLE | APPEND) != 0 {
+    if perm_of(s, &tst)?.flags & (IMMUTABLE | APPEND) != 0 {
         return Err(Errno::EPERM);
     }
     let NodeOps::Directory(d) = st.live_mut()? else {
@@ -590,9 +600,9 @@ pub fn rename(
             return rename(s, fdir, fname, tdir, tname, cred, noreplace);
         }
     }
-    let fda = attr_of(s, guard_of(&mut held, fdir))?;
-    let tda = attr_of(s, guard_of(&mut held, tdir))?;
-    let fa = attr_of(s, guard_of(&mut held, &from))?;
+    let fda = perm_of(s, guard_of(&mut held, fdir))?;
+    let tda = perm_of(s, guard_of(&mut held, tdir))?;
+    let fa = perm_of(s, guard_of(&mut held, &from))?;
     access_st(s, fdir, guard_of(&mut held, fdir), cred, VWRITE | VEXEC)?;
     may_unlink(&fda, &fa, cred)?;
     access_st(s, tdir, guard_of(&mut held, tdir), cred, VWRITE | VEXEC)?;
@@ -600,7 +610,7 @@ pub fn rename(
         return Err(Errno::EPERM);
     }
     if let Some(t) = &to {
-        let ta = attr_of(s, guard_of(&mut held, t))?;
+        let ta = perm_of(s, guard_of(&mut held, t))?;
         may_unlink(&tda, &ta, cred)?;
         if t.is_dir() && !empty_dir(s, guard_of(&mut held, t))? {
             return Err(Errno::ENOTEMPTY);
@@ -732,7 +742,7 @@ pub fn setattr(
     let cur = attr_of(s, &st)?;
     let mut a = *a;
     if let Some(flags) = a.flags {
-        owner(&cur, cred)?;
+        owner(cur.uid, cred)?;
         // With `PRIV_VFS_SYSFLAGS` (root, or root in a jail with
         // `allow.chflags`), system flags change, but once one is set only
         // at securelevel 0 or below; without it, no system flag changes,
@@ -768,7 +778,7 @@ pub fn setattr(
         return Err(Errno::EPERM);
     }
     if let Some(mode) = a.mode {
-        owner(&cur, cred)?;
+        owner(cur.uid, cred)?;
         // The sticky bit on a file needs `PRIV_VFS_STICKYFILE`, setgid
         // outside the file's group `PRIV_VFS_SETGID`, and setuid on
         // another's file `PRIV_VFS_ADMIN` (FreeBSD's `ufs_chmod`).
@@ -786,7 +796,7 @@ pub fn setattr(
         }
     }
     if a.uid.is_some() || a.gid.is_some() {
-        owner(&cur, cred)?;
+        owner(cur.uid, cred)?;
         let uid = a.uid.unwrap_or(cur.uid);
         let gid = a.gid.unwrap_or(cur.gid);
         // Giving a file away, or to a group one is not in, needs
@@ -814,7 +824,7 @@ pub fn setattr(
         // The owner sets times; to the current time, so does a writer, and
         // a caller who is neither hears why it may not write (FreeBSD's
         // `vn_utimes_perm`).
-        if owner(&cur, cred).is_err() {
+        if owner(cur.uid, cred).is_err() {
             if times_now {
                 access_st(s, v, &st, cred, VWRITE)?;
             } else {
