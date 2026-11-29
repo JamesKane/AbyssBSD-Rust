@@ -628,14 +628,24 @@ stock 15.1. Open:
   merge, one ACK per 23. Pure ACKs were at first not folded: folded, our sends to the build server lost data. The cause was
   `rge` (below), and they are folded now, as FreeBSD does. `p7`
   (3 runs): every component passes, geometric mean 0.849, `tcp.cpu.rx` 1.50 to 0.89.
-  **tmpfs storms in the harness (2026-11-28, open):** `fs.tmpfs.create`/`rename`/`unlink` 1.07/1.10/1.20 in
-  `p5`. In a probe (fresh tmpfs, steady rounds) ours is level: 0.99/0.98/1.04; a 10,000-entry directory in the
-  same mount adds about 2% to ours only (misses in the mount's vnode table, `Mount::vget`). The harness's extra
-  cost depends on when the suite starts: by hand, `perf-run.sh p5` started about 27 s after boot (as the
-  harness starts) gives the harness's numbers, and started 43 s or later about 1.01/1.01/1.08. Not the cause:
-  the output path, the process count, booting from stock, stock's pin, the input push, the background fsck,
-  a 30 s syncer phase, the vnode limit, or boot-time state alone. Next: stock started early and late, then a
-  profile of the storms in an early and a late start. Also open: the `aarch64` boot case fails on HEAD in
+  **tmpfs storms in the harness (2026-11-28, 2026-11-29):** `fs.tmpfs.create`/`rename`/`unlink` were
+  1.07/1.10/1.20 in `p5`; in a probe (fresh tmpfs, steady rounds) ours is level (0.99/0.98/1.04; a
+  10,000-entry directory in the same mount adds about 2% to ours only, misses in the mount's vnode table,
+  `Mount::vget`). Most of the extra was rc's background fsck: its `sleep 60` ends about 69 s after boot,
+  when a run started at 27 s (as the harness started them) reaches the storms, about 10 ms of work.
+  AbyssBSD, a fresh boot each (medians of 3): started at 27 s 1205/1377/1077 ns, at 92 s 1094/1247/948; at 20 s
+  and 34 s, storms 7 s before and after that end, 1062-1116/1235-1278/945-967 (3 each); at 27 s with the
+  waiting shell and `sleep` killed, 1109-1140/1231-1307/942-950. Stock started so its storms ran 1-2 s
+  after its own sleep ended showed nothing (3 runs). `perf-run.sh` now waits for the background fsck to
+  finish, on both sides. Open: why its end costs AbyssBSD's storms 10-14%. `fsck -B -p` run by hand takes
+  2 ms with no block I/O; the same pipeline started by hand on a booted system did not reproduce it in
+  `p5` (one run each way, and not timed to the storms), and `storm2` averaged over blocks too long to show
+  it. The measured clock check of 2026-11-28 passed without measuring when the `ubench` pushed had no
+  `clock` mode (the build server's copy had none); it now needs its three readings. `p5` after both
+  (clocks measured): `fs.tmpfs` 0.938, `fs.ufs` 0.761; `create`/`rename`/`unlink` 1.05/1.07/1.16, and
+  1.00/1.05/1.09 in a run just before (clocks not measured). All their confidence intervals include 1.00:
+  across these two, one side's single runs differ by up to 21% with 3 rounds of 1,000 files. Next, if taken up: longer
+  storms in `ubench`, to measure what is left. Also open: the `aarch64` boot case fails on HEAD in
   `tests/user/signals.c` line 570 (the FP-state check), which stops the later aarch64 user tests.
   **stat (2026-11-28):** against stock's profile the lookup itself was level; the gap was around it. A path
   argument is copied into an uninitialized buffer in the system call's frame (`user_path!`, ccc3e2f; FreeBSD's
