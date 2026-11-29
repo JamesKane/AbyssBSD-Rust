@@ -825,9 +825,13 @@ stock 15.1. Open:
     and which way its ratio moves is not known. Every X870E run from 2026-11-23 to the fix is affected.
   - **Also:** our UFS mount does not write the mount point into the superblock (`fs_fsmnt`), as
     `ffs_mountfs` does: `fsck_ffs` showed none after our read-write mount.
-  - **Performance:** every component passed its latest run before the fix
-    (`tests/perf/x870e/results/`), which no longer counts (above). To do: run all suites at one commit.
-    `p3` was not run here.
+  - **Performance after the fix (2026-11-29, the kernel of `8af1c03`, 3 runs a side;
+    `tests/perf/x870e/results/2026-11-29-8af1c03-*`):** `p2`: all 10 components pass, geometric mean 0.592.
+    Its clocks were not measured: both sides were asked for 3000 MHz (the bench boot's command line has
+    `abyss.bench.pin_perf=88`; the `freq=54xx` in its report is read in the unpinned boot after, as on
+    11-25). `p4`-`p7`, clocks measured: 15 of 16 components pass; **`syscall` fails, 1.043** (`getpid`, its
+    only benchmark: AbyssBSD's runs 67.2, 67.2 and 60.8 ns, stock's 64.4, 64.1 and 64.6; not rerun, cause
+    not looked into). `p3` was not run here. All on one kernel.
 
 ## Phase 11: Self-hosting and hardening = **v1.0 / Day 1 complete** (L)
 
