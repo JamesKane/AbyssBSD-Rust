@@ -380,6 +380,8 @@ type InCore = (Weak<InodeCell>, Option<Weak<Object>>);
 /// What every node of one mount shares.
 struct Shared {
     ufs: ufs::Ufs<DiskIo>,
+    /// The mount point (`f_mntonname`).
+    mounted_on: alloc::boxed::Box<[u8]>,
     /// The allocation state, loaded when first mounted read-write.
     sum: Once<Mutex<ufs::Summary>>,
     /// Mounted read-write now (`MNT_UPDATE` changes it).
@@ -474,12 +476,14 @@ fn wall_seconds() -> i64 {
 }
 
 impl UfsFs {
-    /// Mounts the UFS2 file system on `disk`; read-write unless
+    /// Mounts the UFS2 file system on `disk`, whose mount point is `on`
+    /// (recorded in the superblock while read-write); read-write unless
     /// `read_only`. An unclean file system mounts read-write only when
     /// `force`d (FreeBSD's `ffs_mountfs`).
     pub(crate) fn mount(
         s: &Sleepable,
         disk: Arc<storage::Disk>,
+        on: &[u8],
         read_only: bool,
         force: bool,
     ) -> Result<Self, Errno> {
@@ -514,6 +518,7 @@ impl UfsFs {
         let fs = Self {
             shared: Arc::new(Shared {
                 ufs,
+                mounted_on: on.into(),
                 sum: Once::new(),
                 writable: AtomicBool::new(false),
                 inodes: PreemptLock::new(intmap::IntMap::new()),
@@ -616,7 +621,10 @@ impl Shared {
         }
         let ufs = &self.ufs;
         let reloaded = self.reloaded.lock().clone();
-        let sb = reloaded.as_deref().unwrap_or(ufs.superblock());
+        // As written from here on: with where it is mounted, and when.
+        let mut sb = reloaded.as_deref().unwrap_or(ufs.superblock()).clone();
+        sb.set_mounted_on(&self.mounted_on, wall_seconds());
+        let sb = &sb;
         let name = ufs.io().disk.name();
         let soft = self.deps.is_some();
         // With soft updates an unclean file system holds nothing but

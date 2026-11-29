@@ -987,7 +987,8 @@ fn mount_opts(s: &Sleepable, opts: &[MountOption], flags: u64) -> SysResult {
             let disk = disk_at(s, &p, from)?;
             let read_only = flags & abi::mount::MNT_RDONLY != 0;
             let force = flags & abi::mount::MNT_FORCE != 0 || get(b"force").is_some();
-            let fs = crate::fs::ufs::UfsFs::mount(s, disk, read_only, force)?;
+            let on = crate::fs::namespace().path_of(s, &covered, &crate::fs::root())?;
+            let fs = crate::fs::ufs::UfsFs::mount(s, disk, &on, read_only, force)?;
             // `acls` and `nfsv4acls` are UFS's own options (`ffs_mount`),
             // and exclusive; the superblock's `FS_ACLS` (`tunefs -a`) turns
             // POSIX.1e ACLs on too (`ffs_mountfs`). NFSv4 ACLs are not

@@ -823,8 +823,11 @@ stock 15.1. Open:
     the fourth CPU of the list was on the other CCD, where stock's was not. A benchmark bound to one CPU ran
     on one thread of one core on both, though not the same core. One that used several was not comparable,
     and which way its ratio moves is not known. Every X870E run from 2026-11-23 to the fix is affected.
-  - **Also:** our UFS mount does not write the mount point into the superblock (`fs_fsmnt`), as
-    `ffs_mountfs` does: `fsck_ffs` showed none after our read-write mount.
+  - **Also (found and fixed 2026-11-29):** our UFS mount did not record the mount point and the mount's
+    time in the superblock (`fs_fsmnt`, `fs_mtime`), as `ffs_mountfs` does; each read-write mount now does.
+    On the machine, `fsck_ffs` reads them: `/` on the root, a new mount's point and time, unchanged by a
+    read-only mount, and the point of one upgraded to read-write. The performance runs above are of the
+    kernel before this.
   - **Performance after the fix (2026-11-29, the kernel of `8af1c03`, 3 runs a side;
     `tests/perf/x870e/results/2026-11-29-8af1c03-*`):** `p2`: all 10 components pass, geometric mean 0.592.
     Its clocks were not measured: both sides were asked for 3000 MHz (the bench boot's command line has
