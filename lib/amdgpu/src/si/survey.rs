@@ -147,6 +147,27 @@ impl Engines {
     }
 }
 
+/// The register naming the power level the controller runs
+/// (`TARGET_AND_CURRENT_PROFILE_INDEX`), and the one with the GPU's
+/// temperature (`CG_MULT_THERMAL_STATUS`).
+pub const CURRENT_LEVEL: u32 = 0x1e6;
+pub const TEMPERATURE: u32 = 0x1c5;
+
+/// The level the controller runs, counting from 0, from [`CURRENT_LEVEL`].
+#[must_use]
+pub fn current_level(register: u32) -> u8 {
+    ((register >> 4) & 0xf).to_le_bytes()[0]
+}
+
+/// The GPU's temperature in degrees Celsius, from [`TEMPERATURE`]
+/// (`si_dpm_get_temp`; its test for a tenth bit never fires, the field being
+/// nine).
+#[must_use]
+pub fn temperature_c(register: u32) -> u16 {
+    let value = (register >> 9) & 0x1ff;
+    u16::try_from(value).unwrap_or(u16::MAX)
+}
+
 /// The chip's revision, from [`REVISION_STRAP`].
 #[must_use]
 pub fn revision(strap: u32) -> u8 {
@@ -203,6 +224,14 @@ mod tests {
         assert_eq!(back, values);
         assert_eq!(parse_line("drmn1: AMD Tahiti"), None);
         assert_eq!(parse_line("si survey 2: 180=zz"), None);
+    }
+
+    /// The values the machine's own sensor query read, in its trace.
+    #[test]
+    fn the_level_and_temperature_are_the_machines() {
+        assert_eq!(current_level(0x0800_0000), 0);
+        assert_eq!(current_level(0x0800_0030), 3);
+        assert_eq!(temperature_c(0x7a3d), 61);
     }
 
     #[test]

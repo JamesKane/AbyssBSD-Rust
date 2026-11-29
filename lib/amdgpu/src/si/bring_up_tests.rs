@@ -143,12 +143,21 @@ fn every_refusal_comes_before_any_write() {
             Box::new(set(0xa80, 0x5800_0000)),
             Refusal::MemoryEngine(memory_engine::Error::OtherMemory)
         ),
+        // A memory engine left running, trained or not, or a running run list
+        // controller: some driver has been here since power on.
         (
-            Box::new(|m: &Model| {
-                m.write32(0xa32 * 4, 1);
-                m.write32(0xa3a * 4, 0xe0);
-            }),
-            Refusal::MemoryEngine(memory_engine::Error::RunningUntrained(0xe0))
+            Box::new(set(0xa32, 1)),
+            Refusal::NotCold {
+                memory_engine: true,
+                run_list: false
+            }
+        ),
+        (
+            Box::new(set(0x30c0, 1)),
+            Refusal::NotCold {
+                memory_engine: false,
+                run_list: true
+            }
         ),
         (Box::new(set(0x1559, u32::MAX)), Refusal::Silent),
     ];
@@ -443,4 +452,67 @@ fn the_function_makes_the_machines_accesses_in_order() {
     assert!(matches!(logged.golden.peek(), Line::Read(0xa80, _)));
     assert!(matches!(logged.loader.peek(), Line::Write(0x819, _)));
     assert!(power.next_reads(0x20a));
+}
+
+/// If the clock registers are not what the checks read by the time `set_up`
+/// reads them, the run says so and uses the later ones.
+#[test]
+fn clocks_that_change_before_set_up_are_said_and_used() {
+    /// The engine clock's function register.
+    const ENGINE_PLL_CONTROL: usize = 0x180;
+    /// Writes to the memory engine's program port change it.
+    struct Changing<'a>(Watched<'a>);
+    impl Window for Changing<'_> {
+        fn read32(&self, offset: usize) -> u32 {
+            self.0.read32(offset)
+        }
+        fn write32(&self, offset: usize, value: u32) {
+            if offset == 0xa33 * 4 {
+                self.0.model.write32(ENGINE_PLL_CONTROL * 4, 0x4000_0000);
+            }
+            self.0.write32(offset, value);
+        }
+    }
+    let Some(_) = files() else {
+        return;
+    };
+    let run = |changes: bool| {
+        let model = gpu();
+        let watched = Watched {
+            model: &model,
+            writes: RefCell::default(),
+        };
+        let changing = Changing(watched);
+        let bios = Registers::default();
+        let delay = |_| {};
+        let events = RefCell::new(Vec::new());
+        let report = |e| events.borrow_mut().push(e);
+        let registers: &dyn Window = if changes { &changing } else { &changing.0 };
+        let machine = Machine {
+            registers,
+            bios: &bios,
+            link_status: Some(LINK),
+            delay_us: &delay,
+            report: &report,
+        };
+        let mut power = Power::default();
+        power
+            .start(&machine, files().unwrap(), Some(Step::FirstSwitch))
+            .unwrap();
+        assert!(matches!(power, Power::Running(_)), "{power:?}");
+        // The state table the controller was given, whose levels carry the
+        // clock registers.
+        let table = smc::Controller::new(&model, &delay).tables().unwrap().state;
+        let words: Vec<u32> = (0..753).map(|i| model.word(table + 4 * i)).collect();
+        (events.into_inner(), words)
+    };
+    let (quiet, unchanged) = run(false);
+    let (events, changed) = run(true);
+    assert!(!quiet.contains(&Event::ClocksChanged));
+    let at = events
+        .iter()
+        .position(|e| *e == Event::ClocksChanged)
+        .unwrap();
+    assert_eq!(events[at - 1], Event::Before(Step::SetUp));
+    assert_ne!(changed, unchanged);
 }

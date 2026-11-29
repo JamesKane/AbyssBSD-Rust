@@ -21,11 +21,17 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use abi::errno::Errno;
 use amdgpu::regs::Window;
-use amdgpu::si::bring_up::{self, Files, Machine, Power, Step};
+use amdgpu::si::bring_up::{self, Event, Files, Machine, Power, Step};
+use amdgpu::si::dpm::RegisterIo;
 use amdgpu::si::firmware::file;
 use sched::Sleepable;
 use sync::SpinLock;
 use vgapci::Aperture;
+
+/// The wait after a step's line is logged, so that it reaches the screen (the
+/// terminal draws later than the line is printed) and any listener before
+/// the step is made: a hang then has its step named.
+const BEFORE_A_STEP_NS: u64 = 1_000_000_000;
 
 /// Where the controller's and the memory engine's firmware are read from.
 const FIRMWARE_DIRECTORY: &str = "/lib/firmware/amdgpu";
@@ -91,13 +97,20 @@ impl SiPower {
     /// Runs `work` with the machine over this GPU's registers.
     fn with_machine(
         &self,
+        s: &Sleepable,
         gpu: &Aperture,
-        work: impl FnOnce(&Machine<'_, amdgpu::si::dpm::RegisterIo<'_>>),
+        work: impl FnOnce(&Machine<'_, RegisterIo<'_>>),
     ) {
         let registers = Writing(gpu);
         let delay = |us| bus::manager().delay_us(us);
         let bios = bring_up::bios_registers(&registers, &delay);
-        let report = |event| self.log(format_args!("power: {event:?}"));
+        let queue = sched::WaitQueue::new();
+        let report = |event| {
+            self.log(format_args!("power: {event:?}"));
+            if matches!(event, Event::Before(_)) {
+                bus::manager().wait_timeout(s, &queue, &mut || false, BEFORE_A_STEP_NS);
+            }
+        };
         work(&Machine {
             registers: &registers,
             bios: &bios,
@@ -139,10 +152,22 @@ impl SiPower {
             return;
         };
         self.log(format_args!("power: checking, then steps up to {last:?}"));
-        self.with_machine(&gpu, |machine| match power.start(machine, files, last) {
-            Ok(()) => self.log(format_args!("power: finished: {}", describe(power))),
+        let mut wrote = false;
+        self.with_machine(s, &gpu, |machine| match power.start(machine, files, last) {
+            Ok(()) => {
+                wrote = last.is_some();
+                self.log(format_args!("power: finished: {}", describe(power)));
+            }
             Err(refusal) => self.log(format_args!("power: refused: {refusal:?}")),
         });
+        // What the run left, to compare with what attach found.
+        if wrote {
+            let log = |args: core::fmt::Arguments<'_>| self.log(args);
+            crate::si::log_registers(&gpu, &log);
+            if matches!(power, Power::Running(_)) {
+                crate::si::log_sensors(&gpu, &log);
+            }
+        }
     }
 
     /// `si_power`'s write: a run on its own thread.
@@ -181,7 +206,7 @@ impl SiPower {
         })
     }
 
-    fn shut_down_taken(&self, power: &mut Power) {
+    fn shut_down_taken(&self, s: &Sleepable, power: &mut Power) {
         if !matches!(power, Power::Running(_)) {
             return;
         }
@@ -190,28 +215,31 @@ impl SiPower {
             return;
         };
         self.log(format_args!("power: shutting down"));
-        self.with_machine(&gpu, |machine| power.shut_down(machine));
+        self.with_machine(s, &gpu, |machine| power.shut_down(machine));
         self.log(format_args!("power: {}", describe(power)));
     }
 
     /// The driver's stop, at a shutdown, a reboot or a detach: shuts down
     /// only what a run here started.
-    pub(crate) fn stop(&self) {
+    pub(crate) fn stop(&self, s: &Sleepable) {
         let Some(mut power) = self.take() else {
             self.log(format_args!(
                 "power: a run is in progress; not shut down: power off"
             ));
             return;
         };
-        self.shut_down_taken(&mut power);
+        self.shut_down_taken(s, &mut power);
         self.put(power);
     }
 
     fn state(&self) -> String {
-        if self.busy.load(Ordering::Acquire) {
+        // Taken, not locked, while it is put into words, which allocates.
+        let Some(power) = self.take() else {
             return "a run is in progress".into();
-        }
-        describe(&self.state.lock())
+        };
+        let words = describe(&power);
+        self.put(power);
+        words
     }
 }
 
@@ -257,7 +285,7 @@ pub(crate) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, power: &Arc<Si
         "Write 1 to shut power management down",
         move || {
             let power = p.take().ok_or(Errno::EBUSY)?;
-            p.on_a_thread(power, |me, _, power| me.shut_down_taken(power))
+            p.on_a_thread(power, |me, s, power| me.shut_down_taken(s, power))
         },
     );
 }

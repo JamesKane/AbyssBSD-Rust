@@ -2030,6 +2030,7 @@ management, so none of it is in the trace.
 | Step | What it does | Decision |
 |---|---|---|
 | Device setup | `asic_init` only if the memory size reads 0; no reset (`si_need_reset_on_init` is false) | **Skip**, as the reference does on the Mac. An unposted GPU is already refused. |
+| Before the blocks: `amdgpu_atombios_scratch_regs_init` | writes `BIOS_SCRATCH_2` and `6`: backlight and display switching flags for the video BIOS | **Skip.** The BIOS tables run here read neither (the lockstep's register file for the timing table holds `0x5cd`, `0x9dd`, `0x9de` and `0xa02` only, and the leakage table reads only its register). Before the third capture's window. |
 | Common: revision | read from `CC_DRM_ID_STRAPS` | **Do:** `drmn` gives `Design` the surveyed revision. |
 | Common: `si_fix_pci_max_read_req_size` | PCIe read request size | **Skip:** DMA only; bus mastering stays off. |
 | Common: golden registers | four tables, 170 register patches (36 general, 7 run list, 126 clock gating, 1 more) | **Done:** `si::golden` (18.23). |
@@ -2283,6 +2284,9 @@ each step before making it.
 register, which asking whether the controller runs takes:
 
 - initialised by the firmware; GDDR5; no register read as all ones;
+- **as at power on:** the memory engine stopped and the run list controller off, as the third
+  capture read them before the reference wrote anything. A warm reboot of AbyssBSD forgets that a
+  run was made, but leaves the memory engine running;
 - the link at 8 GT/s, from the PCIe capability;
 - both interrupt enables off;
 - **every display controller off** (neither bit 0 nor bit 16 of `CRTC_CONTROL`). So the GPU with
@@ -2296,7 +2300,10 @@ register, which asking whether the controller runs takes:
   first read of the clock registers. `set_up` reads them again, and a run logs it if they differ.
 
 **One run that writes per power-on.** After a refusal nothing has been written and another try is
-allowed. After a run, a failure or a shutdown, only a power cycle starts again. A failure from
+allowed. After a run, a failure or a shutdown, the lifecycle refuses another until the kernel
+restarts, and after a warm restart the "as at power on" check does, once the memory engine was
+loaded. (A run stopped after the golden settings alone leaves no engine running, so a warm restart
+is not refused then: **power off** is still the rule.) A failure from
 `enable` on shuts the controller down. `drmn`'s `stop` (shutdown, reboot, detach) shuts down what a
 run left running, but not a run still in progress.
 
@@ -2322,6 +2329,26 @@ The stick also needs `tahiti_smc.bin` and `tahiti_mc.bin` (AMD's firmware, not i
 in `/lib/firmware/amdgpu/`. **Not wired yet:** the Mac's power limit (`asmc`) and polling the GPU's
 temperature. The controller's own thermal protection is set up, but nothing here reacts to heat, so
 **runs are made on an idle machine.**
+
+**What a run logs.** Each step is named and then waited on for a second before it is made: the
+saved log buffer and serial port are written as a line is printed, but the screen's terminal draws
+later. (That a line is on the screen by then has not been tested on hardware.) A run that wrote
+logs the attach's reads again at its end: the survey, the golden preview (after step 1 it should
+list none of the 41; anything listed is a finding) and the link. If power management runs, it also
+logs the **current power level and temperature** (`0x1e6` bits 4 to 7; `0x1c5` bits 9 to 17, in
+degrees). That is the check of step 5 beyond the messages' answers: at idle, with the first switch
+made, the reference's GPUs read level 0. If the clock registers `set_up` reads differ from the
+checks' reading, the run logs `ClocksChanged` and uses the later ones; a difference in the first
+boot's survey in those registers (`0x180` to `0x189`, `0xae8` to `0xaf4`) would show first.
+
+**Step 1 stays where no reference does.** `radeon` goes from the golden settings to starting power
+management in milliseconds, with the run list controller off. A run stopped after step 1 is the
+first time anything stays in that state.
+
+**The firmware** is `tahiti_smc.bin` (SHA-256
+`6fa1ebd7df9eabfe5764e3f4f1791bfb87a0c9ba970698680bf276b71e5cfa51`) and `tahiti_mc.bin`
+(`d33b357cce7af8eabea0fa22197131e7a337fd4201a8cff96ad288cd882af533`), from FreeBSD's
+`drm-kmod-firmware` (itself from linux-firmware), as the fork on this machine uses them.
 
 **The first run** (once MP4 is done):
 

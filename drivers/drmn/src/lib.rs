@@ -337,7 +337,7 @@ impl Driver for Drmn {
     fn stop(&self, cx: &mut StopCx<'_>, why: StopReason) {
         if let Backend::SouthernIslands { power } = &self.backend {
             // Whatever the reason: it acts only on what a trigger started.
-            power.stop();
+            power.stop(cx.sleepable());
         }
         if let Backend::Amd(a) = &self.backend {
             a.stop_interrupts();

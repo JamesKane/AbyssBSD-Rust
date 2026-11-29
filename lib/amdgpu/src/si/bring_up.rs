@@ -6,8 +6,10 @@
 //!
 //! [`Power`] is the GPU's lifecycle. Its checks refuse before anything is
 //! written (but for the controller's index register, which asking whether the
-//! controller runs takes). One run that writes is allowed per boot: after a
-//! failure, a stop partway or a shutdown, only a power cycle starts again.
+//! controller runs takes). One run that writes is allowed: [`Power`] refuses
+//! another, and after a warm reboot, which forgets it, the checks refuse a
+//! GPU that is not as it was at power on. So after a failure, a stop partway
+//! or a shutdown, only a power cycle starts again.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -82,8 +84,15 @@ impl Step {
 /// written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// A run that wrote has been made since power on.
+    /// A run that wrote has been made since this kernel started.
     AlreadyRun,
+    /// Not as the firmware leaves it at power on: the memory engine or the
+    /// run list controller runs, so some driver, this one before a warm
+    /// reboot included, has been at the GPU.
+    NotCold {
+        memory_engine: bool,
+        run_list: bool,
+    },
     /// A register the checks need reads all ones.
     Silent,
     /// The firmware did not initialise it.
@@ -308,6 +317,12 @@ fn check<B: atom::Io>(
         machine.read(survey::INTERRUPT_RING_CONTROL),
     )
     .ok_or(Refusal::Silent)?;
+    if engines.memory || engines.run_list {
+        return Err(Refusal::NotCold {
+            memory_engine: engines.memory,
+            run_list: engines.run_list,
+        });
+    }
     if engines.interrupt_ring || machine.answer(reg::INTERRUPT_CONTROL)? & 1 != 0 {
         return Err(Refusal::InterruptsOn);
     }

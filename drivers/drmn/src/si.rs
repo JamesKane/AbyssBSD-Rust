@@ -46,6 +46,30 @@ pub(crate) fn vbios_image(gpu: &Aperture) -> Option<Vec<u8>> {
     .ok()
 }
 
+/// The reads attach logs, which a run logs again when it is done: the
+/// survey, the golden settings not yet made and the link. Reads only.
+pub(crate) fn log_registers(gpu: &Aperture, log: &dyn Fn(core::fmt::Arguments<'_>)) {
+    let bus = gpu.pci().function.addr.bus;
+    let registers = Registers(gpu);
+    log_survey(bus, &registers, log);
+    log_golden(bus, &registers, log);
+    log_link(gpu, log);
+}
+
+/// Logs the power level the controller runs and the GPU's temperature. Reads
+/// only.
+pub(crate) fn log_sensors(gpu: &Aperture, log: &dyn Fn(core::fmt::Arguments<'_>)) {
+    let registers = Registers(gpu);
+    let read = |r: u32| registers.read32(r as usize * 4);
+    let level = read(survey::CURRENT_LEVEL);
+    let temperature = read(survey::TEMPERATURE);
+    log(format_args!(
+        "power level {} ({level:#010x}), {} C ({temperature:#010x})",
+        survey::current_level(level),
+        survey::temperature_c(temperature),
+    ));
+}
+
 /// Logs the registers power management starts from, and what it would make
 /// of them.
 fn log_survey(bus: u8, registers: &Registers<'_>, log: &dyn Fn(core::fmt::Arguments<'_>)) {
@@ -147,9 +171,7 @@ pub(crate) fn identify(
         ident.device, ident.revision,
     ));
     if powered {
-        log_survey(gpu.pci().function.addr.bus, &registers, log);
-        log_golden(gpu.pci().function.addr.bus, &registers, log);
-        log_link(gpu, log);
+        log_registers(gpu, log);
     }
     // The BIOS is only decoded: running its tables waits for the driver.
     match vbios_image(gpu).map(Image::parse) {
