@@ -15,10 +15,10 @@
 //!   did not log (the test reads both as 0);
 //! - the displays at each step, which are the display driver's to say;
 //! - on the GPU at bus 2, the second switch, with the level setting after it:
-//!   it has three levels and reads no stutter register, as the reference does
-//!   with the video decoder on, so it is taken to be the switch to the
-//!   decoder's state (stage S5);
+//!   it has three levels, and which state it switches to is not yet known;
 //! - each GPU's last read, whose repeat count the logger never wrote;
+//! - on the second boot, one message's second read of the answer, missing
+//!   where the sensor reads interrupted it;
 //! - the logging patch's own snapshot;
 //! - the firmware's words, which the trace left out: they must be the file's;
 //! - two reads by another thread, of sensors (see [`SENSOR_READS`]);
@@ -210,6 +210,33 @@ impl Replay {
         }
     }
 
+    /// A message's second read of the answer, which the log lost where the
+    /// sensor thread's reads came in the middle of it: the answer already
+    /// read, if only those reads are next and what follows them is no read of
+    /// the answer. Passes them, so it is given once.
+    fn lost_to_the_sensors(&self, offset: usize) -> Option<u32> {
+        if offset != reg::RESPONSE {
+            return None;
+        }
+        let at = self.at.get();
+        let is_sensor = |l: &Line| matches!(l, Line::Read(r, _) if SENSOR_READS.contains(r));
+        let sensors = self.lines[at..]
+            .iter()
+            .take_while(|l| is_sensor(&l.1))
+            .count();
+        let is_answer = |l: &Line| matches!(l, Line::Read(r, _) if *r as usize * 4 == offset);
+        if sensors == 0 || is_answer(&self.lines.get(at + sensors)?.1) {
+            return None;
+        }
+        match self.lines[..at].last()? {
+            (_, Line::Read(r, v)) if *r as usize * 4 == offset && *v != 0 => {
+                self.at.set(at + sensors);
+                Some(*v)
+            }
+            _ => None,
+        }
+    }
+
     /// Passes everything before the next read of `register`.
     fn skip_to_register(&self, register: u32) {
         let at = self.at.get();
@@ -235,9 +262,11 @@ impl Replay {
 
     /// The next access's sequence number and the line itself, not consumed.
     fn peek(&self) -> Option<&(u32, Line)> {
-        self.lines[self.at.get()..]
-            .iter()
-            .find(|(_, l)| !matches!(l, Line::Mark(_)))
+        self.lines[self.at.get()..].iter().find(|(_, l)| match l {
+            Line::Mark(_) => false,
+            Line::Read(register, _) => !SENSOR_READS.contains(register),
+            _ => true,
+        })
     }
 
     fn is_indirect(value: u32) -> bool {
@@ -257,7 +286,10 @@ impl Window for Replay {
                 other => panic!("at trace line {seq}: read indirect {at:#x}, not {other:x?}"),
             }
         }
-        if let Some(value) = self.unlogged_last(offset) {
+        if let Some(value) = self
+            .unlogged_last(offset)
+            .or_else(|| self.lost_to_the_sensors(offset))
+        {
             return value;
         }
         let (seq, line) = self.next("a read");

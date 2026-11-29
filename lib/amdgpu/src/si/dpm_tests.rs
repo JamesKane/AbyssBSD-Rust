@@ -30,6 +30,7 @@ use crate::vbios::Image;
 const SLOW_SELECT: usize = 0x13f;
 const MISC_CLOCK: usize = 0x19c;
 const FAN_DUTY: usize = 0x1d6;
+const FAN_CONTROL: usize = 0x1d7;
 const BIOS_SCRATCH_4: usize = 0x5cd;
 const MEMORY_MODULE: u8 = 2;
 /// A controller's answer that is not done.
@@ -171,7 +172,7 @@ fn the_first_revision_sleeps_on_a_slower_clock() {
 }
 
 #[test]
-fn a_fan_of_no_duty_gets_no_table_and_is_still_started() {
+fn a_fan_of_no_duty_is_left_to_the_hardware() {
     for duty in [0, 0xff] {
         on_model(1, |mac, design, model, hw| {
             model.write32(FAN_DUTY * 4, duty);
@@ -184,7 +185,11 @@ fn a_fan_of_no_duty_gets_no_table_and_is_still_started() {
             // The table's maximum duty, where the loaded firmware has other
             // bytes.
             assert_eq!(model.word(fan + 32) >> 16 == 0xff, duty != 0, "duty {duty}");
-            assert!(messages(model).contains(&(Message::StartFanControl as u32)));
+            let started = messages(model).contains(&(Message::StartFanControl as u32));
+            assert_eq!(started, duty != 0, "duty {duty}");
+            // The static mode, in the fan control's bits 11 to 13.
+            let mode = (model.read32(FAN_CONTROL * 4) >> 11) & 7;
+            assert_eq!(mode == 1, duty != 0, "duty {duty}");
         });
     }
 }
@@ -236,6 +241,16 @@ fn a_refused_display_notice_passes_and_a_silent_controller_does_not() {
             design.tell_displays(hw, Heads::default()),
             Err(Error::Controller(smc::Error::Timeout(Message::NoDisplay)))
         );
+    });
+}
+
+#[test]
+fn a_refused_fan_start_does_not_stop_the_start() {
+    on_model(1, |mac, design, model, hw| {
+        model.write32(FAN_DUTY * 4, 0xff);
+        model.refuse.set(Some(Message::StartFanControl as u32));
+        start(design, mac, hw).unwrap();
+        assert_eq!((model.read32(FAN_CONTROL * 4) >> 11) & 7, 1);
     });
 }
 

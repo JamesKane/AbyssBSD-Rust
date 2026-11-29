@@ -524,7 +524,11 @@ impl<'a> Design<'a> {
             hw.controller().copy(tables.fan, &table)?;
         }
         hw.controller().resume()?;
-        hw.controller().send(Message::StartFanControl)?;
+        // A fan of no maximum duty is left to the hardware.
+        if duty == 0 {
+            return Ok(());
+        }
+        ignore_refusal(hw.controller().send(Message::StartFanControl))?;
         // The reference first reads the mode and the minimum to restore.
         hw.read(reg::FAN_CONTROL);
         hw.read(reg::FAN_CONTROL);

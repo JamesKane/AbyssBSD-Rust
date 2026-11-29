@@ -1866,9 +1866,9 @@ display update, and on bus 2 a later switch with the activity accounting already
 
 - the reference's probe of the memory before power management (each GPU's first five lines). It
   includes one write, of `MC_SEQ_IO_DEBUG_INDEX`, which this driver does not make;
-- on bus 2, the second switch and its level setting. It has three levels and reads no stutter
-  register, as the reference does with the video decoder on, so it is taken to be the switch to
-  the decoder's state (S5). This is inferred;
+- on bus 2, the second switch and its level setting. It has three levels. Which state it switches
+  to is not yet known. This must be settled before the trigger, because bus 2, with no display, is
+  the natural GPU to try first;
 - the logging patch's snapshot; the muted firmware words (compared with the file instead); each
   GPU's last read, whose repeat count the logger never wrote; two reads by another thread's sensor
   query (`0x1e6` and `0x1c5`, read nowhere else);
@@ -1925,4 +1925,28 @@ trace never read. A difference is not necessarily a fault. The reference read af
 had set up the GPU's other blocks (memory controller, display), and AbyssBSD leaves them as the
 firmware did. Each one has to be explained before the trigger is used. The comparison has run only
 on logs made from the trace, one matching and one with a register changed.
+
+### 18.18 S2d: the second boot, and a fan correction (2026-11-29)
+
+A second cold boot's trace (`<capture>/freebsd2`) replays on both GPUs through its load, with the
+same sequence of steps, including the skipped switch. It needed one more exception: one message's
+second read of the answer is missing where the sensor thread's reads interrupted it (a logger race,
+inferred). The VFCT comparison needs the first capture's `acpi/` directory.
+
+**Corrected:** with a maximum fan duty of zero, the reference loads no fan table, sends no
+`StartFanControl` and leaves the fan's mode alone. It also ignores a refusal of that message. The
+first version started fan control regardless, and its test asserted that.
+
+**Not yet used:** the second trace's platform-limit toggle (`si-smclog-limit.txt`, from line 22775
+on, including traffic outside the set-power-state marks). The shutdown path was not captured, so
+disable can only be tested against the model.
+
+**Before the trigger,** besides what 18.16 leaves:
+
+- identify the skipped switch (compare driver states built from the video BIOS's three-level states
+  with what it uploads);
+- list from the reference's source what its other blocks do before its power management starts
+  (golden registers, the memory controller's microcode, the interrupt controller's thermal
+  enable), and do each one or say why not. The survey cannot show these: it reads only what power
+  management reads.
 
