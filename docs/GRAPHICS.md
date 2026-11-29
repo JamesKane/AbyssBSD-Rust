@@ -1970,9 +1970,33 @@ at it.
 
 What reads the limit (`asmc`'s `platform_limit`) and calls this is still to be wired.
 
-**Next, before `drmn` calls any of this:** the traces show many display updates with no switch after
-them, so the replay still decides when to switch. The library should decide, as the reference does
-(`si_dpm_check_state_equal`, still to be read): one entry point that tells the displays, plans, and
-switches only if the levels changed. Also still to settle: the reference writes nothing for a display
-whose line time is 0, which this driver cannot know before S3.
+### 18.21 S2d: when to switch (2026-11-29)
+
+**`Design::update(heads, heat)`** is the one way to say that the displays or the heat have changed.
+`switch`, `allow` and `tell_displays` are no longer public, so `drmn` cannot call them. As the
+reference does (`amdgpu_dpm_change_power_state_locked`), it:
+
+1. plans the levels (first, so that a plan that cannot be made sends nothing);
+2. always tells the controller of the displays;
+3. compares the planned levels (clocks, voltages, link speed) with the running ones
+   (`si_check_state_equal`). If they are equal it sends nothing more, not even the level setting;
+4. else switches, then allows all the levels, or only the lowest when hot.
+
+The first update after `enable` always switches. Two differences from the reference: after a failed
+switch or level setting the running levels count as unknown, so the next update tries again (the
+reference takes the new state to be running); and the video clocks are not compared, since nothing
+here plans a video state before S5.
+
+**`Heads`** is now the controllers that are on, a bit each, and the first one's blank. The count
+comes from the bits, so the two cannot disagree. A controller belongs in it only with a mode set,
+which gives it a blank and gives the reference a line time. That settles the reference's other early
+return in `si_upload_smc_data` (a line time of 0).
+
+**The replay now checks the decision.** It says only what changed, and every switch made or left out
+in both captures is the library's: 43, 8 and 131 updates on the two GPUs that must not switch, and
+the switches at the start, after the video state, and on each change of the power limit. The video
+state itself is still applied by the test. With every update switching, the replay fails. A
+comparison of only the level count passes the replay, because every change of state in the captures
+also changes the count; `si::dpm_tests` catches it (a short blank keeps four levels and changes
+them).
 

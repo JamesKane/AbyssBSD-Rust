@@ -14,7 +14,8 @@
 //! - what the test is told and the trace does not decide: the chip's
 //!   revision, and the timer clock, whose two clock pin registers the trace
 //!   did not log (the test reads both as 0);
-//! - the displays at each step, which are the display driver's to say;
+//! - what changed at each step (the displays, the power limit): whether a
+//!   switch follows is the library's decision, and is checked;
 //! - each GPU's last read, whose repeat count the logger never wrote;
 //! - on the second boot, one message's second read of the answer, missing
 //!   where the sensor reads interrupted it;
@@ -38,16 +39,16 @@ use std::string::String;
 use std::vec::Vec;
 
 use super::clocks::Clocks;
-use super::dpm::{self, Design, Hardware, Heads};
+use super::dpm::{self, Change, Design, Hardware, Heads, Running};
 use super::firmware;
 use super::firmware_info::BootDefaults;
-use super::policy::{self, Displays, Heat, Plan, VoltageSteps};
+use super::policy::{Heat, Plan};
 use super::powerplay::PowerPlay;
 use super::smc::reg;
 use super::state::Board;
 use super::tables::VoltageTables;
 use super::voltage::{LeakageVoltages, Millivolts};
-use super::voltage_objects::{PinTable, VoltageObjects};
+use super::voltage_objects::VoltageObjects;
 use crate::atom;
 use crate::regs::Window;
 use crate::vbios::Image;
@@ -348,6 +349,38 @@ impl atom::Io for Table<'_> {
     fn delay_us(&self, _: u64) {}
 }
 
+/// One GPU's power management, told of changes.
+struct Gpu<'a, 'd> {
+    bus: u8,
+    design: &'a Design<'d>,
+    hardware: &'a Hardware<'a, Table<'a>>,
+    running: Running,
+}
+
+impl Gpu<'_, '_> {
+    fn update(&mut self, heads: Heads, heat: Heat) -> Change {
+        self.design
+            .update(self.hardware, &mut self.running, heads, heat)
+            .unwrap()
+    }
+
+    /// An update that must switch: whether to the lowest level only.
+    fn switches(&mut self, heads: Heads, heat: Heat) -> bool {
+        match self.update(heads, heat) {
+            Change::Switched { low_only, .. } => low_only,
+            Change::Unchanged => panic!("bus {}: no switch", self.bus),
+        }
+    }
+
+    /// `times` updates that must not switch.
+    fn stays(&mut self, heads: Heads, heat: Heat, times: usize) {
+        for i in 0..times {
+            let change = self.update(heads, heat);
+            assert_eq!(change, Change::Unchanged, "bus {}: update {i}", self.bus);
+        }
+    }
+}
+
 /// The video decoder's state as the reference adjusts it: with video clocks
 /// to hold, neither the engine's nor the memory's clock may change between
 /// levels, so every level runs as the top one. (This board's other
@@ -452,89 +485,65 @@ fn power_management_replays_the_machines_trace() {
             revision: 1,
         };
         let prepared = design.prepare(&file).unwrap();
-        let mut running = design.enable(&hardware, &prepared).unwrap();
+        let running = design.enable(&hardware, &prepared).unwrap();
 
         // The firmware's words, which the trace left out.
         let words: Vec<u32> = firmware::Smc::parse(&file).unwrap().words().collect();
         assert_eq!(*replay.firmware_words.borrow(), words, "bus {bus}");
 
-        // The first switch: no display had been set up yet.
-        design.tell_displays(&hardware, Heads::default()).unwrap();
-        let pins = |t: &PinTable| t.settings.iter().map(|s| s.level).collect::<Vec<_>>();
-        let (core, interface) = (pins(&voltages.core), pins(&voltages.interface));
-        let steps = VoltageSteps {
-            core: &core,
-            interface: &interface,
+        // From here the test says only what changed, and the library decides
+        // whether to switch: a switch made or left out wrongly is not the
+        // machine's next line.
+        let cool = Heat::default();
+        let hot = Heat {
+            platform_limit: true,
+            gpu_too_hot: false,
         };
-        let plan = policy::plan(&power, steps, Displays::Off, Heat::default()).unwrap();
-        design
-            .switch(&hardware, &mut running, &plan, Heads::default())
-            .unwrap();
-        design.allow(&hardware, &running, plan.low_only).unwrap();
+        let none = Heads::default();
+        // The GPU at bus 6's monitor: on controller 0 (a later switch with
+        // it on names it), with a blank long enough to change the memory
+        // clock in.
+        let monitor = Heads {
+            controllers: 1,
+            blank_us: 461,
+        };
+        let mut gpu = Gpu {
+            bus,
+            design: &design,
+            hardware: &hardware,
+            running,
+        };
+
+        // The first, no display yet set up.
+        assert!(!gpu.switches(none, cool));
 
         // Then, to the end of the trace: the display updates, the thermal
         // range's one renewal, and on the GPU at bus 2 two more switches,
         // with the activity accounting already on. The GPU at bus 6 had no
-        // display until its ninth update after the switch, then its monitor,
-        // on controller 0 (the second boot's switch with it on names it).
-        let none = Heads::default();
-        let monitor = Heads {
-            count: 1,
-            controllers: 1,
-        };
-        let tell = |heads: Heads, times: usize| {
-            for _ in 0..times {
-                design.tell_displays(&hardware, heads).unwrap();
-            }
-        };
+        // display until its ninth update after the switch, then its monitor.
         if bus == 2 {
-            tell(none, 1);
-            // The driver's test of the video decoder, then back.
+            // The driver's test of the video decoder. Its state is not
+            // planned here, so what `update` does is done by hand.
+            replay.reseed(BURST_TIME);
+            design.tell_displays(&hardware, none).unwrap();
             let video = video_plan(&power);
-            replay.reseed(BURST_TIME);
-            design
-                .switch(&hardware, &mut running, &video, Heads::default())
-                .unwrap();
-            design.allow(&hardware, &running, video.low_only).unwrap();
+            let change = design.apply(&hardware, &mut gpu.running, &video, none);
+            assert!(matches!(change, Ok(Change::Switched { .. })));
             design.renew_thermal_range(&hardware).unwrap();
-            tell(none, 1);
-            // Back to the first state, the activity accounting now on.
+            // Back to the first state.
             replay.reseed(BURST_TIME);
-            design
-                .switch(&hardware, &mut running, &plan, Heads::default())
-                .unwrap();
-            design.allow(&hardware, &running, plan.low_only).unwrap();
-            tell(none, 43);
+            assert!(!gpu.switches(none, cool));
+            gpu.stays(none, cool, 43);
         } else {
             design.renew_thermal_range(&hardware).unwrap();
-            tell(none, 8);
-            tell(monitor, 131);
+            gpu.stays(none, cool, 8);
+            gpu.stays(monitor, cool, 131);
         }
         if with_limit {
-            let (heads, displays) = if bus == 6 {
-                // The monitor's vertical blank, long enough to change the
-                // memory clock in.
-                let on = Displays::On {
-                    count: 1,
-                    blank_us: 461,
-                };
-                (monitor, on)
-            } else {
-                (none, Displays::Off)
-            };
-            for platform_limit in [true, false] {
-                let heat = Heat {
-                    platform_limit,
-                    gpu_too_hot: false,
-                };
-                let plan = policy::plan(&power, steps, displays, heat).unwrap();
-                assert_eq!(plan.low_only, platform_limit);
-                tell(heads, 1);
+            let heads = if bus == 6 { monitor } else { none };
+            for heat in [hot, cool] {
                 replay.reseed(BURST_TIME);
-                design
-                    .switch(&hardware, &mut running, &plan, heads)
-                    .unwrap();
-                design.allow(&hardware, &running, plan.low_only).unwrap();
+                assert_eq!(gpu.switches(heads, heat), heat == hot, "bus {bus}");
             }
         }
         assert_eq!(replay.peek(), None, "bus {bus}: left over");

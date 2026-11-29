@@ -10,7 +10,9 @@
 //! missing or extra fails it.
 //!
 //! [`Design::prepare`] does everything that can fail without the hardware
-//! before [`Design::enable`] writes anything.
+//! before [`Design::enable`] writes anything. After that [`Design::update`]
+//! is the one way to say that the displays or the heat have changed: it
+//! decides whether to switch.
 //!
 //! Omitted, because nothing here has what they need: the ultra-low-voltage
 //! state's messages (the reference disables it on Tahiti), video clocks,
@@ -27,13 +29,14 @@ use super::estimation;
 use super::firmware;
 use super::firmware_info::BootDefaults;
 use super::memory_registers::{self, MemoryRegisters};
-use super::policy::Plan;
+use super::policy::{self, Displays, Heat, Plan, VoltageSteps};
 use super::powerplay::{CLASS_BOOT, Level, PowerPlay};
 use super::smc::{self, Controller, Forced, Message};
 use super::state::{self, Board, Builder};
 use super::survey;
 use super::tables::{self, PowerLimits, StateTable, VoltageTables, layout};
 use super::voltage::Millivolts;
+use super::voltage_objects::PinTable;
 use crate::atom;
 use crate::regs::Window;
 use crate::vbios::Image;
@@ -122,6 +125,7 @@ pub enum Error {
     MemoryRegisters(memory_registers::Error),
     Timing(arbitration::Error),
     Estimation(estimation::Error),
+    Policy(policy::Error),
 }
 
 macro_rules! from_error {
@@ -141,7 +145,8 @@ from_error!(
     clocks::Error => Clocks,
     memory_registers::Error => MemoryRegisters,
     arbitration::Error => Timing,
-    estimation::Error => Estimation
+    estimation::Error => Estimation,
+    policy::Error => Policy
 );
 
 /// What is known before power management starts: the video BIOS and what the
@@ -179,16 +184,51 @@ pub struct Running {
     accounting: bool,
     /// Whether the controller keeps the long-term average: until it refuses.
     long_term_average: bool,
+    /// The levels the controller was last switched to and allowed as
+    /// planned. `None` from the start, where it runs the boot state's one
+    /// level, and after a switch that failed.
+    current: Option<Vec<Level<Millivolts>>>,
     /// The running state's level count.
     levels: u32,
 }
 
-/// The displays as a switch is told of them.
+/// The displays scanning out. A controller counts only with a mode set,
+/// which gives it a blank to measure (and the reference its line time).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Heads {
-    pub count: u32,
     /// The display controllers that are on, a bit each.
     pub controllers: u32,
+    /// The first of those' vertical blank, in microseconds.
+    pub blank_us: u32,
+}
+
+impl Heads {
+    /// How many are on.
+    #[must_use]
+    pub fn count(self) -> u32 {
+        self.controllers.count_ones()
+    }
+
+    /// The same, as the policy takes it.
+    fn displays(self) -> Displays {
+        match self.count() {
+            0 => Displays::Off,
+            count => Displays::On {
+                count,
+                blank_us: self.blank_us,
+            },
+        }
+    }
+}
+
+/// What [`Design::update`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// The levels to run are the ones running: nothing but the displays was
+    /// said.
+    Unchanged,
+    /// Switched to the video BIOS's state `state`.
+    Switched { state: usize, low_only: bool },
 }
 
 /// The hardware the sequences run on.
@@ -344,6 +384,7 @@ impl<'a> Design<'a> {
             registers_table,
             accounting: false,
             long_term_average: true,
+            current: None,
             levels: 1,
         })
     }
@@ -547,36 +588,99 @@ impl<'a> Design<'a> {
         arm_thermal_alert(hw)
     }
 
+    /// Says what the displays and the heat now are. The controller is
+    /// always told of the displays. It is switched, and its levels allowed,
+    /// only if the levels to run have changed, as the reference decides
+    /// (`amdgpu_dpm_change_power_state_locked`, `si_check_state_equal`): the
+    /// first call after [`Design::enable`] always switches. Then, hot, only
+    /// the lowest level is allowed.
+    ///
+    /// The reference also compares the two states' video clocks. Nothing
+    /// here plans a video state yet (stage S5), whose levels differ anyway.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`]. After a switch that failed the controller may be left
+    /// halted, and the next call switches again, where the reference would
+    /// take the failed state to be running.
+    pub fn update<B: atom::Io>(
+        &self,
+        hw: &Hardware<'_, B>,
+        running: &mut Running,
+        heads: Heads,
+        heat: Heat,
+    ) -> Result<Change, Error> {
+        let levels = |pins: &PinTable| -> Vec<Millivolts> {
+            pins.settings.iter().map(|s| s.level).collect()
+        };
+        let core = levels(&self.voltages.core);
+        let interface = levels(&self.voltages.interface);
+        let steps = VoltageSteps {
+            core: &core,
+            interface: &interface,
+        };
+        // Planned first, so a plan that cannot be made sends nothing.
+        let plan = policy::plan(self.power, steps, heads.displays(), heat)?;
+        self.tell_displays(hw, heads)?;
+        self.apply(hw, running, &plan, heads)
+    }
+
+    /// Switches to `plan` and allows its levels, unless its levels are the
+    /// ones running.
+    ///
+    /// # Errors
+    ///
+    /// As [`Design::update`].
+    pub(super) fn apply<B: atom::Io>(
+        &self,
+        hw: &Hardware<'_, B>,
+        running: &mut Running,
+        plan: &Plan,
+        heads: Heads,
+    ) -> Result<Change, Error> {
+        if running.current.as_ref() == Some(&plan.levels) {
+            return Ok(Change::Unchanged);
+        }
+        running.current = None;
+        self.switch(hw, running, plan, heads)?;
+        self.allow(hw, running, plan.low_only)?;
+        running.current = Some(plan.levels.clone());
+        Ok(Change::Switched {
+            state: plan.state,
+            low_only: plan.low_only,
+        })
+    }
+
     /// Tells the controller how many displays are scanning out, as the
-    /// reference does before each switch. A controller that refuses the
-    /// notice is no error: the reference does not look.
+    /// reference does on every change. A controller that refuses the notice
+    /// is no error: the reference does not look.
     ///
     /// # Errors
     ///
     /// [`Error::Controller`] if it does not run or does not answer.
-    pub fn tell_displays<B: atom::Io>(
+    pub(super) fn tell_displays<B: atom::Io>(
         &self,
         hw: &Hardware<'_, B>,
         heads: Heads,
     ) -> Result<(), Error> {
-        let first = if heads.count > 0 {
+        let first = if heads.count() > 0 {
             GAP_BLANK_OR_WATERMARK
         } else {
             GAP_NONE
         };
-        let second = if heads.count > 1 {
+        let second = if heads.count() > 1 {
             GAP_BLANK_OR_WATERMARK
         } else {
             GAP_NONE
         };
         hw.modify(reg::DISPLAY_GAP, 0xf, first | (second << 2));
         let select = hw.read(reg::DISPLAY_SLOW_SELECT);
-        if heads.count > 0 && heads.controllers & (1 << (select & 7)) == 0 {
+        if heads.count() > 0 && heads.controllers & (1 << (select & 7)) == 0 {
             // The first controller that is on.
             let first_on = heads.controllers.trailing_zeros() & 7;
             hw.write(reg::DISPLAY_SLOW_SELECT, (select & !7) | first_on);
         }
-        let notice = if heads.count > 0 {
+        let notice = if heads.count() > 0 {
             Message::HasDisplay
         } else {
             Message::NoDisplay
@@ -598,7 +702,7 @@ impl<'a> Design<'a> {
     /// # Errors
     ///
     /// [`Error`]; the controller may be left halted.
-    pub fn switch<B: atom::Io>(
+    pub(super) fn switch<B: atom::Io>(
         &self,
         hw: &Hardware<'_, B>,
         running: &mut Running,
@@ -626,14 +730,14 @@ impl<'a> Design<'a> {
         hw.controller().halt()?;
         let (driver_state, threshold) =
             self.builder(true)
-                .driver_state(hw.registers, &plan.levels, heads.count)?;
+                .driver_state(hw.registers, &plan.levels, heads.count())?;
         hw.controller().write(
             tables.soft_registers + state::SOFT_WATERMARK_THRESHOLD,
             threshold / 512,
         )?;
         let at = u32::try_from(layout::DRIVER_STATE).unwrap_or(0);
         hw.controller().copy(tables.state + at, &driver_state)?;
-        if heads.count > 0 && heads.controllers != 0 {
+        if heads.count() > 0 {
             hw.controller().write(
                 tables.soft_registers + SOFT_DISPLAY_CONTROLLER,
                 heads.controllers.trailing_zeros(),
@@ -679,7 +783,7 @@ impl<'a> Design<'a> {
     /// # Errors
     ///
     /// [`Error::Controller`].
-    pub fn allow<B: atom::Io>(
+    pub(super) fn allow<B: atom::Io>(
         &self,
         hw: &Hardware<'_, B>,
         running: &Running,
