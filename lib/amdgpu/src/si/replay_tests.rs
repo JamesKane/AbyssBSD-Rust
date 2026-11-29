@@ -475,9 +475,8 @@ fn power_management_replays_the_machines_trace() {
         // Then, to the end of the trace: the display updates, the thermal
         // range's one renewal, and on the GPU at bus 2 two more switches,
         // with the activity accounting already on. The GPU at bus 6 had no
-        // display until its ninth update after the switch, then its monitor.
-        // Its slow select reads 0 and was never written, so controller 0 was
-        // taken to be among those on.
+        // display until its ninth update after the switch, then its monitor,
+        // on controller 0 (the second boot's switch with it on names it).
         let none = Heads::default();
         let monitor = Heads {
             count: 1,

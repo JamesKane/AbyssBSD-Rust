@@ -1875,8 +1875,8 @@ of those is to the video decoder's state (see 18.19). Not checked:
   before the later switch.
 
 The test is also told the chip revision, the two clock pin registers behind the timer clock (not
-logged; read as 0) and the displays at each step. For bus 6's monitor it is told controller 0, which
-is inferred from the slow select reading 0 and never being written.
+logged; read as 0) and the displays at each step. For bus 6's monitor it is told controller 0. The
+second boot's switch with the monitor on writes that index to the controller (18.20).
 
 **Branches the machine never took (`si::dpm_tests`, against the controller model):** the first
 revision's sleep divider, a fan with no maximum duty, the wrong memory module, a controller already
@@ -1969,4 +1969,10 @@ display driver, and the refusal 18.16 described is gone. Without the index write
 at it.
 
 What reads the limit (`asmc`'s `platform_limit`) and calls this is still to be wired.
+
+**Next, before `drmn` calls any of this:** the traces show many display updates with no switch after
+them, so the replay still decides when to switch. The library should decide, as the reference does
+(`si_dpm_check_state_equal`, still to be read): one entry point that tells the displays, plans, and
+switches only if the levels changed. Also still to settle: the reference writes nothing for a display
+whose line time is 0, which this driver cannot know before S3.
 
