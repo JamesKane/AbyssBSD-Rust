@@ -49,7 +49,7 @@ use core::cell::Cell;
 use core::fmt;
 use core::ptr;
 use core::sync::atomic::{
-    AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU64, AtomicUsize, Ordering, fence,
+    AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
 };
 
 use hal::{CpuId, MAX_CPUS};
@@ -788,11 +788,50 @@ pub fn set_smt(cpu: CpuId, smt: bool) {
     }
 }
 
-/// Whether a CPU with (`load`, `capacity`) is a better place for a thread
-/// than one with (`best_load`, `best_capacity`): less loaded, or as loaded
-/// and faster.
-fn better_cpu(load: usize, capacity: u16, best_load: usize, best_capacity: u16) -> bool {
-    load < best_load || (load == best_load && capacity > best_capacity)
+/// The next CPU of each CPU's core, in a ring ([`NO_SIBLING`] for a core
+/// of one CPU, and before topology says).
+static SIBLING: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(NO_SIBLING) }; MAX_CPUS];
+const NO_SIBLING: u32 = u32::MAX;
+
+/// Says that `next` follows `cpu` in the ring of one core's CPUs.
+pub fn set_sibling(cpu: CpuId, next: CpuId) {
+    SIBLING[cpu.index()].store(next.0, Ordering::Relaxed);
+}
+
+/// Whether `busy` is true of another CPU of `cpu`'s core.
+fn core_shared(ring: &[AtomicU32], cpu: usize, busy: impl Fn(CpuId) -> bool) -> bool {
+    let mut at = cpu;
+    // Bounded, whatever the ring holds.
+    for _ in 0..ring.len() {
+        let next = ring[at].load(Ordering::Relaxed);
+        let Some(i) = usize::try_from(next).ok().filter(|&i| i < ring.len()) else {
+            break;
+        };
+        if i == cpu {
+            break;
+        }
+        if busy(CpuId(next)) {
+            return true;
+        }
+        at = i;
+    }
+    false
+}
+
+/// What makes a CPU a place for a thread: its load, whether another
+/// thread of its core is busy, and its capacity.
+#[derive(Clone, Copy)]
+struct Place {
+    load: usize,
+    shared: bool,
+    capacity: u16,
+}
+
+/// Whether `a` is a better place for a thread than `best`: less loaded; as
+/// loaded, with its core to itself (as ULE's `cpu_search_lowest` compares
+/// the load of SMT groups before their CPUs'); or the same and faster.
+fn better_cpu(a: Place, best: Place) -> bool {
+    (a.load, a.shared, u16::MAX - a.capacity) < (best.load, best.shared, u16::MAX - best.capacity)
 }
 
 /// Binds thread `t` to `cpu`, or lets it run anywhere (`None`), from its
@@ -827,23 +866,39 @@ fn choose_cpu(last: CpuId, bound: Option<CpuId>) -> CpuId {
         let busy = c.current_prio.load(Ordering::Relaxed) != Priority::IDLE_THREAD.get();
         c.runq.len_hint() + usize::from(busy)
     };
-    let capacity = |c: &PerCpu| c.capacity.load(Ordering::Relaxed);
+    let shared =
+        |i: CpuId| core_shared(&SIBLING, i.index(), |s| cpu(s).is_some_and(|c| load(c) > 0));
+    let place = |c: &PerCpu| Place {
+        load: load(c),
+        shared: shared(c.id),
+        capacity: c.capacity.load(Ordering::Relaxed),
+    };
     let mut best = last;
-    let (mut best_load, mut best_capacity) =
-        cpu(last).map_or((usize::MAX, 0), |c| (load(c), capacity(c)));
-    // Its last CPU, if idle and of the fastest class: warm caches.
-    if best_load == 0 && best_capacity == 1024 {
+    let mut best_place = cpu(last).map_or(
+        Place {
+            load: usize::MAX,
+            shared: true,
+            capacity: 0,
+        },
+        place,
+    );
+    // Its last CPU, if idle, its core too, and of the fastest class: warm
+    // caches (ULE's `sched_pickcpu` wants every thread of the core idle).
+    if best_place.load == 0 && !best_place.shared && best_place.capacity == 1024 {
         return best;
     }
     for i in 0..online_cpus() {
         let Some(c) = cpu(CpuId(u32::try_from(i).unwrap_or(0))) else {
             continue;
         };
-        let (l, cap) = (load(c), capacity(c));
-        if better_cpu(l, cap, best_load, best_capacity) {
+        // The core is looked at only for a CPU that could still win.
+        if load(c) > best_place.load {
+            continue;
+        }
+        let here = place(c);
+        if better_cpu(here, best_place) {
             best = c.id;
-            best_load = l;
-            best_capacity = cap;
+            best_place = here;
         }
     }
     best
@@ -1774,7 +1829,7 @@ mod host {
 
 #[cfg(test)]
 mod tests {
-    use super::better_cpu;
+    use super::{AtomicU32, CpuId, NO_SIBLING, Place, better_cpu, core_shared};
 
     #[test]
     fn sleepable_locks_work_on_the_host() {
@@ -1795,10 +1850,47 @@ mod tests {
     }
 
     #[test]
-    fn placement_prefers_idle_then_fast() {
-        assert!(better_cpu(0, 512, 1, 1024), "idle little beats busy big");
-        assert!(better_cpu(1, 1024, 1, 512), "equal load: faster wins");
-        assert!(!better_cpu(1, 512, 1, 1024));
-        assert!(!better_cpu(2, 1024, 1, 512), "load first");
+    fn placement_prefers_idle_then_a_core_to_itself_then_fast() {
+        let p = |load, shared, capacity| Place {
+            load,
+            shared,
+            capacity,
+        };
+        let better = |a, b| better_cpu(a, b);
+        assert!(
+            better(p(0, false, 512), p(1, false, 1024)),
+            "idle little beats busy big"
+        );
+        assert!(
+            better(p(1, false, 1024), p(1, false, 512)),
+            "equal load: faster wins"
+        );
+        assert!(!better(p(1, false, 512), p(1, false, 1024)));
+        assert!(!better(p(2, false, 1024), p(1, false, 512)), "load first");
+        assert!(
+            better(p(0, true, 1024), p(1, false, 1024)),
+            "idle beats a free core"
+        );
+        assert!(
+            better(p(0, false, 512), p(0, true, 1024)),
+            "a whole core beats speed"
+        );
+        assert!(!better(p(0, true, 1024), p(0, false, 1024)));
+        assert!(
+            !better(p(0, false, 1024), p(0, false, 1024)),
+            "a tie keeps the first"
+        );
+    }
+
+    #[test]
+    fn a_core_is_shared_when_another_of_its_ring_is_busy() {
+        // CPUs 0, 1 and 2 are one core; 3 is alone.
+        let ring = [1, 2, 0, NO_SIBLING].map(AtomicU32::new);
+        let busy = |b: u32| move |c: CpuId| c.0 == b;
+        assert!(core_shared(&ring, 0, busy(2)));
+        assert!(core_shared(&ring, 2, busy(1)));
+        assert!(!core_shared(&ring, 0, busy(0)), "itself does not count");
+        assert!(!core_shared(&ring, 0, busy(3)));
+        assert!(!core_shared(&ring, 3, busy(0)));
     }
 }

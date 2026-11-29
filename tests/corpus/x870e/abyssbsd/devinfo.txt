@@ -146,72 +146,72 @@ nexus0
     cpu0
       hwpstate_amd0
       cpufreq0
-    cpu12
-      hwpstate_amd12
-      cpufreq12
     cpu1
       hwpstate_amd1
       cpufreq1
-    cpu13
-      hwpstate_amd13
-      cpufreq13
     cpu2
       hwpstate_amd2
       cpufreq2
-    cpu14
-      hwpstate_amd14
-      cpufreq14
     cpu3
       hwpstate_amd3
       cpufreq3
-    cpu15
-      hwpstate_amd15
-      cpufreq15
     cpu4
       hwpstate_amd4
       cpufreq4
-    cpu16
-      hwpstate_amd16
-      cpufreq16
     cpu5
       hwpstate_amd5
       cpufreq5
-    cpu17
-      hwpstate_amd17
-      cpufreq17
     cpu6
       hwpstate_amd6
       cpufreq6
-    cpu18
-      hwpstate_amd18
-      cpufreq18
     cpu7
       hwpstate_amd7
       cpufreq7
-    cpu19
-      hwpstate_amd19
-      cpufreq19
     cpu8
       hwpstate_amd8
       cpufreq8
-    cpu20
-      hwpstate_amd20
-      cpufreq20
     cpu9
       hwpstate_amd9
       cpufreq9
-    cpu21
-      hwpstate_amd21
-      cpufreq21
     cpu10
       hwpstate_amd10
       cpufreq10
-    cpu22
-      hwpstate_amd22
-      cpufreq22
     cpu11
       hwpstate_amd11
       cpufreq11
+    cpu12
+      hwpstate_amd12
+      cpufreq12
+    cpu13
+      hwpstate_amd13
+      cpufreq13
+    cpu14
+      hwpstate_amd14
+      cpufreq14
+    cpu15
+      hwpstate_amd15
+      cpufreq15
+    cpu16
+      hwpstate_amd16
+      cpufreq16
+    cpu17
+      hwpstate_amd17
+      cpufreq17
+    cpu18
+      hwpstate_amd18
+      cpufreq18
+    cpu19
+      hwpstate_amd19
+      cpufreq19
+    cpu20
+      hwpstate_amd20
+      cpufreq20
+    cpu21
+      hwpstate_amd21
+      cpufreq21
+    cpu22
+      hwpstate_amd22
+      cpufreq22
     cpu23
       hwpstate_amd23
       cpufreq23

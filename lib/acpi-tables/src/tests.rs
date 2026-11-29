@@ -134,6 +134,7 @@ fn every_truncation_is_handled() {
 }
 
 mod corpus;
+mod cpu_order;
 mod fadt;
 mod gtdt;
 mod hpet;

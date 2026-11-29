@@ -641,94 +641,94 @@ nexus0
       unknown <CPU On-Die Thermal Sensors>
       hwpstate_amd0 <AMD Collaborative Processor Performance Control (CPPC)>
       cpufreq0 <CPU frequency control>
-    cpu12 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=1 _CID=none at handle=\_SB_.PLTF.C001
-      unknown <CPU On-Die Thermal Sensors>
-      hwpstate_amd12 <AMD Collaborative Processor Performance Control (CPPC)>
-      cpufreq12 <CPU frequency control>
-    cpu1 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=2 _CID=none at handle=\_SB_.PLTF.C002
+    cpu1 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=1 _CID=none at handle=\_SB_.PLTF.C001
       unknown <CPU On-Die Thermal Sensors>
       hwpstate_amd1 <AMD Collaborative Processor Performance Control (CPPC)>
       cpufreq1 <CPU frequency control>
-    cpu13 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=3 _CID=none at handle=\_SB_.PLTF.C003
-      unknown <CPU On-Die Thermal Sensors>
-      hwpstate_amd13 <AMD Collaborative Processor Performance Control (CPPC)>
-      cpufreq13 <CPU frequency control>
-    cpu2 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=4 _CID=none at handle=\_SB_.PLTF.C004
+    cpu2 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=2 _CID=none at handle=\_SB_.PLTF.C002
       unknown <CPU On-Die Thermal Sensors>
       hwpstate_amd2 <AMD Collaborative Processor Performance Control (CPPC)>
       cpufreq2 <CPU frequency control>
-    cpu14 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=5 _CID=none at handle=\_SB_.PLTF.C005
-      unknown <CPU On-Die Thermal Sensors>
-      hwpstate_amd14 <AMD Collaborative Processor Performance Control (CPPC)>
-      cpufreq14 <CPU frequency control>
-    cpu3 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=6 _CID=none at handle=\_SB_.PLTF.C006
+    cpu3 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=3 _CID=none at handle=\_SB_.PLTF.C003
       unknown <CPU On-Die Thermal Sensors>
       hwpstate_amd3 <AMD Collaborative Processor Performance Control (CPPC)>
       cpufreq3 <CPU frequency control>
-    cpu15 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=7 _CID=none at handle=\_SB_.PLTF.C007
-      unknown <CPU On-Die Thermal Sensors>
-      hwpstate_amd15 <AMD Collaborative Processor Performance Control (CPPC)>
-      cpufreq15 <CPU frequency control>
-    cpu4 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=8 _CID=none at handle=\_SB_.PLTF.C008
+    cpu4 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=4 _CID=none at handle=\_SB_.PLTF.C004
       unknown <CPU On-Die Thermal Sensors>
       hwpstate_amd4 <AMD Collaborative Processor Performance Control (CPPC)>
       cpufreq4 <CPU frequency control>
-    cpu16 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=9 _CID=none at handle=\_SB_.PLTF.C009
-      unknown <CPU On-Die Thermal Sensors>
-      hwpstate_amd16 <AMD Collaborative Processor Performance Control (CPPC)>
-      cpufreq16 <CPU frequency control>
-    cpu5 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=10 _CID=none at handle=\_SB_.PLTF.C00A
+    cpu5 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=5 _CID=none at handle=\_SB_.PLTF.C005
       unknown <CPU On-Die Thermal Sensors>
       hwpstate_amd5 <AMD Collaborative Processor Performance Control (CPPC)>
       cpufreq5 <CPU frequency control>
-    cpu17 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=11 _CID=none at handle=\_SB_.PLTF.C00B
-      unknown <CPU On-Die Thermal Sensors>
-      hwpstate_amd17 <AMD Collaborative Processor Performance Control (CPPC)>
-      cpufreq17 <CPU frequency control>
-    cpu6 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=12 _CID=none at handle=\_SB_.PLTF.C00C
+    cpu6 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=6 _CID=none at handle=\_SB_.PLTF.C006
       unknown <CPU On-Die Thermal Sensors>
       hwpstate_amd6 <AMD Collaborative Processor Performance Control (CPPC)>
       cpufreq6 <CPU frequency control>
-    cpu18 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=13 _CID=none at handle=\_SB_.PLTF.C00D
-      unknown <CPU On-Die Thermal Sensors>
-      hwpstate_amd18 <AMD Collaborative Processor Performance Control (CPPC)>
-      cpufreq18 <CPU frequency control>
-    cpu7 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=14 _CID=none at handle=\_SB_.PLTF.C00E
+    cpu7 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=7 _CID=none at handle=\_SB_.PLTF.C007
       unknown <CPU On-Die Thermal Sensors>
       hwpstate_amd7 <AMD Collaborative Processor Performance Control (CPPC)>
       cpufreq7 <CPU frequency control>
-    cpu19 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=15 _CID=none at handle=\_SB_.PLTF.C00F
-      unknown <CPU On-Die Thermal Sensors>
-      hwpstate_amd19 <AMD Collaborative Processor Performance Control (CPPC)>
-      cpufreq19 <CPU frequency control>
-    cpu8 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=16 _CID=none at handle=\_SB_.PLTF.C010
+    cpu8 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=8 _CID=none at handle=\_SB_.PLTF.C008
       unknown <CPU On-Die Thermal Sensors>
       hwpstate_amd8 <AMD Collaborative Processor Performance Control (CPPC)>
       cpufreq8 <CPU frequency control>
-    cpu20 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=17 _CID=none at handle=\_SB_.PLTF.C011
-      unknown <CPU On-Die Thermal Sensors>
-      hwpstate_amd20 <AMD Collaborative Processor Performance Control (CPPC)>
-      cpufreq20 <CPU frequency control>
-    cpu9 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=18 _CID=none at handle=\_SB_.PLTF.C012
+    cpu9 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=9 _CID=none at handle=\_SB_.PLTF.C009
       unknown <CPU On-Die Thermal Sensors>
       hwpstate_amd9 <AMD Collaborative Processor Performance Control (CPPC)>
       cpufreq9 <CPU frequency control>
-    cpu21 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=19 _CID=none at handle=\_SB_.PLTF.C013
-      unknown <CPU On-Die Thermal Sensors>
-      hwpstate_amd21 <AMD Collaborative Processor Performance Control (CPPC)>
-      cpufreq21 <CPU frequency control>
-    cpu10 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=20 _CID=none at handle=\_SB_.PLTF.C014
+    cpu10 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=10 _CID=none at handle=\_SB_.PLTF.C00A
       unknown <CPU On-Die Thermal Sensors>
       hwpstate_amd10 <AMD Collaborative Processor Performance Control (CPPC)>
       cpufreq10 <CPU frequency control>
-    cpu22 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=21 _CID=none at handle=\_SB_.PLTF.C015
-      unknown <CPU On-Die Thermal Sensors>
-      hwpstate_amd22 <AMD Collaborative Processor Performance Control (CPPC)>
-      cpufreq22 <CPU frequency control>
-    cpu11 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=22 _CID=none at handle=\_SB_.PLTF.C016
+    cpu11 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=11 _CID=none at handle=\_SB_.PLTF.C00B
       unknown <CPU On-Die Thermal Sensors>
       hwpstate_amd11 <AMD Collaborative Processor Performance Control (CPPC)>
       cpufreq11 <CPU frequency control>
+    cpu12 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=12 _CID=none at handle=\_SB_.PLTF.C00C
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd12 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq12 <CPU frequency control>
+    cpu13 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=13 _CID=none at handle=\_SB_.PLTF.C00D
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd13 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq13 <CPU frequency control>
+    cpu14 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=14 _CID=none at handle=\_SB_.PLTF.C00E
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd14 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq14 <CPU frequency control>
+    cpu15 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=15 _CID=none at handle=\_SB_.PLTF.C00F
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd15 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq15 <CPU frequency control>
+    cpu16 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=16 _CID=none at handle=\_SB_.PLTF.C010
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd16 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq16 <CPU frequency control>
+    cpu17 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=17 _CID=none at handle=\_SB_.PLTF.C011
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd17 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq17 <CPU frequency control>
+    cpu18 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=18 _CID=none at handle=\_SB_.PLTF.C012
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd18 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq18 <CPU frequency control>
+    cpu19 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=19 _CID=none at handle=\_SB_.PLTF.C013
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd19 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq19 <CPU frequency control>
+    cpu20 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=20 _CID=none at handle=\_SB_.PLTF.C014
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd20 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq20 <CPU frequency control>
+    cpu21 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=21 _CID=none at handle=\_SB_.PLTF.C015
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd21 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq21 <CPU frequency control>
+    cpu22 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=22 _CID=none at handle=\_SB_.PLTF.C016
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd22 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq22 <CPU frequency control>
     cpu23 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=23 _CID=none at handle=\_SB_.PLTF.C017
       unknown <CPU On-Die Thermal Sensors>
       hwpstate_amd23 <AMD Collaborative Processor Performance Control (CPPC)>

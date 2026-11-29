@@ -298,6 +298,26 @@ fn topology_leaf() -> Option<u32> {
         .find(|&leaf| max >= leaf && __cpuid_count(leaf, 0).ebx & 0xffff != 0)
 }
 
+/// How far an APIC ID is shifted right to give its core and its package,
+/// by this CPU's topology leaf (the last level it enumerates ends the
+/// package's bits). Without the leaf, each ID is a core and all are one
+/// package.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn apic_shifts() -> (u32, u32) {
+    use core::arch::x86_64::__cpuid_count;
+    let Some(leaf) = topology_leaf() else {
+        return (0, u32::BITS);
+    };
+    let core = __cpuid_count(leaf, 0).eax & 0x1f;
+    // ECX[15:8] is the level's type, 0 past the last.
+    let package = (0..8)
+        .map(|sub| __cpuid_count(leaf, sub))
+        .take_while(|r| r.ecx & 0xff00 != 0)
+        .last()
+        .map_or(core, |r| r.eax & 0x1f);
+    (core, package)
+}
+
 /// (package, cluster, core, is an SMT thread) for this CPU.
 #[cfg(target_arch = "x86_64")]
 fn place() -> (u32, u32, u32, bool) {
@@ -338,11 +358,30 @@ fn smt_core(smt_thread: bool) -> bool {
             .is_some_and(|leaf| core::arch::x86_64::__cpuid_count(leaf, 0).ebx & 0xffff > 1)
 }
 
-/// Prints a summary once every CPU is up.
+/// Tells the scheduler which CPUs share a core, each the next of its
+/// core's in a ring.
+fn link_siblings(cpus: &[Option<CpuInfo>]) {
+    let core = |i: usize| cpus[i].map(|c| (c.package, c.core));
+    for i in (0..cpus.len()).filter(|&i| cpus[i].is_some()) {
+        let next = (1..cpus.len())
+            .map(|d| (i + d) % cpus.len())
+            .find(|&j| core(j) == core(i));
+        if let (Some(j), Ok(from)) = (next, u32::try_from(i))
+            && let Ok(to) = u32::try_from(j)
+        {
+            sched::set_sibling(CpuId(from), CpuId(to));
+        }
+    }
+}
+
+/// Links each core's CPUs for the scheduler and prints a summary, once
+/// every CPU is up.
 pub(crate) fn summarize() {
     let cpus = CPUS.lock();
-    let infos: Vec<CpuInfo> = cpus.iter().flatten().copied().collect();
+    let all = *cpus;
     drop(cpus);
+    link_siblings(&all);
+    let infos: Vec<CpuInfo> = all.iter().flatten().copied().collect();
     let distinct = |f: &dyn Fn(&CpuInfo) -> u64| {
         let mut v: Vec<u64> = infos.iter().map(f).collect();
         v.sort_unstable();

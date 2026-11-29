@@ -806,21 +806,28 @@ stock 15.1. Open:
       (no `drm-kmod` loaded on stock), `apei0` (the driver is in stock's kernel and did not attach; why not
       looked into).
     - Not compared: resources.
-  - **CPU numbering differs (defect).** AbyssBSD numbers CPUs in the MADT's order: 0-11 the first thread of
-    each of the 12 cores, 12-23 their second threads. FreeBSD numbers them by APIC ID, a core's two
-    threads next to each other (`assign_cpu_ids`; both measured, `cpu-apicid.txt`). So `dev.cpu.N`, `cpuset`
-    and the `acpi_cpu` handles name different threads: ACPI `C001` is stock's `cpu1`, our `cpu12`.
-  - **The X870E's perf results did not compare like with like.** `perf-run.sh` (`p4`-`p7`: CPUs
-    0,2,...,14) and `p2` (0,2,...,16) take every other CPU to get one thread of each core. On stock they do:
-    8 or 9 cores. On AbyssBSD they are 6 cores, two (`p2`: three) with both threads in use, and the fourth
-    CPU of the list is on the other CCD, where stock's is not. A benchmark bound to one CPU runs on one
-    thread of one core on both, though not the same core. One that uses several is not comparable, and which
-    way its ratio moves is not known. Every X870E run since 2026-11-23 is affected.
+  - **CPU numbering (found and fixed 2026-11-29).** AbyssBSD numbered CPUs in the MADT's order: on this
+    machine 0-11 the first thread of each of the 12 cores, 12-23 the second. FreeBSD/amd64 numbers them by
+    APIC ID, the boot CPU's nodes rotated to the front at each level, so a core's two threads are neighbors
+    (`topo_probe`, `assign_cpu_ids`). Ours now does the same (`lib/acpi-tables/src/cpu_order.rs`, tested on
+    this machine's MADT against stock's numbering; the package, core and thread levels, not FreeBSD's cache
+    groups); arm64 keeps the MADT's order, as FreeBSD's does. The scheduler's choice of an idle CPU had
+    relied on the old order, so it now prefers, of equally loaded CPUs, one whose core's other threads are
+    idle (as ULE compares SMT groups' loads). On the machine: the APIC IDs by CPU are identical to stock's,
+    the 24 `acpi_cpu` handles have stock's units, and 4, 8 and 12 unbound spinning processes are on 4, 8 and
+    11-12 cores, as before. QEMU's and bhyve's MADTs are already in APIC ID order, which is why no test
+    saw it.
+  - **The X870E's perf results before that fix did not compare like with like.** `perf-run.sh` (`p4`-`p7`:
+    CPUs 0,2,...,14) and `p2` (0,2,...,16) take every other CPU to get one thread of each core. On stock
+    they do: 8 or 9 cores. On AbyssBSD they were 6 cores, two (`p2`: three) with both threads in use, and
+    the fourth CPU of the list was on the other CCD, where stock's was not. A benchmark bound to one CPU ran
+    on one thread of one core on both, though not the same core. One that used several was not comparable,
+    and which way its ratio moves is not known. Every X870E run from 2026-11-23 to the fix is affected.
   - **Also:** our UFS mount does not write the mount point into the superblock (`fs_fsmnt`), as
     `ffs_mountfs` does: `fsck_ffs` showed none after our read-write mount.
-  - **Performance:** every component passed its latest run (`tests/perf/x870e/results/`), but see the CPU
-    numbering above; the runs are also at different commits (`p2` 2026-11-25), and `p3` was not run here.
-    Number the CPUs as FreeBSD does, then run all suites at one commit.
+  - **Performance:** every component passed its latest run before the fix
+    (`tests/perf/x870e/results/`), which no longer counts (above). To do: run all suites at one commit.
+    `p3` was not run here.
 
 ## Phase 11: Self-hosting and hardening = **v1.0 / Day 1 complete** (L)
 
