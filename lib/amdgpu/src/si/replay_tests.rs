@@ -1,22 +1,33 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The AbyssBSD Project
-//! Power management's start and first switch run against the machine's trace
-//! in lockstep (needs `AMDGPU_SI_CAPTURE_DIR`, `AMDGPU_SI_VBIOS_DIR` and
+//! Power management run against the whole of the machine's trace, from its
+//! start to the last display update, in lockstep (needs `AMDGPU_SI_CAPTURE_DIR`, `AMDGPU_SI_VBIOS_DIR` and
 //! `AMDGPU_SI_FIRMWARE_DIR`): every register access must be the trace's next
 //! line. A read is answered with what the machine read; a write must be what
 //! the machine wrote.
 //!
 //! The exceptions, all of them:
-//! - the trace's first five lines, the reference's probe of the memory before
-//!   power management (its memory type and sizes), which this code takes from
-//!   elsewhere;
+//! - the first five lines of each GPU's trace, the reference's probe of the
+//!   memory before power management, which this code does not make: four
+//!   reads and one write, of `MC_SEQ_IO_DEBUG_INDEX`;
+//! - what the test is told and the trace does not decide: the chip's
+//!   revision, and the timer clock, whose two clock pin registers the trace
+//!   did not log (the test reads both as 0);
+//! - the displays at each step, which are the display driver's to say;
+//! - on the GPU at bus 2, the second switch, with the level setting after it:
+//!   it has three levels and reads no stutter register, as the reference does
+//!   with the video decoder on, so it is taken to be the switch to the
+//!   decoder's state (stage S5);
+//! - each GPU's last read, whose repeat count the logger never wrote;
 //! - the logging patch's own snapshot;
 //! - the firmware's words, which the trace left out: they must be the file's;
-//! - two reads by another thread, of sensors (see []);
+//! - two reads by another thread, of sensors (see [`SENSOR_READS`]);
 //! - the video BIOS timing table's own accesses, which are not in the trace:
 //!   they run on a register file seeded with the GPU's values and changed by
 //!   every traced write, and what is then read back must be what the machine
-//!   read.
+//!   read. The running controller also changes the burst time, so before
+//!   the later switch the file takes the value the machine then read; that
+//!   switch's first read-back of it is therefore not a check.
 
 use core::cell::{Cell, RefCell};
 
@@ -56,6 +67,9 @@ enum Line {
 /// ever passed over.
 const SENSOR_READS: [u32; 2] = [0x1e6, 0x1c5];
 
+/// The memory's burst time, which the running controller changes too.
+const BURST_TIME: u32 = 0xa02;
+
 /// The registers the BIOS timing table uses.
 const TABLE_REGISTERS: [u32; 4] = [0x5cd, 0x9dd, 0x9de, 0xa02];
 
@@ -65,6 +79,8 @@ struct Replay {
     at: Cell<usize>,
     indirect: Cell<Option<u32>>,
     uploading: Cell<bool>,
+    /// The one read the log never got: see [`Replay::unlogged_last`].
+    last_read_given: Cell<bool>,
     firmware_words: RefCell<Vec<u32>>,
     table_registers: RefCell<BTreeMap<u32, u32>>,
 }
@@ -123,6 +139,7 @@ impl Replay {
             at: Cell::new(0),
             indirect: Cell::new(None),
             uploading: Cell::new(false),
+            last_read_given: Cell::new(false),
             firmware_words: RefCell::default(),
             table_registers: RefCell::new(table.into_iter().collect()),
         }
@@ -178,6 +195,44 @@ impl Replay {
         assert_eq!(ours, theirs, "at trace line {seq}: {doing}");
     }
 
+    /// The logger writes a repeat's count only when another access follows,
+    /// so each GPU's last one is missing: the answer read once more after
+    /// its last message. Gives it, once.
+    fn unlogged_last(&self, offset: usize) -> Option<u32> {
+        if self.at.get() < self.lines.len() || offset != reg::RESPONSE {
+            return None;
+        }
+        match self.lines.last()? {
+            (_, Line::Read(r, v)) if *r as usize * 4 == offset => {
+                (!self.last_read_given.replace(true)).then_some(*v)
+            }
+            _ => None,
+        }
+    }
+
+    /// Passes everything before the next read of `register`.
+    fn skip_to_register(&self, register: u32) {
+        let at = self.at.get();
+        let more = self.lines[at..]
+            .iter()
+            .position(|(_, l)| matches!(l, Line::Read(r, _) if *r == register))
+            .unwrap();
+        self.at.set(at + more);
+    }
+
+    /// Gives the BIOS timing table's `register` the value the machine next
+    /// reads there.
+    fn reseed(&self, register: u32) {
+        let value = self.lines[self.at.get()..]
+            .iter()
+            .find_map(|(_, l)| match l {
+                Line::Read(r, v) if *r == register => Some(*v),
+                _ => None,
+            })
+            .unwrap();
+        self.table_registers.borrow_mut().insert(register, value);
+    }
+
     /// The next access's sequence number and the line itself, not consumed.
     fn peek(&self) -> Option<&(u32, Line)> {
         self.lines[self.at.get()..]
@@ -201,6 +256,9 @@ impl Window for Replay {
                 Line::IndirectRead(r, v) if r == at => return v,
                 other => panic!("at trace line {seq}: read indirect {at:#x}, not {other:x?}"),
             }
+        }
+        if let Some(value) = self.unlogged_last(offset) {
+            return value;
         }
         let (seq, line) = self.next("a read");
         match line {
@@ -262,6 +320,18 @@ impl atom::Io for Table<'_> {
     fn delay_us(&self, _: u64) {}
 }
 
+/// The clock pin registers, which the trace did not log.
+struct ClockPins;
+
+impl Window for ClockPins {
+    fn read32(&self, _: usize) -> u32 {
+        0
+    }
+    fn write32(&self, offset: usize, _: u32) {
+        panic!("a write to {offset:#x} while reading the timer clock");
+    }
+}
+
 struct Leakage(u32);
 
 impl atom::Io for Leakage {
@@ -273,7 +343,7 @@ impl atom::Io for Leakage {
 }
 
 #[test]
-fn starting_power_management_and_the_first_switch_replay_the_machine() {
+fn power_management_replays_the_machines_trace() {
     let (Ok(capture), Ok(roms), Ok(files)) = (
         std::env::var("AMDGPU_SI_CAPTURE_DIR"),
         std::env::var("AMDGPU_SI_VBIOS_DIR"),
@@ -317,7 +387,7 @@ fn starting_power_management_and_the_first_switch_replay_the_machine() {
             clocks: &clocks,
             board: Board {
                 clocks: clock_registers,
-                timer_clock: clocks.reference.core,
+                timer_clock: super::state::timer_clock(&ClockPins, clocks.reference.core),
                 pcie_speed: super::pcie_speed(replay.port(super::PCIE_SPEED_CONTROL)),
             },
             boot,
@@ -344,43 +414,37 @@ fn starting_power_management_and_the_first_switch_replay_the_machine() {
         design.switch(&hardware, &mut running, &plan, 0).unwrap();
         design.allow(&hardware, &running, plan.low_only).unwrap();
 
-        // The GPU at bus 6 next re-armed its thermal range, once; the one at
-        // bus 2 did that after a later switch. Then both told the controller
-        // of the displays again, reading the display gap.
-        if bus == 6 {
-            design.renew_thermal_range(&hardware).unwrap();
-        }
-        let next = replay.peek().unwrap();
-        assert!(
-            matches!(next.1, Line::Read(0x20a, _)),
-            "bus {bus}: after the switch, line {} {:x?}",
-            next.0,
-            next.1
-        );
-        // The display updates that followed, none of which changed the state.
-        // Bus 2's next one still had no display. Bus 6 had eight with none,
-        // then its monitor, on controller 0: the display driver had moved the
-        // picture there from the firmware's controller 5.
-        let updates: &[Heads] = if bus == 6 {
-            &[Heads {
-                count: 0,
-                controllers: 0,
-            }; 8]
-        } else {
-            &[Heads {
-                count: 0,
-                controllers: 0,
-            }]
+        // Then, to the end of the trace: the display updates, the thermal
+        // range's one renewal, and on the GPU at bus 2 two more switches,
+        // with the activity accounting already on. The GPU at bus 6 had no
+        // display until its ninth update after the switch, then its monitor.
+        // Its slow select reads 0 and was never written, so controller 0 was
+        // taken to be among those on.
+        let none = Heads::default();
+        let monitor = Heads {
+            count: 1,
+            controllers: 1,
         };
-        for heads in updates {
-            design.tell_displays(&hardware, *heads).unwrap();
+        let tell = |heads: Heads, times: usize| {
+            for _ in 0..times {
+                design.tell_displays(&hardware, heads).unwrap();
+            }
+        };
+        if bus == 2 {
+            tell(none, 1);
+            replay.skip_to_register(0x1c2);
+            design.renew_thermal_range(&hardware).unwrap();
+            tell(none, 1);
+            // Back to the first state, the activity accounting now on.
+            replay.reseed(BURST_TIME);
+            design.switch(&hardware, &mut running, &plan, 0).unwrap();
+            design.allow(&hardware, &running, plan.low_only).unwrap();
+            tell(none, 43);
+        } else {
+            design.renew_thermal_range(&hardware).unwrap();
+            tell(none, 8);
+            tell(monitor, 131);
         }
-        if bus == 6 {
-            let monitor = Heads {
-                count: 1,
-                controllers: 1,
-            };
-            design.tell_displays(&hardware, monitor).unwrap();
-        }
+        assert_eq!(replay.peek(), None, "bus {bus}: left over");
     }
 }

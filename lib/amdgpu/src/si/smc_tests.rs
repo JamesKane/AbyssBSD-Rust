@@ -34,6 +34,8 @@ pub(crate) struct Model {
     response: Cell<u32>,
     /// What it answers each message with; 0 is never answering.
     pub(crate) answer: Cell<u32>,
+    /// A message it answers with a failure instead.
+    pub(crate) refuse: Cell<Option<u32>>,
     /// Whether a halt stops it executing.
     pub(crate) halts: Cell<bool>,
     pub(crate) trace: RefCell<Vec<Event>>,
@@ -52,11 +54,17 @@ impl Model {
             clock_cntl: Cell::new(CLOCK_DISABLE),
             response: Cell::new(0),
             answer: Cell::new(RESULT_OK),
+            refuse: Cell::new(None),
             halts: Cell::new(true),
             trace: RefCell::default(),
             dummy_reads: Cell::new(0),
             waited_us: Cell::new(0),
         }
+    }
+
+    /// Its indirect registers, apart from the reset and clock bits.
+    fn is_register(address: u32) -> bool {
+        address >= SMC_RAM_END
     }
 
     pub(crate) fn word(&self, address: u32) -> u32 {
@@ -87,6 +95,7 @@ impl Window for Model {
             reg::DATA => match self.advance() {
                 indirect::RESET_CNTL => self.reset_cntl.get(),
                 indirect::CLOCK_CNTL => self.clock_cntl.get(),
+                at if Self::is_register(at) => self.register(at as usize),
                 at => self.word(at),
             },
             reg::RESPONSE => self.response.get(),
@@ -121,6 +130,10 @@ impl Window for Model {
                     self.clock_cntl
                         .set(value & !EXECUTING | if running { EXECUTING } else { 0 });
                 }
+                at if Self::is_register(at) => {
+                    // Kept by address, which no register offset reaches.
+                    self.registers.borrow_mut().insert(at as usize, value);
+                }
                 at => self.set_word(at, value),
             },
             reg::MESSAGE => {
@@ -128,7 +141,11 @@ impl Window for Model {
                 self.trace
                     .borrow_mut()
                     .push(Event::Message(value, argument));
-                self.response.set(self.answer.get());
+                self.response.set(if self.refuse.get() == Some(value) {
+                    0xff
+                } else {
+                    self.answer.get()
+                });
                 if value == Message::Halt as u32 && self.halts.get() {
                     self.clock_cntl.set(self.clock_cntl.get() & !EXECUTING);
                 }

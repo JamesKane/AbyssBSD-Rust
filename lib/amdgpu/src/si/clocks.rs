@@ -326,6 +326,12 @@ impl<'a> Clocks<'a> {
         })
     }
 
+    /// Whether the board spreads the engine's clock.
+    #[must_use]
+    pub fn engine_is_spread(&self) -> bool {
+        self.spread(ENGINE_SS, 0).is_some()
+    }
+
     /// Spread spectrum for `clock_name` at a loop frequency, if the BIOS has
     /// the clock spread and an entry reaching that far.
     fn spread(&self, clock_name: u8, frequency: u32) -> Option<Spread> {

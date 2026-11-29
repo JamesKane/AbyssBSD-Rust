@@ -113,6 +113,8 @@ const DEFAULT_VOLTAGE_TIME_US: u64 = 1_000;
 pub enum Error {
     /// The controller already runs.
     AlreadyRunning,
+    /// A switch with displays on, whose watermarks are not computed yet.
+    DisplayWatermarks,
     /// The GPU names another memory module than the one prepared for.
     MemoryModule(u8),
     Controller(smc::Error),
@@ -177,6 +179,8 @@ pub struct Running {
     /// Whether the controller's activity accounting is on (it is turned off
     /// around a switch only once it is).
     accounting: bool,
+    /// Whether the controller keeps the long-term average: until it refuses.
+    long_term_average: bool,
     /// The running state's level count.
     levels: u32,
 }
@@ -320,7 +324,10 @@ impl<'a> Design<'a> {
 
         hw.controller().load(&prepared.firmware);
         let tables = hw.controller().tables()?;
-        arbitration::switch_to_second_registers(&RegisterIo(hw.registers));
+        arbitration::switch_to_second_registers(&RegisterIo {
+            registers: hw.registers,
+            delay_us: hw.delay_us,
+        });
         self.upload_start(hw, prepared, &tables, &registers_table)?;
         self.upload_estimation(hw, &tables)?;
         self.program_delays(hw, &tables)?;
@@ -338,6 +345,7 @@ impl<'a> Design<'a> {
             tables,
             registers_table,
             accounting: false,
+            long_term_average: true,
             levels: 1,
         })
     }
@@ -345,8 +353,9 @@ impl<'a> Design<'a> {
     /// The activity and trend timers, spread spectrum, thermal protection
     /// and the display gaps.
     fn program_timers<B: atom::Io>(&self, hw: &Hardware<'_, B>) {
-        // Both of this board's clocks are spread.
-        hw.set(reg::GENERAL_POWER, SPREAD_SPECTRUM);
+        if self.clocks.engine_is_spread() {
+            hw.set(reg::GENERAL_POWER, SPREAD_SPECTRUM);
+        }
         hw.clear(reg::GENERAL_POWER, THERMAL_PROTECTION_OFF);
         let (sample, _) = state::activity_samples(self.board.timer_clock);
         hw.write(reg::ACTIVITY_SAMPLE, sample);
@@ -537,11 +546,12 @@ impl<'a> Design<'a> {
     }
 
     /// Tells the controller how many displays are scanning out, as the
-    /// reference does before each switch.
+    /// reference does before each switch. A controller that refuses the
+    /// notice is no error: the reference does not look.
     ///
     /// # Errors
     ///
-    /// [`Error::Controller`].
+    /// [`Error::Controller`] if it does not run or does not answer.
     pub fn tell_displays<B: atom::Io>(
         &self,
         hw: &Hardware<'_, B>,
@@ -564,15 +574,21 @@ impl<'a> Design<'a> {
             let first_on = heads.controllers.trailing_zeros() & 7;
             hw.write(reg::DISPLAY_SLOW_SELECT, (select & !7) | first_on);
         }
-        hw.controller().send(if heads.count > 0 {
+        let notice = if heads.count > 0 {
             Message::HasDisplay
         } else {
             Message::NoDisplay
-        })?;
+        };
+        ignore_refusal(hw.controller().send(notice))?;
         Ok(())
     }
 
-    /// Switches to `plan`'s state, then allows its levels as the plan says.
+    /// Switches to `plan`'s state. The controller is left held to its lowest
+    /// level: [`Design::allow`] follows.
+    ///
+    /// With displays on, the reference also gives the controller the first
+    /// one's watermarks, in lines. Nothing here computes them yet (stage S3)
+    /// and the trace has no such switch, so `displays` must be 0.
     ///
     /// # Errors
     ///
@@ -584,19 +600,25 @@ impl<'a> Design<'a> {
         plan: &Plan,
         displays: u32,
     ) -> Result<(), Error> {
+        if displays > 0 {
+            return Err(Error::DisplayWatermarks);
+        }
         let tables = running.tables;
         let count = u32::try_from(plan.levels.len()).unwrap_or(0);
         hw.controller().restrict_before_switch()?;
         hw.controller().send(Message::PowerClampingInactive)?;
         if running.accounting {
+            // The reference does not look at these three's results.
             for message in [
                 Message::DisableThermalEstimation,
                 Message::DisableActivityAccounting,
-                Message::DisableLongTermAverage,
             ] {
-                hw.controller().send(message)?;
+                ignore_refusal(hw.controller().send(message))?;
             }
             running.accounting = false;
+            if running.long_term_average {
+                ignore_refusal(hw.controller().send(Message::DisableLongTermAverage))?;
+            }
         }
 
         hw.controller().halt()?;
@@ -622,15 +644,17 @@ impl<'a> Design<'a> {
         hw.controller().resume()?;
         hw.controller().send(Message::SwitchToSoftwareState)?;
 
-        for message in [
-            Message::EnableLongTermAverage,
-            Message::EnableActivityAccounting,
-            Message::EnableThermalEstimation,
-            Message::PowerClampingActive,
-        ] {
-            hw.controller().send(message)?;
+        // A controller that refuses the long-term average goes without.
+        if running.long_term_average {
+            match hw.controller().send(Message::EnableLongTermAverage) {
+                Err(smc::Error::Refused(..)) => running.long_term_average = false,
+                other => other?,
+            }
         }
+        hw.controller().send(Message::EnableActivityAccounting)?;
         running.accounting = true;
+        hw.controller().send(Message::EnableThermalEstimation)?;
+        hw.controller().send(Message::PowerClampingActive)?;
 
         // The power limits again, with the controller halted.
         hw.controller().restrict_before_switch()?;
@@ -668,6 +692,15 @@ fn arm_thermal_alert<B: atom::Io>(hw: &Hardware<'_, B>) -> Result<(), Error> {
     hw.clear(reg::THERMAL_INTERRUPT, THERMAL_MASKS);
     hw.controller().send(Message::EnableThermalInterrupt)?;
     Ok(())
+}
+
+/// A message whose result the reference ignores: a refusal passes. (A
+/// controller that does not run or answer is still an error.)
+fn ignore_refusal(sent: Result<(), smc::Error>) -> Result<(), smc::Error> {
+    match sent {
+        Err(smc::Error::Refused(..)) => Ok(()),
+        other => other,
+    }
 }
 
 /// The GPU's fan table, 36 bytes, from the video BIOS's: the temperatures in
@@ -716,14 +749,19 @@ fn fan_table(fan: &super::powerplay::Fan, duty: u32, clock: u32, source: u32) ->
 
 /// A register window as the BIOS tables' kind of access, for the steps that
 /// share code with them.
-struct RegisterIo<'a>(&'a dyn Window);
+struct RegisterIo<'a> {
+    registers: &'a dyn Window,
+    delay_us: &'a dyn Fn(u64),
+}
 
 impl atom::Io for RegisterIo<'_> {
     fn read(&self, index: u32) -> u32 {
-        self.0.read32(index as usize * 4)
+        self.registers.read32(index as usize * 4)
     }
     fn write(&self, index: u32, value: u32) {
-        self.0.write32(index as usize * 4, value);
+        self.registers.write32(index as usize * 4, value);
     }
-    fn delay_us(&self, _: u64) {}
+    fn delay_us(&self, us: u64) {
+        (self.delay_us)(us);
+    }
 }

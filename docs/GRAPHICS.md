@@ -1859,20 +1859,43 @@ controller with the GPU's fan table); `tell_displays`; `switch` to a planned sta
 levels; `renew_thermal_range`. `si::activity`, the counter configuration, is generated from the
 reference.
 
-**Checked in lockstep (`si::replay_tests`), both GPUs:** every register access of the start, the
-first switch and the level setting is the machine's next one; reads are served what the machine
-read, writes must match. So is bus 6's re-arm of the thermal range and the display updates after
-it, up to the one that told the controller of its monitor. The exceptions: the reference's probe of
-the memory before power management (five lines), the logging patch's own snapshot, the muted
-firmware words (checked against the file), the video BIOS timing table's own accesses (a register
-file, its read-backs checked), and two reads by another thread's sensor query (registers `0x1e6`
-and `0x1c5`, read nowhere else in the trace). No write is passed over.
+**Checked in lockstep (`si::replay_tests`), both GPUs, to the end of the trace:** every register
+access is the machine's next one; reads are served what the machine read, writes must match. That
+covers the start, the first switch, the level setting, the one renewal of the thermal range, every
+display update, and on bus 2 a later switch with the activity accounting already on. Not checked:
+
+- the reference's probe of the memory before power management (each GPU's first five lines). It
+  includes one write, of `MC_SEQ_IO_DEBUG_INDEX`, which this driver does not make;
+- on bus 2, the second switch and its level setting. It has three levels and reads no stutter
+  register, as the reference does with the video decoder on, so it is taken to be the switch to
+  the decoder's state (S5). This is inferred;
+- the logging patch's snapshot; the muted firmware words (compared with the file instead); each
+  GPU's last read, whose repeat count the logger never wrote; two reads by another thread's sensor
+  query (`0x1e6` and `0x1c5`, read nowhere else);
+- the video BIOS timing table's own accesses. They run on a register file whose read-backs are
+  checked. The running controller also changes the burst time (`0xa02`), so the file is reseeded
+  before the later switch.
+
+The test is also told the chip revision, the two clock pin registers behind the timer clock (not
+logged; read as 0) and the displays at each step. For bus 6's monitor it is told controller 0, which
+is inferred from the slow select reading 0 and never being written.
+
+**Branches the machine never took (`si::dpm_tests`, against the controller model):** the first
+revision's sleep divider, a fan with no maximum duty, the wrong memory module, a controller already
+running, moving the slow clock off a dark controller, and refused messages. As in the reference, a
+refused display notice or disable passes, and a refused long-term average is given up. A refused
+enable stops the switch. No test covers a board without engine spread spectrum or without a
+regulator-hot pin.
+
+**A switch with displays on is refused** (`Error::DisplayWatermarks`). The reference then also gives
+the controller the first display's watermarks in lines, which only a display driver can compute
+(S3), and neither GPU switched with a display on in the trace. The hardware trigger has to take this
+into account on the GPU that drives the monitor.
 
 **What the replay showed that the table tests did not:** the state table goes up with its power
 limits zero, which follow on their own; the controller's header words are read in another order;
 a halt first checks the controller runs; the memory's sequencer and stutter registers are read
-only for the levels that need them; the display driver moved the monitor from the firmware's
-display controller 5 to 0.
+only for the levels that need them.
 
 **Left in S2d:** shutdown (disable), heat (the platform limit and the GPU's temperature) and the
 second capture of both, the display probe and its pixel clock, and `drmn`: the read-only log to

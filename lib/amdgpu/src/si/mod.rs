@@ -41,6 +41,8 @@ use crate::regs::Window;
 #[cfg(test)]
 mod capture_tests;
 #[cfg(test)]
+mod dpm_tests;
+#[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
 mod rom_tests;
