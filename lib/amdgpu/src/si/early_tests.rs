@@ -95,6 +95,32 @@ pub(super) fn firmware_state(bus: u8) -> BTreeMap<u32, u32> {
     state
 }
 
+/// What `drmn`'s preview of the golden settings would show on the GPU on
+/// `bus` as the firmware left it, from the values the reference's own writes
+/// read first: `None` for a capture without an early log.
+pub(super) fn golden_preview(bus: u8) -> Option<Vec<golden::Difference>> {
+    let lines = early(bus)?;
+    let mut first = BTreeMap::new();
+    for (_, line) in &lines[after_mark(&lines, "common hw init")..] {
+        if let Line::Read(register, value) = line {
+            first.entry(*register).or_insert(*value);
+        }
+    }
+    Some(golden::preview(&Held(first), golden::tahiti()).0)
+}
+
+/// Registers that hold what was captured; a write fails the test.
+struct Held(BTreeMap<u32, u32>);
+
+impl Window for Held {
+    fn read32(&self, offset: usize) -> u32 {
+        self.0[&u32::try_from(offset / 4).unwrap()]
+    }
+    fn write32(&self, offset: usize, _: u32) {
+        panic!("a write to {offset:#x}");
+    }
+}
+
 /// The first value read from `register` between two marks.
 fn read_between(lines: &[(u32, Line)], from: &str, to: &str, register: u32) -> u32 {
     let (a, b) = (after_mark(lines, from), after_mark(lines, to));
@@ -201,18 +227,9 @@ fn the_replays_assumed_revision_and_timer_clock_are_the_machines() {
             1,
             "bus {bus}"
         );
-        struct Pins(BTreeMap<u32, u32>);
-        impl Window for Pins {
-            fn read32(&self, offset: usize) -> u32 {
-                self.0[&u32::try_from(offset / 4).unwrap()]
-            }
-            fn write32(&self, offset: usize, _: u32) {
-                panic!("a write to {offset:#x} while reading the timer clock");
-            }
-        }
         // Any reference: it comes back as it is.
         assert_eq!(
-            super::state::timer_clock(&Pins(state), 2_700),
+            super::state::timer_clock(&Held(state), 2_700),
             2_700,
             "bus {bus}"
         );

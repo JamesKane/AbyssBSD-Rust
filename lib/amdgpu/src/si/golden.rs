@@ -13,6 +13,7 @@
 //! The tables are [`super::golden_tables`]; nothing in the machine's trace
 //! covers them, since the logging patch traced power management only.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::golden_tables::{CLOCK_GATING, GENERAL, GENERAL_2, RUN_LIST};
@@ -113,6 +114,36 @@ pub fn preview(
         })
         .collect();
     (differences, checked)
+}
+
+/// What a line of the preview starts with, before the GPU's PCI bus number.
+const PREFIX: &str = "si golden ";
+
+/// A difference on the GPU on PCI bus `bus` as a log line, in hexadecimal
+/// but for the bus: `si golden <bus>: <register> <now> <would be>`.
+#[must_use]
+pub fn line(bus: u8, d: &Difference) -> String {
+    alloc::format!(
+        "{PREFIX}{bus}: {:x} {:08x} {:08x}",
+        d.register,
+        d.now,
+        d.would_be
+    )
+}
+
+/// A log line of [`line`]'s, if `text` holds one.
+#[must_use]
+pub fn parse_line(text: &str) -> Option<(u8, Difference)> {
+    let rest = &text[text.find(PREFIX)? + PREFIX.len()..];
+    let (bus, rest) = rest.split_once(':')?;
+    let mut words = rest.split_whitespace();
+    let mut hex = || u32::from_str_radix(words.next()?, 16).ok();
+    let difference = Difference {
+        register: hex()?,
+        now: hex()?,
+        would_be: hex()?,
+    };
+    Some((bus.parse().ok()?, difference))
 }
 
 fn previewed(entry: Entry) -> bool {
@@ -222,6 +253,19 @@ mod tests {
         assert!(written.iter().copied().eq(tahiti().map(|e| e.register)));
         // The unit selection is left reaching every unit.
         assert_eq!(registers.value(UNIT_SELECT), EVERY_UNIT);
+    }
+
+    #[test]
+    fn a_preview_line_reads_back() {
+        let d = Difference {
+            register: 0x17bc,
+            now: 1,
+            would_be: 0x11,
+        };
+        let logged = alloc::format!("host kernel: drmn1: {}", line(6, &d));
+        assert_eq!(parse_line(&logged), Some((6, d)));
+        assert_eq!(parse_line("golden settings: 3 of 41 previewed"), None);
+        assert_eq!(parse_line("si golden 6: 17bc 1"), None);
     }
 
     #[test]

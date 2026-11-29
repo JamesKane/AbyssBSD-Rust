@@ -1039,6 +1039,24 @@ fn a_logged_survey_matches_the_machines_first_reads() {
             }
         }
     }
+    // The golden settings' preview, line for line, where the capture can say.
+    for (bus, _) in GPUS {
+        let Some(expected) = early_tests::golden_preview(bus) else {
+            continue;
+        };
+        let ours: Vec<golden::Difference> = log
+            .lines()
+            .filter_map(golden::parse_line)
+            .filter(|(b, _)| *b == bus)
+            .map(|(_, d)| d)
+            .collect();
+        for d in ours.iter().filter(|d| !expected.contains(d)) {
+            differences.push(std::format!("bus {bus}: golden preview has {d:x?}"));
+        }
+        for d in expected.iter().filter(|d| !ours.contains(d)) {
+            differences.push(std::format!("bus {bus}: golden preview lacks {d:x?}"));
+        }
+    }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 

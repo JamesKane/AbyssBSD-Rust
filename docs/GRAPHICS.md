@@ -2033,8 +2033,8 @@ management, so none of it is in the trace.
 | Common: revision | read from `CC_DRM_ID_STRAPS` | **Do:** `drmn` gives `Design` the surveyed revision. |
 | Common: `si_fix_pci_max_read_req_size` | PCIe read request size | **Skip:** DMA only; bus mastering stays off. |
 | Common: golden registers | four tables, 170 register patches (36 general, 7 run list, 126 clock gating, 1 more) | **Done:** `si::golden` (18.23). |
-| Common: `si_pcie_gen3_enable` | retrains the link; returns early at 8 GT/s | **Skip, and require it:** refuse to start unless the link is at 8 GT/s (see below). |
-| Common: `si_program_aspm` | PCIe link power saving, with some clock settings | **Skip** (see below). |
+| Common: `si_pcie_gen3_enable` | retrains the link; returns early at 8 GT/s | **Skip, and require 8 GT/s.** On the Mac it touched no register (18.24). |
+| Common: `si_program_aspm` | PCIe link power saving, with some clock settings | **Skip.** On the Mac it touched no register (18.24). |
 | Memory controller: `mc_program`, `gart_enable` | CPU and GPU address maps, VGA, translation tables | **Skip** until S4. |
 | Memory controller: `mc_load_microcode` | loads its engine's firmware and waits for memory training, only if the engine is not running | **Port before the trigger:** the firmware leaves the engine stopped (18.24). |
 | Power management's software setup | `si_dpm_init`: the trace's lines 1 to 5, a check that matters only to device `0x6819`; the link's speed | **Skip** the check. The speed comes from the PCIe capability's link status, a plain read. |
@@ -2047,16 +2047,9 @@ management, so none of it is in the trace.
 After `si_dpm_hw_init` come the display and video blocks and each block's late setup, including
 power management's own `renew_thermal_range`, which is done. None of the rest comes first.
 
-**Evidence for the skips.** I compared the registers that `si_program_aspm`, `gmc_v6_0_mc_program`,
-`gart_enable`, the interrupt, graphics and DMA functions above write by name with those power
-management reads or writes in the trace. Apart from the memory engine loader's index and data pair,
-the only shared one is `MISC_CLK_CNTL`, in `si_program_aspm`. That function would set bits 0 and 8,
-and the reference read `0x1202008` when power management got there, with both clear. So whatever it
-did, that register shows none of it. Of the golden tables' registers the trace touches one,
-`CB_CGTT_SCLK_CTRL`, which it only reads: `0x100`, the clock gating table's value. This comparison
-has limits: writes through computed addresses (the HDP loop), the controller's indirect space and
-the PCIe port space are not in it, and **a shared register is not the only way to depend** on a
-step.
+**Evidence for the skips** is the third capture's, in 18.24. (A first version compared the setup
+functions' register names with the power management trace, which could not see computed addresses
+or indirect spaces.)
 
 **The run list controller is not needed to start (corrected).** An earlier version of this section
 tied it to the golden tables and required porting it. That was wrong. It rested on the MIT `radeon`
@@ -2072,13 +2065,8 @@ the captures come from. So this driver follows `radeon` on this point, and loadi
 waits for S4, with the GPU memory its two buffers need. `radeon` also loads the memory
 controller's firmware inside `si_dpm_setup_asic`, which keeps the memory engine's check below.
 
-**The link.** `si_pcie_gen3_enable` logs "enabling PCIE gen 3 link speeds" before every path that
-retrains, and "already enabled" when it returns early at 8 GT/s. Neither capture's messages (which
-hold the driver's other lines) have either, so it left earlier still, without retraining. Which
-early return it took is not known. So the 8 GT/s the trace's first line reads was the firmware's, an
-inference from a missing message, and requiring it should not refuse. **Whether the firmware leaves
-the memory engine running is not known:** nothing in the captures says. The first survey will. If
-it does not, the loader is ported too.
+**The link** and **the memory engine** are settled by the third capture (18.24): the firmware
+leaves the link at 8 GT/s and the engine stopped.
 
 **What the survey now shows** (read-only, added for this): the memory engine and its training
 (`0xa32`, `0xa3a`), the run list controller (`0x30c0`), the interrupt ring (`0xf80`),
@@ -2168,6 +2156,19 @@ ran `gmc_v6_0_mc_program` (which turns VGA access off) before the load, with the
 up on bus 6, and radeon's order does not. Whether memory training disturbs that picture is not in a
 register log. The first run is on bus 2, with no display.
 
-The survey comparison (18.17) now uses this capture's firmware state where it has it, so run it with
-`AMDGPU_SI_CAPTURE_DIR=<capture>/freebsd3`.
+**What the skips leave out, measured.** Between the last golden write and the memory controller's
+setup, the log has no PCIe port access at all. `si_pcie_gen3_enable` reads the port before it
+changes anything, and `si_program_aspm` right after its first check, so **neither touched the GPU**.
+Which early return each took is not in a register log. (At 8 GT/s, as this link is, the gen 3
+function returns after one port read in any case.) And of the registers the early setup writes,
+less the golden settings and the memory engine's loading (343 on each GPU, through the memory
+controller, interrupt, graphics and DMA setup), **power management reads or writes none**. A
+register in common is not the only way to depend on a step: the memory engine is one such step.
+Nothing writes the clock pins.
+
+**The first-boot comparison** (18.17) now uses this capture where it can, so run it with
+`AMDGPU_SI_CAPTURE_DIR=<capture>/freebsd3`: the survey against what the firmware left, and `drmn`'s
+golden preview lines, now `si golden <bus>: <register> <now> <would be>`, against the list the
+capture gives (32 on bus 2, 31 on bus 6), line for line. It has run only on logs made from the
+capture, one matching and one lacking a preview line.
 

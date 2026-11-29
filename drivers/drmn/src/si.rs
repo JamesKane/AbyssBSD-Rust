@@ -82,17 +82,14 @@ fn log_survey(bus: u8, registers: &Registers<'_>, log: &dyn Fn(core::fmt::Argume
 
 /// Logs which of the golden settings the firmware has not made, of those
 /// that can be previewed. Reads only.
-fn log_golden(registers: &Registers<'_>, log: &dyn Fn(core::fmt::Arguments<'_>)) {
+fn log_golden(bus: u8, registers: &Registers<'_>, log: &dyn Fn(core::fmt::Arguments<'_>)) {
     let (differences, checked) = golden::preview(registers, golden::tahiti());
     log(format_args!(
         "golden settings: {} of {checked} previewed not yet made",
         differences.len()
     ));
     for d in differences {
-        log(format_args!(
-            "golden {:x}: {:08x}, would be {:08x}",
-            d.register, d.now, d.would_be
-        ));
+        log(format_args!("{}", golden::line(bus, &d)));
     }
 }
 
@@ -148,7 +145,7 @@ pub(crate) fn identify(
     ));
     if powered {
         log_survey(gpu.pci().function.addr.bus, &registers, log);
-        log_golden(&registers, log);
+        log_golden(gpu.pci().function.addr.bus, &registers, log);
         log_link(gpu, log);
     }
     // The BIOS is only decoded: running its tables waits for the driver.
