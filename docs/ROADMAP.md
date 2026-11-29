@@ -639,7 +639,7 @@ stock 15.1. Open:
   after its own sleep ended showed nothing (3 runs). `perf-run.sh` now waits for the background fsck to
   finish, on both sides. Its `fsck_ufs` starts with `sync()` (traced on AbyssBSD), and `p5` keeps its UFS
   scratch mounted through the tmpfs suite. By hand, with a tree just extracted on that UFS, one `sync` during
-  `storm2` on tmpfs made about 25 rounds of 1,000 files around it some 10% slower on AbyssBSD
+  `storm2` on tmpfs made about 25 rounds of 1,000 files around it some 17-22% slower than the run's median on AbyssBSD
   (1154-1198/1301-1350/979-1012 ns; both of 2 runs; none in 1 run with the UFS clean), and no such stretch on
   stock (same binary, 3 dirty runs). Shorter slow stretches came before the `sync` too. So write-back on UFS
   costs AbyssBSD's metadata operations on tmpfs, and stock's not (open: why). That this is what the early
@@ -651,8 +651,11 @@ stock 15.1. Open:
   All their confidence intervals include 1.00. Runs on either side fall near one of two levels (stock about
   980/1130/806 or 1035/1200/885; ours mostly 1095/1245/955, once 1038/1139/862), so the medians of 3 move
   with which level each run took. Next, if taken up: a profile of the storms under UFS write-back; more
-  runs, or what picks the level, to measure the rest. Also open: the `aarch64` boot case fails on HEAD in
-  `tests/user/signals.c` line 570 (the FP-state check), which stops the later aarch64 user tests.
+  runs, or what picks the level, to measure the rest. The `aarch64` boot case's failure in
+  `tests/user/signals.c` (the FP-state check) was the test's, fixed 2026-11-29: it expected a handler to start
+  with the initial FP state, as on amd64 (`fpstate_drop`); FreeBSD 15.1's arm64 `sendsig` copies the registers
+  into the context and leaves them, as ours does. The `aarch64` and `x86_64` boot cases pass. The check that a
+  context the handler changes comes back is still amd64's only.
   **stat (2026-11-28):** against stock's profile the lookup itself was level; the gap was around it. A path
   argument is copied into an uninitialized buffer in the system call's frame (`user_path!`, ccc3e2f; FreeBSD's
   `cn_pnbuf`), not zeroed and returned through a result; a lookup reads whether its process has a root of its
