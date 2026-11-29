@@ -18,6 +18,9 @@ and 64.6 (`tests/perf/x870e/results/2026-11-29-8af1c03-p4-p7-pinned3000.txt`). E
 later, unpinned boot agreed within 2%, so the level does not change from process to process. **The
 cause is not known.**
 
+The next run, on P10's final kernel, gave 0.967 (62.5, 65.2 and 59.2 ns against stock's 64.6, 64.1
+and 71.0).
+
 **`p3`.** The suite was written for the bhyve guests: it reads `vtbd1` and `nda0`. On the X870E
 `nda0` is Fedora's disk. It has not run on the machine.
 

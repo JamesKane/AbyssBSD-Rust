@@ -780,7 +780,30 @@ stock 15.1. Open:
   `fsck_ffs` on the media NVMe; the device tree against FreeBSD's `devinfo`, each difference fixed or
   recorded in compat-deviations; every suite so far within 2% of FreeBSD on the machine, P7's over its
   physical NIC (`p3` and `syscall` as [ADR-0028](adr/0028-x870e-p10-exit-syscall-and-p3.md) decides).
-- **Exit status (2026-11-29, the kernel of `fd179a0`, `/boot/kernel/kernel` sha256 `aafceeb8…`):**
+- **Exit status (2026-11-29). Not closed: CI fails.** The final kernel is that of `27b58b6`
+  (`/boot/kernel/kernel` sha256 `a061f574…`); entries below that name an earlier one were measured on it.
+  - **Final runs on the X870E, on the final kernel:** `p2` all 10 components pass, geometric mean 0.596
+    (clocks not measured); `p4`-`p7` all 16 pass, `syscall` 0.967 (`getpid` 62.5, 65.2 and 59.2 ns against
+    stock's 64.6, 64.1 and 71.0), clocks measured; `fsx` on the NVMe as below, 12 runs, passed; stock's
+    `fsck_ffs` found the scratch partition and the root clean, and stock mounted the root
+    (`tests/perf/x870e/results/2026-11-29-*-final-*`).
+  - **CI (`test --tier all` on the build server, `f8d0d9c`): fails** (it last ran at `exit/p8`, 2026-11-10).
+    The unit tier passes after a fix (`drm`'s tests shared their mock kernel; 43 of 200 parallel runs
+    failed). In the boot tier three cases failed; their logs were kept outside the tree.
+    - **`fsx` read stale data on UFS with soft updates** (`ufs_soft_updates_survive_fsck`, `x86_64`): a
+      mapped read found old bytes where zeros belong (offset `0xd845`), after truncations and writes that
+      left holes. Seen once, on `8cd60a5` (the day's starting commit), in 14 runs of the case there; not in
+      7 on `f8d0d9c`. **Open, the most serious.** Today's `fsx` runs on the machine's NVMe did not see it.
+    - `x86_64`: `tests/user/aio.c`'s `lio_listio(LIO_NOWAIT)` check (no `EVFILT_LIO` event, or not the
+      group's). Confirmed in 3 of 7 runs on `f8d0d9c` (a fourth failed at the same assertion, its test not
+      kept). On `8cd60a5`, one such failure in 14 whose test was not kept: whether its rate changed is open.
+      The guest has no SMT, so the day's scheduler change does not alter its choices.
+    - `x86_64-bhyve`: the `devinfo -u` test compares bhyve's resource managers with QEMU's recording (the
+      bhyve one is in the corpus, unused). Fails on `8cd60a5` too; the test is newer than `exit/p8`.
+    - `x86_64-shell`: stalls, at different steps: `gstat` in CI (a rerun passed), and on `8cd60a5` the
+      dynamically linked user tests (900 s).
+  - **Not run:** `kyua`, and the bhyve performance suites: held until the kernel stops changing.
+  - **Earlier in the day:**
   - **Framebuffer and USB keyboard: met** (the owner's report, 2026-11-29; it had not been recorded): at the
     machine's screen and USB keyboard they have logged in as root, rebooted and shut down.
   - **fsx and `fsck_ffs`, NVMe: passed.** A new UFS2 with soft updates on the media disk's scratch partition
