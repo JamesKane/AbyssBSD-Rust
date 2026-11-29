@@ -1907,8 +1907,8 @@ survey covers every register the reference read before its power management star
 The survey also reads three registers the trace did not log: the timer clock's two pin registers
 and the revision strap.
 
-**On the first boot,** save the kernel messages to a file and compare, before any hardware trigger
-exists:
+**On the first boot, from power off** (18.25), save the kernel messages to a file and compare,
+before any hardware trigger exists:
 
 ```sh
 AMDGPU_SI_CAPTURE_DIR=<capture>/freebsd AMDGPU_SI_SURVEY_LOG=<messages> \
@@ -2202,6 +2202,26 @@ loads this with the firmware's picture up on the Mac's second GPU, but after
 loads it first. The first run is on the GPU with no display.
 
 **The start's order, for the trigger:** the read-only checks (18.22), `golden::apply`,
-`memory_engine::load`, `dpm::set_up`, `Design::prepare` and `enable`, then the changes (18.21).
-`prepare` needs no GPU and can come before the first write, as it should.
+`memory_engine::load`, `dpm::set_up`, `Design::prepare`, `enable`, then the changes (18.21). (An
+earlier version of this paragraph said `prepare` could come before the first write. It cannot: it
+needs the clock registers that `set_up` reads.)
+
+**Still to settle in writing the trigger:**
+
+- **what can refuse early, must:** reading both firmware files, `MemoryRegisters::check`, the power
+  limits, and the check that the power controller is not already running (`enable` makes it too
+  late, after the golden settings and the load; it writes only the controller's index register);
+- **the interrupt check needs both enables:** the ring's (`IH_RB_CNTL`) and `IH_CNTL`'s
+  `ENABLE_INTR` (`0xf86`, bit 0). The firmware leaves both off (`IH_CNTL` `0x1080000`). The survey
+  does not read `IH_CNTL` yet;
+- **one library function** for the whole order, so `drmn` cannot misplace a step, with a model
+  test that a refusal at each check writes nothing;
+- **power off first.** All three captures began with the Mac powered off. After a restart from
+  macOS or the FreeBSD stick, the engines, the power controller and the golden settings may be as
+  the last driver left them. The first AbyssBSD boot, and any triggered run, start from power off;
+- **no way back yet.** Disable is not written, so after a run the power controller would stay
+  running through a restart unless the Mac's firmware resets the GPU, which nothing shows. The
+  reference refuses to start power management with the controller running, so the FreeBSD stick
+  would go without it until a power cycle. Either disable is ported (it can only be tested on the
+  model) before the trigger, or the trigger's instructions say to power off after a run.
 
