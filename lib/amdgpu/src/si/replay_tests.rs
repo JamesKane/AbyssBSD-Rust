@@ -42,7 +42,7 @@ use super::clocks::Clocks;
 use super::dpm::{self, Change, Design, Hardware, Heads, Running};
 use super::firmware;
 use super::firmware_info::BootDefaults;
-use super::policy::{Heat, Plan};
+use super::policy::Plan;
 use super::powerplay::PowerPlay;
 use super::smc::reg;
 use super::state::Board;
@@ -358,24 +358,30 @@ struct Gpu<'a, 'd> {
 }
 
 impl Gpu<'_, '_> {
-    fn update(&mut self, heads: Heads, heat: Heat) -> Change {
+    fn displays(&mut self, heads: Heads) -> Change {
         self.design
-            .update(self.hardware, &mut self.running, heads, heat)
+            .displays_changed(self.hardware, &mut self.running, heads)
             .unwrap()
     }
 
-    /// An update that must switch: whether to the lowest level only.
-    fn switches(&mut self, heads: Heads, heat: Heat) -> bool {
-        match self.update(heads, heat) {
+    fn limit(&mut self, on: bool) -> Change {
+        self.design
+            .platform_limit_changed(self.hardware, &mut self.running, on)
+            .unwrap()
+    }
+
+    /// A change that must switch: whether to the lowest level only.
+    fn switched(&self, change: Change) -> bool {
+        match change {
             Change::Switched { low_only, .. } => low_only,
             Change::Unchanged => panic!("bus {}: no switch", self.bus),
         }
     }
 
-    /// `times` updates that must not switch.
-    fn stays(&mut self, heads: Heads, heat: Heat, times: usize) {
+    /// `times` display changes that must not switch.
+    fn stays(&mut self, heads: Heads, times: usize) {
         for i in 0..times {
-            let change = self.update(heads, heat);
+            let change = self.displays(heads);
             assert_eq!(change, Change::Unchanged, "bus {}: update {i}", self.bus);
         }
     }
@@ -494,11 +500,6 @@ fn power_management_replays_the_machines_trace() {
         // From here the test says only what changed, and the library decides
         // whether to switch: a switch made or left out wrongly is not the
         // machine's next line.
-        let cool = Heat::default();
-        let hot = Heat {
-            platform_limit: true,
-            gpu_too_hot: false,
-        };
         let none = Heads::default();
         // The GPU at bus 6's monitor: on controller 0 (a later switch with
         // it on names it), with a blank long enough to change the memory
@@ -515,7 +516,8 @@ fn power_management_replays_the_machines_trace() {
         };
 
         // The first, no display yet set up.
-        assert!(!gpu.switches(none, cool));
+        let first = gpu.displays(none);
+        assert!(!gpu.switched(first));
 
         // Then, to the end of the trace: the display updates, the thermal
         // range's one renewal, and on the GPU at bus 2 two more switches,
@@ -532,18 +534,21 @@ fn power_management_replays_the_machines_trace() {
             design.renew_thermal_range(&hardware).unwrap();
             // Back to the first state.
             replay.reseed(BURST_TIME);
-            assert!(!gpu.switches(none, cool));
-            gpu.stays(none, cool, 43);
+            let back = gpu.displays(none);
+            assert!(!gpu.switched(back));
+            gpu.stays(none, 43);
         } else {
             design.renew_thermal_range(&hardware).unwrap();
-            gpu.stays(none, cool, 8);
-            gpu.stays(monitor, cool, 131);
+            gpu.stays(none, 8);
+            gpu.stays(monitor, 131);
         }
         if with_limit {
-            let heads = if bus == 6 { monitor } else { none };
-            for heat in [hot, cool] {
+            // The limit alone changes: the displays are as last said, and
+            // each switch names bus 6's monitor.
+            for on in [true, false] {
                 replay.reseed(BURST_TIME);
-                assert_eq!(gpu.switches(heads, heat), heat == hot, "bus {bus}");
+                let change = gpu.limit(on);
+                assert_eq!(gpu.switched(change), on, "bus {bus}");
             }
         }
         assert_eq!(replay.peek(), None, "bus {bus}: left over");

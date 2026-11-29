@@ -1972,9 +1972,13 @@ What reads the limit (`asmc`'s `platform_limit`) and calls this is still to be w
 
 ### 18.21 S2d: when to switch (2026-11-29)
 
-**`Design::update(heads, heat)`** is the one way to say that the displays or the heat have changed.
-`switch`, `allow` and `tell_displays` are no longer public, so `drmn` cannot call them. As the
-reference does (`amdgpu_dpm_change_power_state_locked`), it:
+There is **one call for each thing that can change:** `Design::displays_changed`,
+`platform_limit_changed` and `gpu_heat_changed`. The library keeps the last displays and heat, as
+the reference keeps `thermal_active`, so a change of displays during a power limit does not lift
+the limit, and neither source of heat clears the other. (The first version took both at once,
+`update(heads, heat)`, which left each caller to remember the other's.) `switch`, `allow` and
+`tell_displays` are not public, so `drmn` cannot call them. On each change, as the reference does
+(`amdgpu_dpm_change_power_state_locked`), the library:
 
 1. plans the levels (first, so that a plan that cannot be made sends nothing);
 2. always tells the controller of the displays;
@@ -1999,4 +2003,14 @@ state itself is still applied by the test. With every update switching, the repl
 comparison of only the level count passes the replay, because every change of state in the captures
 also changes the count; `si::dpm_tests` catches it (a short blank keeps four levels and changes
 them).
+
+**For `drmn`:** after `enable`, say a power limit that is already on first (the fork applies it as
+its hardware initialisation ends), then the displays; after the first switch, call
+`renew_thermal_range` once (`si_dpm_late_init`).
+
+**Open, before any run on the GPU with the monitor:** `Heads` cannot say that the displays are
+unknown, so the policy's `Displays::Unknown` is not reachable from these calls. Until the display
+probe exists, `drmn` cannot describe the firmware's picture on bus 6, and saying "none" would let
+the memory clock change under it. Either the probe comes first or the calls take an explicit
+unknown. Bus 2, with no display, does not depend on it.
 

@@ -10,9 +10,10 @@
 //! missing or extra fails it.
 //!
 //! [`Design::prepare`] does everything that can fail without the hardware
-//! before [`Design::enable`] writes anything. After that [`Design::update`]
-//! is the one way to say that the displays or the heat have changed: it
-//! decides whether to switch.
+//! before [`Design::enable`] writes anything. After that there is one call for
+//! each thing that can change: [`Design::displays_changed`],
+//! [`Design::platform_limit_changed`] and [`Design::gpu_heat_changed`]. Each
+//! decides whether to switch, with the others as they were last said.
 //!
 //! Omitted, because nothing here has what they need: the ultra-low-voltage
 //! state's messages (the reference disables it on Tahiti), video clocks,
@@ -184,6 +185,9 @@ pub struct Running {
     accounting: bool,
     /// Whether the controller keeps the long-term average: until it refuses.
     long_term_average: bool,
+    /// The displays and the heat as last said.
+    heads: Heads,
+    heat: Heat,
     /// The levels the controller was last switched to and allowed as
     /// planned. `None` from the start, where it runs the boot state's one
     /// level, and after a switch that failed.
@@ -221,7 +225,7 @@ impl Heads {
     }
 }
 
-/// What [`Design::update`] did.
+/// What a change led to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     /// The levels to run are the ones running: nothing but the displays was
@@ -384,6 +388,8 @@ impl<'a> Design<'a> {
             registers_table,
             accounting: false,
             long_term_average: true,
+            heads: Heads::default(),
+            heat: Heat::default(),
             current: None,
             levels: 1,
         })
@@ -578,7 +584,8 @@ impl<'a> Design<'a> {
     }
 
     /// Sets the thermal trip range again and re-arms the alert, as the
-    /// reference does once more after starting.
+    /// reference does once more, after the first switch
+    /// (`si_dpm_late_init`).
     ///
     /// # Errors
     ///
@@ -588,27 +595,67 @@ impl<'a> Design<'a> {
         arm_thermal_alert(hw)
     }
 
-    /// Says what the displays and the heat now are. The controller is
-    /// always told of the displays. It is switched, and its levels allowed,
-    /// only if the levels to run have changed, as the reference decides
-    /// (`amdgpu_dpm_change_power_state_locked`, `si_check_state_equal`): the
-    /// first call after [`Design::enable`] always switches. Then, hot, only
-    /// the lowest level is allowed.
-    ///
-    /// The reference also compares the two states' video clocks. Nothing
-    /// here plans a video state yet (stage S5), whose levels differ anyway.
+    /// The displays are now `heads`: at first, and whenever they change.
     ///
     /// # Errors
     ///
-    /// [`Error`]. After a switch that failed the controller may be left
-    /// halted, and the next call switches again, where the reference would
-    /// take the failed state to be running.
-    pub fn update<B: atom::Io>(
+    /// [`Error`], as for the other two changes: after a switch that failed
+    /// the controller may be left halted, and the next change switches
+    /// again, where the reference would take the failed state to be running.
+    pub fn displays_changed<B: atom::Io>(
         &self,
         hw: &Hardware<'_, B>,
         running: &mut Running,
         heads: Heads,
-        heat: Heat,
+    ) -> Result<Change, Error> {
+        running.heads = heads;
+        self.update(hw, running)
+    }
+
+    /// The Mac's power limit is now on or off (`asmc`'s `platform_limit()`).
+    /// One already on before the first switch is best said first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Design::displays_changed`].
+    pub fn platform_limit_changed<B: atom::Io>(
+        &self,
+        hw: &Hardware<'_, B>,
+        running: &mut Running,
+        on: bool,
+    ) -> Result<Change, Error> {
+        running.heat.platform_limit = on;
+        self.update(hw, running)
+    }
+
+    /// The GPU's own temperature is now past its trip point, or back.
+    ///
+    /// # Errors
+    ///
+    /// As [`Design::displays_changed`].
+    pub fn gpu_heat_changed<B: atom::Io>(
+        &self,
+        hw: &Hardware<'_, B>,
+        running: &mut Running,
+        too_hot: bool,
+    ) -> Result<Change, Error> {
+        running.heat.gpu_too_hot = too_hot;
+        self.update(hw, running)
+    }
+
+    /// After any change: the controller is always told of the displays. It
+    /// is switched, and its levels allowed, only if the levels to run have
+    /// changed, as the reference decides
+    /// (`amdgpu_dpm_change_power_state_locked`, `si_check_state_equal`): the
+    /// first time after [`Design::enable`] it always switches. Then, hot,
+    /// only the lowest level is allowed.
+    ///
+    /// The reference also compares the two states' video clocks. Nothing
+    /// here plans a video state yet (stage S5), whose levels differ anyway.
+    fn update<B: atom::Io>(
+        &self,
+        hw: &Hardware<'_, B>,
+        running: &mut Running,
     ) -> Result<Change, Error> {
         let levels = |pins: &PinTable| -> Vec<Millivolts> {
             pins.settings.iter().map(|s| s.level).collect()
@@ -619,6 +666,7 @@ impl<'a> Design<'a> {
             core: &core,
             interface: &interface,
         };
+        let (heads, heat) = (running.heads, running.heat);
         // Planned first, so a plan that cannot be made sends nothing.
         let plan = policy::plan(self.power, steps, heads.displays(), heat)?;
         self.tell_displays(hw, heads)?;
@@ -630,7 +678,7 @@ impl<'a> Design<'a> {
     ///
     /// # Errors
     ///
-    /// As [`Design::update`].
+    /// As [`Design::displays_changed`].
     pub(super) fn apply<B: atom::Io>(
         &self,
         hw: &Hardware<'_, B>,

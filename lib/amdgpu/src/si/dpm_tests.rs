@@ -218,9 +218,7 @@ fn the_slow_clock_moves_only_off_a_dark_controller() {
                 controllers,
                 blank_us: 461,
             };
-            design
-                .update(hw, &mut running, heads, Heat::default())
-                .unwrap();
+            design.displays_changed(hw, &mut running, heads).unwrap();
         };
         // Controller 5 is on: it keeps the slow clock. Higher bits stay.
         model.write32(SLOW_SELECT * 4, 0x105);
@@ -239,11 +237,13 @@ fn a_refused_display_notice_passes_and_a_silent_controller_does_not() {
     on_model(1, |mac, design, model, hw| {
         let mut running = start(design, mac, hw).unwrap();
         model.refuse.set(Some(Message::NoDisplay as u32));
-        update(design, hw, &mut running, Heads::default(), false).unwrap();
+        design
+            .displays_changed(hw, &mut running, Heads::default())
+            .unwrap();
         model.answer.set(0);
         model.refuse.set(None);
         assert_eq!(
-            update(design, hw, &mut running, Heads::default(), false),
+            design.displays_changed(hw, &mut running, Heads::default()),
             Err(Error::Controller(smc::Error::Timeout(Message::NoDisplay)))
         );
     });
@@ -272,14 +272,25 @@ fn a_switch_with_a_display_names_its_controller() {
         for word in [index, low, high] {
             model.set_word(word, 0xdead_beef);
         }
-        update(design, hw, &mut running, Heads::default(), false).unwrap();
+        design
+            .displays_changed(hw, &mut running, Heads::default())
+            .unwrap();
         assert_eq!(model.word(index), 0xdead_beef);
-        // Hot, so that there is a switch to make.
+        // Hot first, so that the displays' change makes a switch.
+        design
+            .platform_limit_changed(hw, &mut running, true)
+            .unwrap();
+        model.set_word(index, 0xdead_beef);
         let heads = Heads {
             controllers: 0b10_0100,
             blank_us: 461,
         };
-        update(design, hw, &mut running, heads, true).unwrap();
+        design.displays_changed(hw, &mut running, heads).unwrap();
+        // Hot, the levels are the same: nothing is switched.
+        assert_eq!(model.word(index), 0xdead_beef);
+        design
+            .platform_limit_changed(hw, &mut running, false)
+            .unwrap();
         assert_eq!(
             [index, low, high].map(|w| model.word(w)),
             [2, 0xdead_beef, 0xdead_beef]
@@ -287,58 +298,110 @@ fn a_switch_with_a_display_names_its_controller() {
     });
 }
 
-fn update(
+/// A change to say.
+#[derive(Clone, Copy)]
+enum Say {
+    Displays(Heads),
+    Limit(bool),
+    GpuHot(bool),
+}
+
+fn say(
     design: &Design<'_>,
     hw: &Hardware<'_, Registers>,
     running: &mut Running,
-    heads: Heads,
-    hot: bool,
+    what: Say,
 ) -> Result<Change, Error> {
-    let heat = Heat {
-        platform_limit: hot,
-        gpu_too_hot: false,
-    };
-    design.update(hw, running, heads, heat)
+    match what {
+        Say::Displays(heads) => design.displays_changed(hw, running, heads),
+        Say::Limit(on) => design.platform_limit_changed(hw, running, on),
+        Say::GpuHot(hot) => design.gpu_heat_changed(hw, running, hot),
+    }
+}
+
+/// Whether the last message left only the lowest level enabled.
+fn held_low(model: &Model) -> bool {
+    model.trace.borrow().iter().rev().find_map(|e| match e {
+        Event::Message(m, argument) if *m == Message::SetEnabledLevels as u32 => Some(*argument),
+        _ => None,
+    }) == Some(1)
 }
 
 #[test]
 fn only_a_change_of_levels_switches() {
     on_model(1, |mac, design, model, hw| {
         let mut running = start(design, mac, hw).unwrap();
-        let none = Heads::default();
-        let mut step = |heads, hot| {
+        let mut step = |what| {
             model.trace.borrow_mut().clear();
-            let change = update(design, hw, &mut running, heads, hot).unwrap();
+            let change = say(design, hw, &mut running, what).unwrap();
             (change, messages(model))
         };
         let switched = |change| matches!(change, Change::Switched { .. });
         // The first always switches; the same again only tells the displays.
-        assert!(switched(step(none, false).0));
+        assert!(switched(step(Say::Displays(Heads::default())).0));
         let notice = std::vec![Message::NoDisplay as u32];
-        assert_eq!(step(none, false), (Change::Unchanged, notice));
+        assert_eq!(
+            step(Say::Displays(Heads::default())),
+            (Change::Unchanged, notice)
+        );
         // A display whose blank is long enough leaves the levels as they are.
         let long = Heads {
             controllers: 1,
             blank_us: 450,
         };
         let notice = std::vec![Message::HasDisplay as u32];
-        assert_eq!(step(long, false), (Change::Unchanged, notice));
+        assert_eq!(step(Say::Displays(long)), (Change::Unchanged, notice));
         // With a shorter one the memory clock may not change: new levels.
         let short = Heads {
             blank_us: 449,
             ..long
         };
-        assert!(switched(step(short, false).0));
+        assert!(switched(step(Say::Displays(short)).0));
         // Hot, only the lowest level; staying hot says nothing more.
-        let (change, sent) = step(short, true);
+        let (change, _) = step(Say::Limit(true));
         assert!(matches!(change, Change::Switched { low_only: true, .. }));
-        assert_eq!(sent.last(), Some(&(Message::SetEnabledLevels as u32)));
-        let last = *model.trace.borrow().last().unwrap();
-        assert_eq!(last, Event::Message(Message::SetEnabledLevels as u32, 1));
-        assert_eq!(step(short, true).0, Change::Unchanged);
-        let (change, _) = step(short, false);
+        assert!(held_low(model));
+        assert_eq!(step(Say::Limit(true)).0, Change::Unchanged);
+        let (change, _) = step(Say::Limit(false));
         assert!(matches!(
             change,
+            Change::Switched {
+                low_only: false,
+                ..
+            }
+        ));
+        assert!(!held_low(model));
+    });
+}
+
+#[test]
+fn one_change_does_not_lift_what_another_said() {
+    on_model(1, |mac, design, model, hw| {
+        let mut running = start(design, mac, hw).unwrap();
+        let mut step = |what| say(design, hw, &mut running, what).unwrap();
+        // A limit on before anything else is said holds from the first
+        // switch.
+        assert!(matches!(
+            step(Say::Limit(true)),
+            Change::Switched { low_only: true, .. }
+        ));
+        // Neither the displays nor the GPU's own temperature lifts it.
+        let display = Heads {
+            controllers: 1,
+            blank_us: 461,
+        };
+        for what in [
+            Say::Displays(display),
+            Say::GpuHot(false),
+            Say::GpuHot(true),
+            Say::Limit(false),
+        ] {
+            assert_eq!(step(what), Change::Unchanged);
+            assert!(held_low(model));
+        }
+        // The GPU is still hot until it says otherwise.
+        assert!(matches!(
+            step(Say::GpuHot(false)),
             Change::Switched {
                 low_only: false,
                 ..
@@ -351,18 +414,17 @@ fn only_a_change_of_levels_switches() {
 fn a_switch_that_failed_is_made_again() {
     on_model(1, |mac, design, model, hw| {
         let mut running = start(design, mac, hw).unwrap();
+        let mut again = || design.displays_changed(hw, &mut running, Heads::default());
         // Refused in the switch itself, then in the level setting after it.
         for refused in [Message::SwitchToSoftwareState, Message::SetForcedLevels] {
             model.refuse.set(Some(refused as u32));
-            let failed = update(design, hw, &mut running, Heads::default(), false);
             assert_eq!(
-                failed,
+                again(),
                 Err(Error::Controller(smc::Error::Refused(refused, FAILED)))
             );
         }
         model.refuse.set(None);
-        let again = update(design, hw, &mut running, Heads::default(), false);
-        assert!(matches!(again, Ok(Change::Switched { .. })));
+        assert!(matches!(again(), Ok(Change::Switched { .. })));
     });
 }
 
