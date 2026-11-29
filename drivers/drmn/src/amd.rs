@@ -528,10 +528,13 @@ impl Amd {
         let ident = gpu.pci().function.header.ident;
         amdgpu::vbios::vfct_image(
             &vfct,
-            ident.vendor,
-            ident.device,
-            u32::from(a.slot),
-            u32::from(a.function),
+            amdgpu::vbios::Function {
+                vendor: ident.vendor,
+                device: ident.device,
+                bus: u32::from(a.bus),
+                dev: u32::from(a.slot),
+                func: u32::from(a.function),
+            },
         )
         .ok()
     }

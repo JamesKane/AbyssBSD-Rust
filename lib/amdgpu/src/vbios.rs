@@ -30,43 +30,58 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     ]))
 }
 
-/// The image for the device `vendor:device` at PCI device number `dev` and
-/// function `func` in the `VFCT` table `vfct` (the whole table with its ACPI
-/// header). A bus mismatch is tolerated (buses are renumbered); a block with
-/// no image is skipped (01 section 5.2).
+/// A function as a `VFCT` block names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Function {
+    pub vendor: u16,
+    pub device: u16,
+    pub bus: u32,
+    pub dev: u32,
+    pub func: u32,
+}
+
+/// The image for `target` in the `VFCT` table `vfct` (the whole table with its
+/// ACPI header). The block on the function's own bus wins. Without one, the
+/// first block that matches everything but the bus is taken, since buses are
+/// renumbered; a block with no image is skipped (01 section 5.2).
+///
+/// The two passes matter where two identical GPUs share a device and function
+/// number on different buses, as the Mac Pro's two `FirePro` D700s do: taking
+/// the first block whatever its bus would give both the first GPU's image,
+/// with its connectors and leakage tables (Mac Pro thermal spec 07 section 3).
 ///
 /// # Errors
 ///
-/// [`Error::Short`] for a block that runs past the table, [`Error::NotFound`]
-/// if none matches.
-pub fn vfct_image(
-    vfct: &[u8],
-    vendor: u16,
-    device: u16,
-    dev: u32,
-    func: u32,
-) -> Result<Vec<u8>, Error> {
+/// [`Error::Short`] for a block that runs past the table with no match before
+/// it, [`Error::NotFound`] if none matches.
+pub fn vfct_image(vfct: &[u8], target: Function) -> Result<Vec<u8>, Error> {
     let length = usize::try_from(u32_at(vfct, 4).ok_or(Error::Short)?).map_err(|_| Error::Short)?;
     let table = vfct.get(..length).ok_or(Error::Short)?;
     let mut at =
         usize::try_from(u32_at(table, 0x34).ok_or(Error::Short)?).map_err(|_| Error::Short)?;
+    let mut other_bus: Option<&[u8]> = None;
     while at + 28 <= table.len() {
         let image_len = usize::try_from(u32_at(table, at + 0x18).ok_or(Error::Short)?)
             .map_err(|_| Error::Short)?;
-        let end = at + 28 + image_len;
+        let end = at.saturating_add(28).saturating_add(image_len);
         if end > table.len() {
-            return Err(Error::Short);
+            // A bad block ends the walk; an image already found stands.
+            return other_bus.map(<[u8]>::to_vec).ok_or(Error::Short);
         }
-        let matches = u16_at(table, at + 0x0c) == Some(vendor)
-            && u16_at(table, at + 0x0e) == Some(device)
-            && u32_at(table, at + 4) == Some(dev)
-            && u32_at(table, at + 8) == Some(func);
+        let matches = u16_at(table, at + 0x0c) == Some(target.vendor)
+            && u16_at(table, at + 0x0e) == Some(target.device)
+            && u32_at(table, at + 4) == Some(target.dev)
+            && u32_at(table, at + 8) == Some(target.func);
         if image_len != 0 && matches {
-            return Ok(table[at + 28..end].to_vec());
+            let image = &table[at + 28..end];
+            if u32_at(table, at) == Some(target.bus) {
+                return Ok(image.to_vec());
+            }
+            other_bus.get_or_insert(image);
         }
         at = end;
     }
-    Err(Error::NotFound)
+    other_bus.map(<[u8]>::to_vec).ok_or(Error::NotFound)
 }
 
 /// The tables of an image: the ATOM header's lists of command and data
@@ -148,6 +163,16 @@ mod tests {
     /// A block of a VFCT: (bus, dev, func, vendor, device, image).
     type Block<'a> = (u32, u32, u32, u16, u16, &'a [u8]);
 
+    fn at(device: u16, bus: u32, dev: u32, func: u32) -> Function {
+        Function {
+            vendor: 0x1002,
+            device,
+            bus,
+            dev,
+            func,
+        }
+    }
+
     /// A VFCT with the given blocks.
     fn vfct(blocks: &[Block<'_>]) -> Vec<u8> {
         let mut t = alloc::vec![0u8; 0x40];
@@ -202,11 +227,60 @@ mod tests {
             // No image: skipped.
             (0, 0, 0, 0x1002, 0x164e, &[]),
         ]);
-        assert_eq!(vfct_image(&t, 0x1002, 0x164e, 0, 0), Ok(b));
-        assert_eq!(vfct_image(&t, 0x1002, 0x73df, 1, 0), Ok(a));
+        assert_eq!(vfct_image(&t, at(0x164e, 0, 0, 0)), Ok(b));
+        assert_eq!(vfct_image(&t, at(0x73df, 3, 1, 0)), Ok(a));
         // The wrong function or device does not match.
-        assert_eq!(vfct_image(&t, 0x1002, 0x164e, 0, 1), Err(Error::NotFound));
-        assert_eq!(vfct_image(&t, 0x1002, 0x9999, 0, 0), Err(Error::NotFound));
+        assert_eq!(vfct_image(&t, at(0x164e, 0, 0, 1)), Err(Error::NotFound));
+        assert_eq!(vfct_image(&t, at(0x9999, 0, 0, 0)), Err(Error::NotFound));
+    }
+
+    #[test]
+    fn two_identical_gpus_each_get_their_own_buses_image() {
+        let first = alloc::vec![1u8; 8];
+        let second = alloc::vec![2u8; 8];
+        // The Mac Pro: the same device and function on buses 2 and 6.
+        let t = vfct(&[
+            (2, 0, 0, 0x1002, 0x6798, &first),
+            (6, 0, 0, 0x1002, 0x6798, &second),
+        ]);
+        assert_eq!(vfct_image(&t, at(0x6798, 2, 0, 0)), Ok(first.clone()));
+        assert_eq!(vfct_image(&t, at(0x6798, 6, 0, 0)), Ok(second));
+        // A bus neither block names takes the first.
+        assert_eq!(vfct_image(&t, at(0x6798, 9, 0, 0)), Ok(first));
+    }
+
+    #[test]
+    fn a_bad_block_after_a_match_on_another_bus_does_not_lose_it() {
+        let image = alloc::vec![3u8; 8];
+        let mut t = vfct(&[
+            (3, 0, 0, 0x1002, 0x164e, &image),
+            (0, 0, 0, 0x1002, 0x9999, &[0; 8]),
+        ]);
+        let second = 0x40 + 28 + image.len();
+        t[second + 0x18..second + 0x1c].copy_from_slice(&100u32.to_le_bytes());
+        assert_eq!(vfct_image(&t, at(0x164e, 7, 0, 0)), Ok(image));
+    }
+
+    #[test]
+    fn the_real_x870e_table_gives_the_captured_image_when_it_is_here() {
+        // The table and the image are the vendor's, so they are not in the
+        // repository: this runs when `AMDGPU_VFCT_DIR` names a directory
+        // with `vfct.bin` and `vbios.bin`.
+        let Ok(dir) = std::env::var("AMDGPU_VFCT_DIR") else {
+            return;
+        };
+        let table = std::fs::read(std::format!("{dir}/vfct.bin")).unwrap();
+        let image = std::fs::read(std::format!("{dir}/vbios.bin")).unwrap();
+        // The first block's own words: its bus, device and function.
+        let first = usize::try_from(u32_at(&table, 0x34).unwrap()).unwrap();
+        let word = |o| u32_at(&table, first + o).unwrap();
+        // Its own bus, and one it is not on: the same image either way.
+        for bus in [word(0), 0xfe] {
+            let found = vfct_image(&table, at(0x164e, bus, word(4), word(8))).unwrap();
+            let common = found.len().min(image.len());
+            assert!(common > 0x100);
+            assert_eq!(found[..common], image[..common]);
+        }
     }
 
     #[test]
@@ -214,8 +288,8 @@ mod tests {
         let mut t = vfct(&[(0, 0, 0, 0x1002, 0x164e, &[7; 8])]);
         // Say the image is longer than the table.
         t[0x40 + 0x18..0x40 + 0x1c].copy_from_slice(&100u32.to_le_bytes());
-        assert_eq!(vfct_image(&t, 0x1002, 0x164e, 0, 0), Err(Error::Short));
-        assert_eq!(vfct_image(&[0; 4], 0x1002, 0x164e, 0, 0), Err(Error::Short));
+        assert_eq!(vfct_image(&t, at(0x164e, 0, 0, 0)), Err(Error::Short));
+        assert_eq!(vfct_image(&[0; 4], at(0x164e, 0, 0, 0)), Err(Error::Short));
     }
 
     #[test]

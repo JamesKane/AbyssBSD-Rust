@@ -1464,3 +1464,102 @@ hang costs a power cycle):
      fails with `EBUSY`. Time-slicing, priorities and suspend and resume (07) are owed.
    - **Not done:** halt, suspend and resume, recovery after a hang (07 §7.10), and the
      protected-mode paths.
+
+## 18. Southern Islands on the Mac Pro 2013 (two FirePro D700)
+
+The track is [MACPRO.md](MACPRO.md); this is its graphics half. The GPUs are Tahiti XT (Graphics Core Next 1.0,
+`1002:6798`) at `2:0:0` (subsystem `106b:0128`, no outputs) and `6:0:0` (`106b:0127`, the monitor).
+Code: `lib/amdgpu/src/si` (MIT, with AMD's notices); the kernel half goes in `drivers/drmn`.
+
+### 18.1 Reference and licence
+
+The reference is AMD's driver as the `../AbyssBSD` fork runs it: `../AbyssBSD/kmod/drm` at
+`e90c912900` (branch `sysfbdrm`), under `drivers/gpu/drm/amd`. That is stock `drm-kmod` plus the
+fork's four changes for this machine. It is read **directly** (owner, 2026-11-29): its files are
+MIT. The Southern Islands plan in `~/Projects/OS/chinese-wall/specs/amd-southern-islands` still says
+the dirty room reads them; the owner's decision replaces that for this track. Its list of sections,
+and the Mac Pro thermal specification (sections 03 and 05 to 07), remain the best map. `drm/radeon`
+is not the reference.
+
+The licence of each file is still checked before it is read. A header probe of all of `amd/` on
+2026-11-29 found 2,364 files of 2,375 MIT (by SPDX tag or the MIT permission text). The rest:
+
+- `GPL-2.0 OR MIT`, used as MIT: `amdgpu_preempt_mgr.c`, `amdgpu_res_cursor.h`,
+  `amdgpu_vm_pt.c`, `amdgpu_vm_tlb_fence.c`, `amdkfd/kfd_svm.h`.
+- **Not read:** `amdgpu_vkms.h` (GPL-2.0+), and, with no licence in their headers,
+  `amdgpu_vkms.c`, `amdgpu_freebsd.c`, `amdgpu_trace_freebsd.h`,
+  `display/amdgpu_dm/amdgpu_dm_trace_freebsd.h`, `include/asic_reg/dcn/dcn_4_1_0_sh_mask.h`.
+
+None of those is on the Southern Islands path. The probe covers only `amd/`: a file of the DRM core
+or of the buffer manager (`ttm`) is checked on its own before it is opened. A file of ours derived from AMD's carries AMD's
+copyright first, then the AbyssBSD Project's.
+
+### 18.2 What differs from the RDNA2 driver (§16)
+
+| | Raphael (§16) | Tahiti |
+|---|---|---|
+| Register window | BAR 5 | **BAR 2** (256 KiB); video memory in BAR 0 (256 MiB window) |
+| Block discovery | IP discovery table | none: the PCI ID names the chip |
+| Firmware loading | security processor | by the driver, block by block |
+| Video BIOS | `atomfirmware` tables | legacy ATOM tables; one interpreter runs both |
+| Display | DCN 3.1 and its microcontroller | DCE 6.0 |
+| Power management | firmware's | the driver builds the GPU system management controller's state tables (`si_dpm`) |
+| DMA | SDMA 5 | the two older DMA engines |
+
+So Southern Islands is its own modules. The RDNA2 paths stay as they are.
+
+### 18.3 What the fork changed, as requirements
+
+| Fork commit (`kmod/drm`) | Requirement here | Where |
+|---|---|---|
+| `3aadfdfe05` (a) | Virtual voltage IDs are replaced only after every table that holds them is parsed | **S0, done:** only `PowerPlay::resolve` yields millivolts |
+| `3aadfdfe05` (b) | No display-clock voltage floor | S2 |
+| `6730343fad` | While the machine's power limit is on, each GPU holds its lowest state (the D700's BIOS has no thermal state: that is the 300 MHz battery state) | S2, fed by `asmc`'s `on_platform_limit` |
+| `e90c912900` | A limit already on when power management starts is applied | S2: `on_platform_limit` reports the state at registration |
+| `b85c6d4327` | A video-decoder firmware that fails validation (the display GPU's does, every boot) leaves the device up without the decoder | S5 |
+
+### 18.4 Stages
+
+The Mac Pro is not available ([MACPRO.md](MACPRO.md): parked) and QEMU has no Tahiti, so **each
+stage exits on host tests**: against register models and the machine's captures. What only the
+machine can show is listed for its bring-up. Power management comes before any stage whose test on
+the machine would load the GPUs: both share the CPU's one fan.
+
+| Stage | Work | Exit (host) |
+|---|---|---|
+| **S0** | Identification; each GPU's own video BIOS from `VFCT`; leakage voltages through the BIOS's `SetVoltage` table; the `PowerPlay` states and clock-to-voltage tables | Both D700 ROMs parse to the measured levels and voltages |
+| **S1** | The rest of the power data: voltage regulator objects, limits, power containment and fan tables; firmware files (`tahiti_*`) and their headers; attach under `vgapci` with registers in BAR 2, writing nothing | The ROMs and the firmware files decode; a register model accepts the attach |
+| **S2** | Power management: the controller's firmware load and messages, its state, memory and voltage tables, the state adjustment rules, the §18.3 behaviours | The tables built for each D700 against a model controller, checked field by field against the reference's rules |
+| **S3** | Display (display engine DCE 6.0): the firmware's picture adopted, then mode setting through AtomBIOS; the kernel mode setting card | A register model of the display controller and link sequences; the machine's connector table decoded |
+| **S4** | Memory controller and its address remapping table, interrupt ring, graphics, compute and DMA rings, the render node for `radeonsi` | Register and ring models |
+| **S5** | The video decoder (`UVD` 3.1) and encoder, if wanted | §18.3's last row |
+
+### 18.5 S0 (2026-11-29)
+
+- **`vfct_image` takes the bus.** It used to take the first block with the right IDs, device and
+  function, whatever its bus. Both D700s are function `0:0` of device `6798`, so both would have
+  had the first GPU's BIOS. Now a block on the function's own bus wins, and the first other one is
+  the fallback. FreeBSD's `drm-kmod` requires the exact bus.
+- **`si::voltage`.** `SetVoltage` (command table 67, content revision 3) is run for IDs `0xff01` to
+  `0xff04`. The interpreter of §16 runs it unchanged. It reads one register (dword `0x5d`) to
+  choose the die's bin.
+- **`si::powerplay`.** Table format 6: states, levels, and the core and memory-interface
+  clock-to-voltage tables, then `resolve`. Unlike the reference, an ID with no voltage refuses the
+  table (the GPU then keeps its boot clocks) rather than staying in it as a voltage.
+- **The real ROMs.** `AMDGPU_SI_VBIOS_DIR=<dir> cargo test -p amdgpu` runs
+  `si::rom_tests` on `vbios-gpu0.rom` and `vbios-gpu1.rom` (the fork project's dumps in
+  `../abyss-swift-vm`; not committed). Each performance state reads 300/150 MHz at 825 mV, 450/1370
+  at 881, then 650 and 850 at the virtual IDs. With a leakage register value of `0x29xx` they
+  resolve to 893/1062 mV on GPU 0, and with `0x2cxx` to 881/1043 mV on GPU 1: the voltages the
+  fork measured. **Those register values were found by trying values**, not read from the machine,
+  so the voltages are not an independent check of the lookup. What it does show: the BIOS runs
+  through, its bins include exactly the measured pairs, and the levels parse as measured.
+- The `ASIC_Init` table (command table 0) does not end with every register reading zero: it polls.
+  It is only needed for a GPU the firmware did not post.
+
+**Where the machine's BIOSes come from.** The Mac Pro has a `VFCT` table (`acpidump.dsl`: 131,232
+bytes, room for two 64 KiB images), and the fork's logs show `drm-kmod`, which requires the exact
+bus, fetching both GPUs' BIOSes from it. The corpus has not the table itself.
+
+**For the machine's bring-up:** read register dword `0x5d` of each GPU; capture `VFCT` and check
+that each GPU's block equals its ROM dump.

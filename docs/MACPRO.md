@@ -445,7 +445,9 @@ Mesa's RADV takes GCN 1 (GFX6) as FreeBSD packages build it is to check before t
 
 ## 6. Later work (not in the track exit)
 
-- **Southern Islands graphics** (M-G, after RDNA2). `lib/amdgpu`'s AtomBIOS interpreter
+- **Southern Islands graphics** (M-G, after RDNA2). Started 2026-11-29: stages, reference and state
+  are in [GRAPHICS.md §18](GRAPHICS.md#18-southern-islands-on-the-mac-pro-2013-two-firepro-d700).
+  `lib/amdgpu`'s AtomBIOS interpreter
   (`atom.rs`) is the part likely to carry over. SI has no IP discovery, PSP or DMCUB, its display
   is DCE 6, and its power management is the GPU SMC (`si_dpm`). Requirements already known from
   the fork:

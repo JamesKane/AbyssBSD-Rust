@@ -49,6 +49,7 @@ pub mod psp;
 pub mod regs;
 pub mod scanout;
 pub mod sdma;
+pub mod si;
 pub mod smu;
 pub mod timing;
 pub mod uapi;
