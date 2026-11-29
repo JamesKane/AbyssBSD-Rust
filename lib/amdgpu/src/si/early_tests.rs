@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The AbyssBSD Project
+//! The setup before power management against the machine's early log
+//! (`SMCEARLY` lines; only the third capture, in `AMDGPU_SI_CAPTURE_DIR`,
+//! has them): what the firmware left, and the golden settings' writes in
+//! lockstep. The microcode uploads were left out of the log.
+
+use core::cell::Cell;
+
+use std::collections::BTreeMap;
+use std::string::String;
+use std::vec::Vec;
+
+use super::golden;
+use super::survey::Engines;
+use crate::regs::Window;
+
+const BUSES: [u8; 2] = [2, 6];
+
+#[derive(Clone, Debug, PartialEq)]
+enum Line {
+    Mark(String),
+    Read(u32, u32),
+    Write(u32, u32),
+    /// The other kinds: indirect, port and configuration space.
+    Other,
+}
+
+/// One GPU's early lines in order, or `None` for a capture without them.
+fn early(bus: u8) -> Option<Vec<(u32, Line)>> {
+    let dir = std::env::var("AMDGPU_SI_CAPTURE_DIR").ok()?;
+    let text = std::fs::read_to_string(std::format!("{dir}/si-smclog-load.txt")).unwrap();
+    let mut all: Vec<(u32, Vec<&str>)> = text
+        .lines()
+        .filter_map(|l| {
+            let words: Vec<&str> = l[l.find("SMCEARLY ")?..].split_whitespace().collect();
+            Some((words[1].parse().unwrap(), words))
+        })
+        .collect();
+    if all.is_empty() {
+        return None;
+    }
+    all.sort_by_key(|l| l.0);
+    for (expected, line) in (1..).zip(&all) {
+        assert_eq!(line.0, expected, "a gap in the early log");
+    }
+    let mut out: Vec<(u32, Line)> = Vec::new();
+    for (seq, words) in all {
+        if words[2].parse::<u8>() != Ok(bus) {
+            continue;
+        }
+        // The last word places the line among the other log's.
+        let words = &words[..words.len() - 1];
+        let hex = |i: usize| u32::from_str_radix(words[i], 16).unwrap();
+        out.push((
+            seq,
+            match words[3] {
+                "mark" => Line::Mark(words[4..].join(" ")),
+                "r" => Line::Read(hex(4), hex(5)),
+                "w" => Line::Write(hex(4), hex(5)),
+                "x" => {
+                    let repeats: usize = words[4].parse().unwrap();
+                    let last = out.last().unwrap().1.clone();
+                    out.extend(core::iter::repeat_n((seq, last), repeats));
+                    continue;
+                }
+                _ => Line::Other,
+            },
+        ));
+    }
+    Some(out)
+}
+
+fn after_mark(lines: &[(u32, Line)], mark: &str) -> usize {
+    1 + lines
+        .iter()
+        .position(|(_, l)| matches!(l, Line::Mark(m) if m == mark))
+        .unwrap_or_else(|| panic!("no mark {mark}"))
+}
+
+/// The registers of the GPU on `bus` as the firmware left them, where the
+/// capture read them then: empty for a capture without an early log.
+pub(super) fn firmware_state(bus: u8) -> BTreeMap<u32, u32> {
+    let Some(lines) = early(bus) else {
+        return BTreeMap::new();
+    };
+    let from = after_mark(&lines, "firmware state begin");
+    let to = after_mark(&lines, "firmware state end");
+    let mut state = BTreeMap::new();
+    for (_, line) in &lines[from..to] {
+        if let Line::Read(register, value) = line {
+            state.entry(*register).or_insert(*value);
+        }
+    }
+    state
+}
+
+/// The first value read from `register` between two marks.
+fn read_between(lines: &[(u32, Line)], from: &str, to: &str, register: u32) -> u32 {
+    let (a, b) = (after_mark(lines, from), after_mark(lines, to));
+    lines[a..b]
+        .iter()
+        .find_map(|(_, l)| match l {
+            Line::Read(r, v) if *r == register => Some(*v),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{register:#x} not read after {from}"))
+}
+
+#[test]
+fn the_firmware_leaves_the_memory_engine_stopped_and_untrained() {
+    for bus in BUSES {
+        let Some(lines) = early(bus) else {
+            return;
+        };
+        let state = |r| read_between(&lines, "firmware state begin", "firmware state end", r);
+        let engines =
+            Engines::from_registers(state(0xa32), state(0xa3a), state(0x30c0), state(0xf80))
+                .unwrap();
+        assert_eq!(
+            engines,
+            Engines {
+                memory: false,
+                memory_trained: false,
+                run_list: false,
+                interrupt_ring: false,
+            },
+            "bus {bus}"
+        );
+        // The reference then loads the engine's firmware, and both
+        // channels report their training done.
+        let from = after_mark(&lines, "memory controller microcode end");
+        let trained = lines[from..].iter().any(|(_, l)| {
+            matches!(l, Line::Read(0xa3a, v)
+                if Engines::from_registers(1, *v, 0, 0).unwrap().memory_trained)
+        });
+        assert!(trained, "bus {bus}");
+        // One clock gating setting the firmware had already made.
+        let made = golden::tahiti().find(|e| e.register == 0x2698).unwrap();
+        assert_eq!(state(0x2698), made.set, "bus {bus}");
+    }
+}
+
+/// The log's lines from a point, consumed in order.
+struct Replay<'a> {
+    lines: &'a [(u32, Line)],
+    at: Cell<usize>,
+}
+
+impl Replay<'_> {
+    fn next(&self) -> &(u32, Line) {
+        let at = self.at.get();
+        self.at.set(at + 1);
+        &self.lines[at]
+    }
+}
+
+impl Window for Replay<'_> {
+    fn read32(&self, offset: usize) -> u32 {
+        let register = u32::try_from(offset / 4).unwrap();
+        match self.next() {
+            (_, Line::Read(r, v)) if *r == register => *v,
+            (seq, other) => panic!("early line {seq}: read {register:#x}, not {other:x?}"),
+        }
+    }
+
+    fn write32(&self, offset: usize, value: u32) {
+        let ours = Line::Write(u32::try_from(offset / 4).unwrap(), value);
+        let (seq, theirs) = self.next();
+        assert_eq!(&ours, theirs, "early line {seq}");
+    }
+}
+
+#[test]
+fn the_golden_settings_replay_the_machine() {
+    for bus in BUSES {
+        let Some(lines) = early(bus) else {
+            return;
+        };
+        let replay = Replay {
+            lines: &lines,
+            at: Cell::new(after_mark(&lines, "common hw init")),
+        };
+        // The first thing the reference's common setup writes.
+        golden::apply(&replay, golden::tahiti());
+    }
+}

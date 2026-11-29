@@ -2036,7 +2036,7 @@ management, so none of it is in the trace.
 | Common: `si_pcie_gen3_enable` | retrains the link; returns early at 8 GT/s | **Skip, and require it:** refuse to start unless the link is at 8 GT/s (see below). |
 | Common: `si_program_aspm` | PCIe link power saving, with some clock settings | **Skip** (see below). |
 | Memory controller: `mc_program`, `gart_enable` | CPU and GPU address maps, VGA, translation tables | **Skip** until S4. |
-| Memory controller: `mc_load_microcode` | loads its engine's firmware and waits for memory training, only if the engine is not running | **Require:** refuse to start unless it runs and reports training done. Loading it would retrain memory under a live display, so it is not ported blind. |
+| Memory controller: `mc_load_microcode` | loads its engine's firmware and waits for memory training, only if the engine is not running | **Port before the trigger:** the firmware leaves the engine stopped (18.24). |
 | Power management's software setup | `si_dpm_init`: the trace's lines 1 to 5, a check that matters only to device `0x6819`; the link's speed | **Skip** the check. The speed comes from the PCIe capability's link status, a plain read. |
 | Interrupt handler | interrupt ring, bus mastering, interrupts on | **Skip:** heat is polled (S4 adds interrupts). With bus mastering off the GPU cannot write a ring. `EnableThermalInterrupt` is still sent, as traced. |
 | Graphics: `constants_init`, command processor | tiling and shader setup, rings | **Skip** until S4. |
@@ -2086,10 +2086,9 @@ it does not, the loader is ported too.
 value; one register of 126, so not proof of the table) and the link's speed. The reference read the
 first four as part of the steps above, and none has been read on the Mac under AbyssBSD.
 
-**So the trigger needs:** the golden settings applied before `set_up`; and checks that the memory
-engine runs and is trained, that the link is at 8 GT/s and that the interrupt ring is off (`enable`
-unmasks the thermal interrupt, and nothing here handles one). A check whose registers read all ones
-has not been read, and refuses.
+**So the trigger needs** (as 18.24 settles it): read-only checks first (the link at 8 GT/s, the
+interrupt ring off, no all-ones reads); then the golden settings; then the memory engine's firmware
+loaded, and the engine required to run with its training done; then `set_up`.
 
 ### 18.23 S2d: the golden settings (2026-11-29)
 
@@ -2132,4 +2131,41 @@ read all of them as the firmware left them.)
 **For the trigger:** the read-only checks (18.22) come before `golden::apply`'s first write, as
 `prepare` comes before `enable`'s. Golden values set with the run list controller not loaded is a
 state only `radeon`'s order vouches for: both captures were made with the controller running.
+
+### 18.24 The third capture: what comes before power management (2026-11-29)
+
+`<capture>/freebsd3` is a third cold boot with `si-smclog-v3.patch`. It adds `SMCEARLY` lines for
+the common, memory controller, interrupt, graphics and DMA blocks' setup, with the microcode
+uploads left out, and a read of the GPU **before the reference writes anything**. Neither log has a
+gap. Its power management lines are as before: **all the Southern Islands tests pass on this third
+boot unchanged.**
+
+**What the firmware leaves, both GPUs** (`si::early_tests`):
+
+- **the memory engine stopped and untrained** (`MC_SEQ_SUP_CNTL` 0, `MC_SEQ_TRAIN_WAKEUP_CNTL`
+  `0xe0`). The reference loads `tahiti_mc.bin`, starts the engine, and then reads both channels'
+  training done (`0xc00000e0`). So requiring a running engine, as 18.22 had it, would always have
+  refused;
+- the run list controller and the interrupt ring off;
+- the link at 8 GT/s: the port register at the snapshot, and `pciconf` before the load. (18.22
+  inferred this. The patch's `l 12 0` lines are not a hardware value: the FreeBSD kernel's
+  `pcie_capability_read_word` refuses that offset and returns 0.)
+- `CB_CGTT_SCLK_CTRL` already `0x100`. But of the 41 golden entries `drmn` previews, the firmware
+  had made only 9 on bus 2 and 10 on bus 6, so the first boot should report about 32 not yet made;
+- on bus 6, the firmware's picture on display controller 5.
+
+**The golden settings replay the machine in lockstep** on both GPUs: all 170, in order, reads and
+writes. With the set bits masked to the cleared ones, as newer chips do it, the replay fails. This
+closes the gap 18.23 left.
+
+**Next: port `gmc_v6_0_mc_load_microcode`.** It is needed before power management, and radeon's
+order shows it needs no memory map set first: `si_dpm_setup_asic` loads it before `si_startup`
+programs the memory controller. The capture covers its register writes but for the muted upload,
+which can be checked against the firmware file. **What this capture cannot say:** the reference
+ran `gmc_v6_0_mc_program` (which turns VGA access off) before the load, with the firmware's picture
+up on bus 6, and radeon's order does not. Whether memory training disturbs that picture is not in a
+register log. The first run is on bus 2, with no display.
+
+The survey comparison (18.17) now uses this capture's firmware state where it has it, so run it with
+`AMDGPU_SI_CAPTURE_DIR=<capture>/freebsd3`.
 

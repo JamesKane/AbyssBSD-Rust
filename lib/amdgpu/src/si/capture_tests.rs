@@ -17,6 +17,7 @@ use std::vec::Vec;
 
 use super::arbitration;
 use super::clocks::{self, ClockRegisters, Clocks, MemorySettings};
+use super::early_tests;
 use super::estimation;
 use super::firmware_info::BootDefaults;
 use super::golden;
@@ -1000,9 +1001,10 @@ fn the_survey_covers_what_the_machine_read_first() {
 }
 
 /// Compares a survey `drmn` logged on the Mac Pro (`AMDGPU_SI_SURVEY_LOG`, a
-/// file holding the kernel's messages) with the reference's first read of each
-/// register in the trace. A difference is for a person to judge, so it fails
-/// and lists them all. Registers the trace never read are only listed.
+/// file holding the kernel's messages) with what the firmware left, where the
+/// capture read that (the third one), and else with the reference's first
+/// read of each register. A difference is for a person to judge, so it fails
+/// and lists them all. Registers the capture never read are only listed.
 #[test]
 fn a_logged_survey_matches_the_machines_first_reads() {
     let (Ok(dir), Ok(log)) = (
@@ -1021,12 +1023,14 @@ fn a_logged_survey_matches_the_machines_first_reads() {
             .filter(|(b, _)| *b == bus)
             .flat_map(|(_, values)| values)
             .collect();
+        let firmware = early_tests::firmware_state(bus);
         for register in survey::registers() {
             let Some(value) = ours.get(&register) else {
                 differences.push(std::format!("bus {bus}: {register:x} not logged"));
                 continue;
             };
-            match trace.first(register) {
+            let expected = firmware.get(&register).copied();
+            match expected.or_else(|| trace.first(register)) {
                 Some(theirs) if theirs != *value => differences.push(std::format!(
                     "bus {bus}: {register:x} is {value:08x}, was {theirs:08x}"
                 )),
