@@ -21,7 +21,10 @@
 
 pub mod firmware;
 pub mod firmware_info;
+pub mod policy;
 pub mod powerplay;
+pub mod smc;
+pub mod tables;
 pub mod voltage;
 pub mod voltage_objects;
 
@@ -29,6 +32,8 @@ use crate::regs::Window;
 
 #[cfg(test)]
 mod rom_tests;
+#[cfg(test)]
+mod smc_tests;
 
 /// The PCI BAR of the register window (BAR 5 from Sea Islands on).
 pub const REGISTER_BAR: u8 = 2;

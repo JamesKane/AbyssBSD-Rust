@@ -1513,9 +1513,9 @@ So Southern Islands is its own modules. The RDNA2 paths stay as they are.
 | Fork commit (`kmod/drm`) | Requirement here | Where |
 |---|---|---|
 | `3aadfdfe05` (a) | Virtual voltage IDs are replaced only after every table that holds them is parsed | **S0, done:** only `PowerPlay::resolve` yields millivolts |
-| `3aadfdfe05` (b) | No display-clock voltage floor | S2 |
-| `6730343fad` | While the machine's power limit is on, each GPU holds its lowest state (the D700's BIOS has no thermal state: that is the 300 MHz battery state) | S2, fed by `asmc`'s `on_platform_limit` |
-| `e90c912900` | A limit already on when power management starts is applied | S2: `on_platform_limit` reports the state at registration |
+| `3aadfdfe05` (b) | No display-clock voltage floor | **S2b, done** (`si::policy`) |
+| `6730343fad` | While the machine's power limit is on, each GPU holds its lowest state (the D700's BIOS has no thermal state: that is the 300 MHz battery state) | S2b, the decision, done; S2d feeds it from `asmc`'s `on_platform_limit` |
+| `e90c912900` | A limit already on when power management starts is applied | S2b takes the limit as a state, not an edge; S2d: `on_platform_limit` reports it at registration |
 | `b85c6d4327` | A video-decoder firmware that fails validation (the display GPU's does, every boot) leaves the device up without the decoder | S5 |
 
 ### 18.4 Stages
@@ -1529,7 +1529,10 @@ the machine would load the GPUs: both share the CPU's one fan.
 |---|---|---|
 | **S0** | Identification; each GPU's own video BIOS from `VFCT`; leakage voltages through the BIOS's `SetVoltage` table; the `PowerPlay` states and clock-to-voltage tables | Both D700 ROMs parse to the measured levels and voltages |
 | **S1** | The rest of the power data: voltage regulator objects, limits, leakage and phase-shedding rows, the fan table; firmware files (`tahiti_*`) and their headers; attach under `vgapci` with registers in BAR 2, writing nothing | The ROMs and the firmware files decode; a register model accepts the attach |
-| **S2** | Power management: the controller's firmware load and messages, its state, memory and voltage tables, the state adjustment rules, the §18.3 behaviours | The tables built for each D700 against a model controller, checked field by field against the reference's rules |
+| **S2a** | Power management's transport: the GPU's system management controller: its memory, start and stop, firmware load, messages, firmware header | A model controller loaded with the real firmware |
+| **S2b** | Its decisions: which power state, the adjustment rules, the §18.3 behaviours | The D700 ROMs plan what the machine's fixed kernel logged |
+| **S2c** | The tables the controller runs from: voltage, initial, ACPI and driver states, engine clock, memory registers and timings, power containment | The tables built for each D700, field by field against the reference's layouts and the fork's logs |
+| **S2d** | The enable, switch and disable sequences; heat polling; `asmc`'s limit; the first machine run behind a trigger | Each sequence as an ordered trace against the model |
 | **S3** | Display (display engine DCE 6.0): the firmware's picture adopted, then mode setting through AtomBIOS; the kernel mode setting card | A register model of the display controller and link sequences; the machine's connector table decoded |
 | **S4** | Memory controller and its address remapping table, interrupt ring, graphics, compute and DMA rings, the render node for `radeonsi` | Register and ring models |
 | **S5** | The video decoder (`UVD` 3.1) and encoder, if wanted | §18.3's last row |
@@ -1611,3 +1614,79 @@ clock. The values are kept with the captured ROMs, outside the repository
 
 **For the machine's bring-up:** the first AbyssBSD (or FreeBSD) boot: each GPU's leakage value from
 `drmn`'s log, and `VFCT` itself, to check each block equals its ROM.
+
+### 18.8 S2a and S2b (2026-11-29)
+
+**S2a, `si::smc`.** The controller's memory is reached through an index and data register pair,
+which only `Controller` touches (what changes it takes `&mut self`, in place of the reference's
+lock). It has bounded word access and copies (big-endian, a partial last word keeping what
+follows), reset, clock, the jump at address 0, firmware load, messages with a 100 ms wait, halt
+(which says whether the controller stopped, and is no error if not),
+resume, the level forcing messages, and the firmware header at `0x10000`. The header is inside the
+loaded image, so the model, loaded with the real `tahiti_smc.bin`, gives the real table
+addresses (the state table at `0x1ecf8`, and so on; a test pins all nine). Differences from the
+reference: an access must lie wholly in the controller's 128 KiB, and the header's addresses are
+checked. The type does not yet make one GPU have one `Controller` (it borrows the register
+window): S2d gives each GPU's one owner a sleepable lock, since a message can spin for 100 ms.
+
+**S2b, `si::policy`.** `plan(table, voltage steps, displays, heat)` is a pure function. Cool, it
+runs the performance state; hot (the machine's limit, or the GPU's own temperature) it asks for the
+thermal state, which on the D700 falls through to the 300 MHz battery state, lowest level only.
+Then the reference's adjustment rules, **without the display-clock voltage floor**. On both real
+ROMs, with no display, it gives exactly the levels the fork's fixed kernel logged on the machine
+(`amdgpu-nodisp.log`): 825, 881, 893 (GPU 1: 881) and 1062 (1043) mV. Other differences: no
+battery-power rules, no video clocks, and displays whose state is unknown keep the memory clock
+fixed.
+
+**What S2b does not yet decide from.** The displays' state. `Unknown` costs heat on the GPU with
+the monitor: its memory stays at 1370 MHz, and its lowest level rises to 342.5 MHz at 880 mV,
+where the fork's machine idled at 300 MHz and 825 mV. So S2d probes which display controllers are
+scanning out and their vertical blank, reads only, rather than waiting for S3; `Off` is only for a
+GPU known to have no display. And the GPU's temperature must be polled: the reference takes an
+interrupt, and `vgapci` gives these GPUs none (S4).
+
+**For S2c.** Run on both ROMs, the clock tables `ComputeMemoryEnginePLL` (60) and
+`ComputeMemoryClockParam` (70) only calculate (no register is read or written). Given what the
+reference gives it (the engine clock with flag 2, then the memory clock),
+`DynamicMemorySettings` (63) reads `BIOS_SCRATCH_4` and reads and writes the memory arbiter's
+registers `0x9dd`, `0x9de` and `0xa02`. The interpreter runs all three unchanged. S2c also needs
+what the reference reads from the running GPU and nobody has captured: the clock registers' boot
+values, the PCI Express link speed, the memory controller's timing registers and the memory module
+index (`BIOS_SCRATCH_4`). `drmn`'s read-only attach should log them on the first boot.
+
+### 18.9 S2c, first two parts (2026-11-29)
+
+**`si::tables`.** The layouts are `sislands_smc.h`'s, packed and big-endian; the offsets are the C
+compiler's, printed from that header (a level is 148 bytes, the state table 3012). To print them
+again: a C file that defines `u8` and `u32` (from `stdint.h`), includes `stdbool.h` and then
+`sislands_smc.h`, and prints `sizeof` and `offsetof` of its structures, compiled with
+`gcc -w -I <kmod/drm>/drivers/gpu/drm/amd/pm/legacy-dpm`.
+
+- **Voltages.** All three are set through pins. A level's voltage is written as the first step at
+  or above it; the state table holds the three tables' pin values row by row, their masks, and the
+  step of the highest core voltage in the video BIOS. The memory's voltage is its low step up to a
+  300 MHz memory clock.
+- **Standard voltages.** What the controller's power estimate assumes: the leakage table's row that
+  goes with the core-voltage table's row of the same voltage (the platform bit says so). A voltage
+  with no row of its own takes the next row up, which is why 825 mV reads 881 and, on GPU 0, 881 mV
+  reads 863 (its row says 880). Kept as the reference has it: the fork's measurements are of this.
+- **Power limits:** 129,000, 87,000 and (80 % of near) 69,000 mW. Raising the limit (overdrive) is
+  left out, as are phase shedding, serial regulators and the platform power manager.
+- **Containment:** each level's most clock pulses skipped and its power ratio to the level below.
+
+**Checked against the machine.** From each real ROM through `policy::plan` to these, the results
+are the fork's log of its fixed kernel: the 16 core steps with their pins and mask `0x4020b881`,
+the standard voltages 881, 863, 863 and 1025 mV, most skips 0, 85, 80 and 62, ratios 992, 1034 and
+1458, and the three limits.
+
+**Left in S2c:** the engine clock (its dividers, the 256-entry table), the memory clock, the memory
+timings and register table, the initial and ACPI states, the system flags, the leakage, thermal
+estimation and ramping tables, and the assembly of the state table. The first four need the
+running GPU's registers (§18.8).
+
+The remaining tables have no line in the machine's log, so tests of them written from this
+project's own reading of the reference would only repeat that reading. Two better oracles: a
+trace from the machine (the fork's module printing every copy to the controller and every message,
+which gives every table byte for byte and S2d's order; it needs a boot of the fork's FreeBSD), or
+the reference's pure functions compiled on the host against given inputs.
+

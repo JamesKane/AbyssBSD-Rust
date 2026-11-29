@@ -58,6 +58,10 @@ pub const CLASS_UI_PERFORMANCE: u16 = 5;
 pub const CLASS_BOOT: u16 = 0x0008;
 /// A thermal state.
 pub const CLASS_THERMAL: u16 = 0x0010;
+/// The state for the machine's low-power ACPI states.
+pub const CLASS_ACPI: u16 = 0x1000;
+/// A state's capability bit: only with a single display.
+pub const SINGLE_DISPLAY_ONLY: u32 = 0x0000_0001;
 
 /// A clock in units of 10 kHz, as the tables write it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,6 +84,8 @@ pub struct Level<V> {
 pub struct State<V> {
     pub class: u16,
     pub class2: u16,
+    /// The state's capability bits.
+    pub caps: u32,
     pub levels: Vec<Level<V>>,
 }
 
@@ -153,6 +159,9 @@ pub struct PowerPlay<V> {
     pub cac_leakage: Vec<CacLeakage<V>>,
     pub phase_limits: Vec<PhaseLimit<V>>,
     pub fan: Option<Fan>,
+    /// The highest core voltage any level of any state asks for, the boot
+    /// state's as the table wrote it. Known once resolved.
+    pub max_level_vddc: Option<Millivolts>,
     pub states: Vec<State<V>>,
     /// The core voltage each engine clock needs.
     pub vddc_on_engine: Vec<Dependency<V>>,
@@ -328,6 +337,7 @@ impl PowerPlay<Voltage> {
             cac_leakage: Vec::new(),
             phase_limits: Vec::new(),
             fan: None,
+            max_level_vddc: None,
             states: states(t)?,
             vddc_on_engine: Vec::new(),
             vddc_on_memory: Vec::new(),
@@ -385,6 +395,7 @@ impl PowerPlay<Voltage> {
             }
             Ok(out)
         };
+        let mut highest = None;
         let states = self
             .states
             .iter()
@@ -402,6 +413,7 @@ impl PowerPlay<Voltage> {
                             vddci: l.vddci,
                             pcie_gen: l.pcie_gen,
                         };
+                        highest = highest.max(Some(level.vddc));
                         if s.class & CLASS_BOOT != 0 {
                             level.engine = Clock10Khz(boot.engine);
                             level.memory = Clock10Khz(boot.memory);
@@ -414,6 +426,7 @@ impl PowerPlay<Voltage> {
                 Ok(State {
                     class: s.class,
                     class2: s.class2,
+                    caps: s.caps,
                     levels,
                 })
             })
@@ -448,6 +461,7 @@ impl PowerPlay<Voltage> {
             cac_leakage,
             phase_limits,
             fan: self.fan,
+            max_level_vddc: highest,
             states,
             vddc_on_engine: table(&self.vddc_on_engine)?,
             vddc_on_memory: table(&self.vddc_on_memory)?,
@@ -500,6 +514,8 @@ fn states(t: Table<'_>) -> Result<Vec<State<Voltage>>, Error> {
         out.push(State {
             class: t.u16(record)?,
             class2: t.u16(record + 9)?,
+            // After the classification and two temperatures.
+            caps: t.u32(record + 4)?,
             levels,
         });
         at += 2 + count;
