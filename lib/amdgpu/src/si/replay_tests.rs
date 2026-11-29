@@ -14,8 +14,6 @@
 //!   revision, and the timer clock, whose two clock pin registers the trace
 //!   did not log (the test reads both as 0);
 //! - the displays at each step, which are the display driver's to say;
-//! - on the GPU at bus 2, the second switch, with the level setting after it:
-//!   it has three levels, and which state it switches to is not yet known;
 //! - each GPU's last read, whose repeat count the logger never wrote;
 //! - on the second boot, one message's second read of the answer, missing
 //!   where the sensor reads interrupted it;
@@ -26,8 +24,11 @@
 //!   they run on a register file seeded with the GPU's values and changed by
 //!   every traced write, and what is then read back must be what the machine
 //!   read. The running controller also changes the burst time, so before
-//!   the later switch the file takes the value the machine then read; that
+//!   each later switch the file takes the value the machine then read; that
 //!   switch's first read-back of it is therefore not a check.
+//!
+//! On the GPU at bus 2, the second switch is to the video decoder's state.
+//! Its levels are made here ([`video_plan`]): planning for video is stage S5.
 
 use core::cell::{Cell, RefCell};
 
@@ -39,12 +40,12 @@ use super::clocks::Clocks;
 use super::dpm::{self, Design, Hardware, Heads};
 use super::firmware;
 use super::firmware_info::BootDefaults;
-use super::policy::{self, Displays, Heat, VoltageSteps};
+use super::policy::{self, Displays, Heat, Plan, VoltageSteps};
 use super::powerplay::PowerPlay;
 use super::smc::reg;
 use super::state::Board;
 use super::tables::VoltageTables;
-use super::voltage::LeakageVoltages;
+use super::voltage::{LeakageVoltages, Millivolts};
 use super::voltage_objects::{PinTable, VoltageObjects};
 use crate::atom;
 use crate::regs::Window;
@@ -66,6 +67,10 @@ enum Line {
 /// (a sensor query) read: the whole trace reads each only there. No write is
 /// ever passed over.
 const SENSOR_READS: [u32; 2] = [0x1e6, 0x1c5];
+
+/// A state's class: for the video decoder
+/// (`ATOM_PPLIB_CLASSIFICATION_UVDSTATE`).
+const CLASS_VIDEO_DECODE: u16 = 0x0400;
 
 /// The memory's burst time, which the running controller changes too.
 const BURST_TIME: u32 = 0xa02;
@@ -237,16 +242,6 @@ impl Replay {
         }
     }
 
-    /// Passes everything before the next read of `register`.
-    fn skip_to_register(&self, register: u32) {
-        let at = self.at.get();
-        let more = self.lines[at..]
-            .iter()
-            .position(|(_, l)| matches!(l, Line::Read(r, _) if *r == register))
-            .unwrap();
-        self.at.set(at + more);
-    }
-
     /// Gives the BIOS timing table's `register` the value the machine next
     /// reads there.
     fn reseed(&self, register: u32) {
@@ -350,6 +345,25 @@ impl atom::Io for Table<'_> {
         *slot = value;
     }
     fn delay_us(&self, _: u64) {}
+}
+
+/// The video decoder's state as the reference adjusts it: with video clocks
+/// to hold, neither the engine's nor the memory's clock may change between
+/// levels, so every level runs as the top one. (This board's other
+/// adjustments leave these levels as they are.)
+fn video_plan(power: &PowerPlay<Millivolts>) -> Plan {
+    let (state, video) = power
+        .states
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.class & CLASS_VIDEO_DECODE != 0)
+        .unwrap();
+    let top = *video.levels.last().unwrap();
+    Plan {
+        state,
+        levels: std::vec![top; video.levels.len()],
+        low_only: false,
+    }
 }
 
 /// The clock pin registers, which the trace did not log.
@@ -464,7 +478,11 @@ fn power_management_replays_the_machines_trace() {
         };
         if bus == 2 {
             tell(none, 1);
-            replay.skip_to_register(0x1c2);
+            // The driver's test of the video decoder, then back.
+            let video = video_plan(&power);
+            replay.reseed(BURST_TIME);
+            design.switch(&hardware, &mut running, &video, 0).unwrap();
+            design.allow(&hardware, &running, video.low_only).unwrap();
             design.renew_thermal_range(&hardware).unwrap();
             tell(none, 1);
             // Back to the first state, the activity accounting now on.

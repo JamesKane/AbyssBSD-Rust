@@ -1862,13 +1862,11 @@ reference.
 **Checked in lockstep (`si::replay_tests`), both GPUs, to the end of the trace:** every register
 access is the machine's next one; reads are served what the machine read, writes must match. That
 covers the start, the first switch, the level setting, the one renewal of the thermal range, every
-display update, and on bus 2 a later switch with the activity accounting already on. Not checked:
+display update, and on bus 2 two later switches with the activity accounting already on. The first
+of those is to the video decoder's state (see 18.19). Not checked:
 
 - the reference's probe of the memory before power management (each GPU's first five lines). It
   includes one write, of `MC_SEQ_IO_DEBUG_INDEX`, which this driver does not make;
-- on bus 2, the second switch and its level setting. It has three levels. Which state it switches
-  to is not yet known. This must be settled before the trigger, because bus 2, with no display, is
-  the natural GPU to try first;
 - the logging patch's snapshot; the muted firmware words (compared with the file instead); each
   GPU's last read, whose repeat count the logger never wrote; two reads by another thread's sensor
   query (`0x1e6` and `0x1c5`, read nowhere else);
@@ -1929,7 +1927,7 @@ on logs made from the trace, one matching and one with a register changed.
 ### 18.18 S2d: the second boot, and a fan correction (2026-11-29)
 
 A second cold boot's trace (`<capture>/freebsd2`) replays on both GPUs through its load, with the
-same sequence of steps, including the skipped switch. It needed one more exception: one message's
+same sequence of steps. It needed one more exception: one message's
 second read of the answer is missing where the sensor thread's reads interrupted it (a logger race,
 inferred). The VFCT comparison needs the first capture's `acpi/` directory.
 
@@ -1943,10 +1941,18 @@ disable can only be tested against the model.
 
 **Before the trigger,** besides what 18.16 leaves:
 
-- identify the skipped switch (compare driver states built from the video BIOS's three-level states
-  with what it uploads);
 - list from the reference's source what its other blocks do before its power management starts
   (golden registers, the memory controller's microcode, the interrupt controller's thermal
   enable), and do each one or say why not. The survey cannot show these: it reads only what power
   management reads.
+
+### 18.19 S2d: the skipped switch (2026-11-29)
+
+The switch the replay skipped, bus 2's second, is to the **video decoder's state**. This was the
+video BIOS's state 2, of class `0x400` (`ATOM_PPLIB_CLASSIFICATION_UVDSTATE`). A state with video
+clocks switches neither the engine's nor the memory's clock between levels, so the reference runs all
+its levels as the top one: three at 650 MHz and 1370 MHz, 893 mV. With those levels the whole switch
+and its level setting replay on both boots; with the state's levels unadjusted, the replay fails
+inside it. The replay makes the levels itself. Planning for video, and the decoder's own clocks
+(which the logging patch did not trace), are S5.
 
