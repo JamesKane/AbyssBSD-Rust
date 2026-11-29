@@ -23,6 +23,7 @@ pub mod arbitration;
 pub mod clocks;
 pub mod firmware;
 pub mod firmware_info;
+pub mod memory_registers;
 pub mod policy;
 pub mod powerplay;
 pub mod smc;

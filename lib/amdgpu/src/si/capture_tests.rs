@@ -18,6 +18,7 @@ use std::vec::Vec;
 use super::arbitration;
 use super::clocks::{self, ClockRegisters, Clocks, MemorySettings};
 use super::firmware_info::BootDefaults;
+use super::memory_registers::{self, MemoryRegisters};
 use super::policy::{self, Displays, Heat, VoltageSteps};
 use super::powerplay::PowerPlay;
 use super::smc::{indirect, reg};
@@ -758,6 +759,128 @@ fn the_memory_timing_sets_are_what_the_machine_wrote() {
         assert_eq!(
             bytes(&memory, TIMING_TABLE, 1),
             [arbitration::SECOND_REGISTERS]
+        );
+    }
+}
+
+/// The memory register table, as the firmware's header names it.
+const REGISTER_TABLE: u32 = 0x1_e7b4;
+
+/// A window over the trace's first values that records writes.
+struct Recording<'a> {
+    trace: &'a Trace,
+    writes: core::cell::RefCell<Vec<(u32, u32)>>,
+}
+
+impl crate::regs::Window for Recording<'_> {
+    fn read32(&self, offset: usize) -> u32 {
+        let index = u32::try_from(offset / 4).unwrap();
+        self.trace
+            .first(index)
+            .unwrap_or_else(|| panic!("register {index:#x} was never read"))
+    }
+    fn write32(&self, offset: usize, value: u32) {
+        let index = u32::try_from(offset / 4).unwrap();
+        self.writes.borrow_mut().push((index, value));
+    }
+}
+
+fn module_of(trace: &Trace) -> u8 {
+    // BIOS_SCRATCH_4, bits 16 to 23.
+    (trace.snapshot(0x5cd) >> 16).to_le_bytes()[0]
+}
+
+#[test]
+fn copying_the_memory_timings_to_their_shadows_is_the_machines_writes() {
+    let Some(gpus) = gpus() else {
+        return;
+    };
+    for gpu in gpus {
+        let window = Recording {
+            trace: &gpu.trace,
+            writes: Default::default(),
+        };
+        memory_registers::copy_to_shadows(&window);
+        let ours = window.writes.into_inner();
+        // The trace's writes to the same registers, in order.
+        let theirs: Vec<(u32, u32)> = gpu
+            .trace
+            .0
+            .iter()
+            .filter_map(|a| match a {
+                Access::Write(r, v) if ours.iter().any(|(o, _)| o == r) => Some((*r, *v)),
+                _ => None,
+            })
+            .take(ours.len())
+            .collect();
+        assert_eq!(ours, theirs, "bus {}", gpu.bus);
+    }
+}
+
+#[test]
+fn the_memory_register_table_is_what_the_machine_wrote() {
+    let Some(gpus) = gpus() else {
+        return;
+    };
+    for gpu in gpus {
+        let module = module_of(&gpu.trace);
+        assert_eq!(module, 2);
+        let table = MemoryRegisters::read(&gpu.image, module, &gpu.trace.window()).unwrap();
+        let boot = gpu
+            .power
+            .states
+            .iter()
+            .find(|s| s.class & super::powerplay::CLASS_BOOT != 0)
+            .unwrap()
+            .levels[0];
+        let ours = table.initial_table(boot.memory.0);
+        let memory = gpu.trace.memory_at("enable end", 0);
+        let theirs = bytes(&memory, REGISTER_TABLE, memory_registers::TABLE);
+        assert_eq!(
+            first_difference(&ours, &theirs),
+            None,
+            "bus {}: (offset, ours, theirs)",
+            gpu.bus
+        );
+        let sequence = bytes(
+            &memory,
+            SOFT_REGISTERS + memory_registers::SOFT_SEQUENCE_INDEX,
+            4,
+        );
+        assert_eq!(sequence, 1u32.to_be_bytes(), "bus {}", gpu.bus);
+
+        // The first switch's four sets.
+        let displays = if gpu.bus == 6 {
+            Displays::On {
+                count: 1,
+                blank_us: 461,
+            }
+        } else {
+            Displays::Off
+        };
+        let pins = |t: &super::voltage_objects::PinTable| {
+            t.settings.iter().map(|s| s.level).collect::<Vec<_>>()
+        };
+        let (core, interface) = (pins(&gpu.voltages.core), pins(&gpu.voltages.interface));
+        let steps = VoltageSteps {
+            core: &core,
+            interface: &interface,
+        };
+        let plan = policy::plan(&gpu.power, steps, displays, Heat::default()).unwrap();
+        let clocks: Vec<u32> = plan.levels.iter().map(|l| l.memory.0).collect();
+        let ours = table.driver_sets(&clocks);
+        let memory = gpu.trace.memory_at("set power state end", 0);
+        let at = REGISTER_TABLE
+            + u32::try_from(
+                memory_registers::FIRST_SET + memory_registers::SET * memory_registers::DRIVER_SET,
+            )
+            .unwrap();
+        let theirs = bytes(&memory, at, ours.len());
+        assert_eq!(
+            first_difference(&ours, &theirs),
+            None,
+            "bus {}: first switch (offset, ours, theirs)",
+            gpu.bus
         );
     }
 }

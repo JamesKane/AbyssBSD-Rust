@@ -1787,3 +1787,18 @@ level's register slot names), the thermal estimation table, the throttling confi
 1,024-byte leakage lookup. `si::state` still refuses a driver state until the caller declares the
 memory tables in place.
 
+### 18.14 S2c: the memory register table (2026-11-29)
+
+**`si::memory_registers`.** From `VRAM_Info` 2.1, for the memory module `BIOS_SCRATCH_4` names
+(2 on both GPUs): each listed register and its value per memory clock range, each paired with the
+register the controller writes through while the memory runs slowly, plus the mode command
+registers (upper halves from the live GPU) that `MC_SEQ_MISC1` and `MC_SEQ_RESERVE_M` bring along.
+Only columns that differ between ranges are sent.
+
+**Checked against the trace, on both GPUs:** the 14 copies to the shadow registers are the
+machine's writes in order; the whole 1,348-byte table, the sequence-index soft register, and the
+first switch's four sets match byte for byte.
+
+**Left in S2c:** the thermal estimation table, the throttling configuration and the 1,024-byte
+leakage lookup.
+
