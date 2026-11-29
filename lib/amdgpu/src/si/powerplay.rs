@@ -7,6 +7,9 @@
 //! levels (clocks and voltages), and the tables that say what voltage each
 //! clock needs.
 //!
+//! It also holds the power limits, the leakage voltages power containment
+//! works from, the regulator's phase-shedding limits and a fan table.
+//!
 //! The table comes out in two types. [`PowerPlay<Voltage>`] is what the BIOS
 //! wrote, virtual voltage IDs and all. [`PowerPlay<Millivolts>`] is what power
 //! management may use, and [`PowerPlay::resolve`] is the only way to it. So the
@@ -14,9 +17,15 @@
 //! `drm-kmod` replaced the IDs in the dependency tables before it had filled
 //! them. The IDs stayed, and the D700's 650 MHz level ran at the 850 MHz
 //! level's 1062 mV instead of its own 893 mV (the fork's `3aadfdfe05`).
+//! Resolving also gives the boot state the boot clocks and voltages of
+//! `FirmwareInfo`, as the reference does in place of what the state says.
+//!
+//! The extended header's tables are not read: on the D700 it names only the
+//! video encoder's (stage S5).
 
 use alloc::vec::Vec;
 
+use super::firmware_info::BootDefaults;
 use super::voltage::{LeakageVoltages, Millivolts, VirtualId, Voltage};
 use crate::vbios::Image;
 
@@ -24,9 +33,17 @@ use crate::vbios::Image;
 const POWERPLAY_INFO: usize = 15;
 /// The table format revision this reads.
 const FORMAT: u8 = 6;
+/// The table size from which the fan table's offset is there (the third
+/// form).
+const SIZE_WITH_FAN: usize = 46;
 /// The table size (`usTableSize`) from which the dependency table offsets are
 /// there (the fourth form of the table's header).
 const SIZE_WITH_DEPENDENCIES: usize = 66;
+/// The size from which the power limits are there (the fifth form).
+const SIZE_WITH_LIMITS: usize = 88;
+/// The platform capability bit that says the leakage voltage rows have the
+/// other layout (and that voltages are found another way).
+const CAP_EVV: u32 = 0x0080_0000;
 /// The size of a Southern Islands clock-level record.
 const CLOCK_RECORD: usize = 16;
 /// The most levels a state has on this hardware.
@@ -73,11 +90,69 @@ pub struct Dependency<V> {
     pub voltage: V,
 }
 
+/// The power limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The power the board may draw, in watts.
+    pub tdp: u32,
+    /// The power at which containment starts to hold clocks back, in watts.
+    pub near_tdp: u32,
+    /// How far above `tdp` the user may raise the limit, in percent.
+    pub tdp_overdrive_percent: u16,
+    pub sq_ramping_threshold: u32,
+    /// The die's leakage current, as the containment tables use it.
+    pub cac_leakage: u32,
+    /// In milliohms times 100.
+    pub load_line_slope: u16,
+}
+
+/// A row of the leakage table: the standard voltage of the core-voltage
+/// dependency table's row at the same index, and its leakage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CacLeakage<V> {
+    pub voltage: V,
+    pub leakage: u32,
+}
+
+/// Below these clocks and this voltage, regulator phases may be shed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhaseLimit<V> {
+    pub voltage: V,
+    pub engine: Clock10Khz,
+    pub memory: Clock10Khz,
+}
+
+/// The fan table. Temperatures are in hundredths of a degree Celsius, duty
+/// cycles in hundredths of a percent. The Mac Pro's one fan is the system
+/// management controller's, not the GPU's; power management reads the table
+/// all the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fan {
+    pub format: u8,
+    pub hysteresis: u8,
+    pub temperature_min: u16,
+    pub temperature_mid: u16,
+    pub temperature_high: u16,
+    pub duty_min: u16,
+    pub duty_mid: u16,
+    pub duty_high: u16,
+    pub temperature_max: u16,
+}
+
 /// The table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PowerPlay<V> {
     /// The platform capability bits.
     pub platform_caps: u32,
+    /// Microseconds a change of back bias, and of voltage, takes.
+    pub backbias_time_us: u16,
+    pub voltage_time_us: u16,
+    /// The thermal controller's type; 0 is none.
+    pub thermal_controller: u8,
+    pub limits: Option<Limits>,
+    pub cac_leakage: Vec<CacLeakage<V>>,
+    pub phase_limits: Vec<PhaseLimit<V>>,
+    pub fan: Option<Fan>,
     pub states: Vec<State<V>>,
     /// The core voltage each engine clock needs.
     pub vddc_on_engine: Vec<Dependency<V>>,
@@ -94,6 +169,9 @@ pub enum Error {
     Revision,
     /// A part of the table lies past the image or makes no sense.
     Malformed,
+    /// Something no board here has, so nothing reads it: leakage voltages
+    /// found at run time (`EVV`), or clock limits for battery power.
+    Unsupported,
     /// A voltage in `0xff00..=0xffff` that is no ID this generation has.
     BadVoltage(u16),
     /// A virtual voltage ID the video BIOS gave no voltage. Nothing is
@@ -130,17 +208,87 @@ impl Table<'_> {
         Voltage::from_raw(raw).ok_or(Error::BadVoltage(raw))
     }
 
+    /// The count and the offset of the first record of the table whose
+    /// offset is at `pointer`; no records for offset 0.
+    fn records(self, pointer: usize) -> Result<(usize, usize), Error> {
+        match usize::from(self.u16(pointer)?) {
+            0 => Ok((0, 0)),
+            at => Ok((usize::from(self.u8(at)?), at + 1)),
+        }
+    }
+
+    fn limits(self) -> Result<Limits, Error> {
+        Ok(Limits {
+            tdp: self.u32(66)?,
+            near_tdp: self.u32(70)?,
+            sq_ramping_threshold: self.u32(74)?,
+            cac_leakage: self.u32(80)?,
+            tdp_overdrive_percent: self.u16(84)?,
+            load_line_slope: self.u16(86)?,
+        })
+    }
+
+    /// The leakage table: 6-byte records of a voltage and its leakage.
+    fn cac_leakage(self, pointer: usize) -> Result<Vec<CacLeakage<Voltage>>, Error> {
+        let (count, first) = self.records(pointer)?;
+        (0..count)
+            .map(|i| {
+                Ok(CacLeakage {
+                    voltage: self.voltage(first + 6 * i)?,
+                    leakage: self.u32(first + 6 * i + 2)?,
+                })
+            })
+            .collect()
+    }
+
+    /// The phase-shedding limits: 8-byte records of a voltage and two
+    /// 24-bit clocks.
+    fn phase_limits(self, pointer: usize) -> Result<Vec<PhaseLimit<Voltage>>, Error> {
+        let (count, first) = self.records(pointer)?;
+        (0..count)
+            .map(|i| {
+                let record = first + 8 * i;
+                Ok(PhaseLimit {
+                    voltage: self.voltage(record)?,
+                    engine: self.clock(record + 2)?,
+                    memory: self.clock(record + 5)?,
+                })
+            })
+            .collect()
+    }
+
+    fn fan(self, pointer: usize) -> Result<Option<Fan>, Error> {
+        let at = usize::from(self.u16(pointer)?);
+        if at == 0 {
+            return Ok(None);
+        }
+        let format = self.u8(at)?;
+        Ok(Some(Fan {
+            format,
+            hysteresis: self.u8(at + 1)?,
+            temperature_min: self.u16(at + 2)?,
+            temperature_mid: self.u16(at + 4)?,
+            temperature_high: self.u16(at + 6)?,
+            duty_min: self.u16(at + 8)?,
+            duty_mid: self.u16(at + 10)?,
+            duty_high: self.u16(at + 12)?,
+            // The first form has no maximum: 109 degrees.
+            temperature_max: if format >= 2 {
+                self.u16(at + 14)?
+            } else {
+                10_900
+            },
+        }))
+    }
+
     /// The clock-to-voltage table whose offset is at `pointer`; empty for
     /// offset 0.
     fn dependencies(self, pointer: usize) -> Result<Vec<Dependency<Voltage>>, Error> {
-        let at = usize::from(self.u16(pointer)?);
-        if at == 0 {
-            return Ok(Vec::new());
-        }
-        (0..usize::from(self.u8(at)?))
+        let (count, first) = self.records(pointer)?;
+        (0..count)
             .map(|i| {
-                // Records of a 24-bit clock and a voltage, after the count.
-                let record = at + 1 + 5 * i;
+                // Records of a 24-bit clock and a voltage.
+                let record = first + 5 * i;
                 Ok(Dependency {
                     clock: self.clock(record)?,
                     voltage: self.voltage(record + 3)?,
@@ -167,33 +315,57 @@ impl PowerPlay<Voltage> {
             return Err(Error::Revision);
         }
         let table_size = usize::from(t.u16(19)?);
-        let (vddc_on_engine, vddci_on_memory, vddc_on_memory) =
-            if table_size >= SIZE_WITH_DEPENDENCIES {
-                (
-                    t.dependencies(54)?,
-                    t.dependencies(56)?,
-                    t.dependencies(58)?,
-                )
-            } else {
-                (Vec::new(), Vec::new(), Vec::new())
-            };
-        Ok(Self {
-            platform_caps: t.u32(21)?,
+        let platform_caps = t.u32(21)?;
+        if platform_caps & CAP_EVV != 0 {
+            return Err(Error::Unsupported);
+        }
+        let mut out = Self {
+            platform_caps,
+            backbias_time_us: t.u16(15)?,
+            voltage_time_us: t.u16(17)?,
+            thermal_controller: t.u8(25)?,
+            limits: None,
+            cac_leakage: Vec::new(),
+            phase_limits: Vec::new(),
+            fan: None,
             states: states(t)?,
-            vddc_on_engine,
-            vddc_on_memory,
-            vddci_on_memory,
-        })
+            vddc_on_engine: Vec::new(),
+            vddc_on_memory: Vec::new(),
+            vddci_on_memory: Vec::new(),
+        };
+        // Each longer form of the header adds fields.
+        if table_size >= SIZE_WITH_FAN {
+            out.fan = t.fan(42)?;
+        }
+        if table_size >= SIZE_WITH_DEPENDENCIES {
+            if t.u16(60)? != 0 {
+                return Err(Error::Unsupported);
+            }
+            out.vddc_on_engine = t.dependencies(54)?;
+            out.vddci_on_memory = t.dependencies(56)?;
+            out.vddc_on_memory = t.dependencies(58)?;
+            out.phase_limits = t.phase_limits(62)?;
+        }
+        if table_size >= SIZE_WITH_LIMITS {
+            out.limits = Some(t.limits()?);
+            out.cac_leakage = t.cac_leakage(78)?;
+        }
+        Ok(out)
     }
 
     /// Replaces every virtual voltage ID with this GPU's voltage, then makes
     /// each dependency table rise: no row asks for more than the row above it,
-    /// as the reference does after replacing.
+    /// as the reference does after replacing. The boot state's levels get the
+    /// boot clocks and voltages of `FirmwareInfo`.
     ///
     /// # Errors
     ///
     /// [`Error::Unresolved`] for an ID with no voltage.
-    pub fn resolve(&self, bins: &LeakageVoltages) -> Result<PowerPlay<Millivolts>, Error> {
+    pub fn resolve(
+        &self,
+        bins: &LeakageVoltages,
+        boot: &BootDefaults,
+    ) -> Result<PowerPlay<Millivolts>, Error> {
         let one = |v: Voltage| match v {
             Voltage::Fixed(mv) => Ok(mv),
             Voltage::Virtual(id) => bins.resolve(v).ok_or(Error::Unresolved(id)),
@@ -221,13 +393,22 @@ impl PowerPlay<Voltage> {
                     .levels
                     .iter()
                     .map(|l| {
-                        Ok(Level {
+                        // The ID is looked up even in the boot state, which
+                        // then takes the boot values.
+                        let mut level = Level {
                             engine: l.engine,
                             memory: l.memory,
                             vddc: one(l.vddc)?,
                             vddci: l.vddci,
                             pcie_gen: l.pcie_gen,
-                        })
+                        };
+                        if s.class & CLASS_BOOT != 0 {
+                            level.engine = Clock10Khz(boot.engine);
+                            level.memory = Clock10Khz(boot.memory);
+                            level.vddc = boot.vddc;
+                            level.vddci = boot.vddci;
+                        }
+                        Ok(level)
                     })
                     .collect::<Result<Vec<_>, Error>>()?;
                 Ok(State {
@@ -237,8 +418,36 @@ impl PowerPlay<Voltage> {
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
+        let cac_leakage = self
+            .cac_leakage
+            .iter()
+            .map(|c| {
+                Ok(CacLeakage {
+                    voltage: one(c.voltage)?,
+                    leakage: c.leakage,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let phase_limits = self
+            .phase_limits
+            .iter()
+            .map(|p| {
+                Ok(PhaseLimit {
+                    voltage: one(p.voltage)?,
+                    engine: p.engine,
+                    memory: p.memory,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
         Ok(PowerPlay {
             platform_caps: self.platform_caps,
+            backbias_time_us: self.backbias_time_us,
+            voltage_time_us: self.voltage_time_us,
+            thermal_controller: self.thermal_controller,
+            limits: self.limits,
+            cac_leakage,
+            phase_limits,
+            fan: self.fan,
             states,
             vddc_on_engine: table(&self.vddc_on_engine)?,
             vddc_on_memory: table(&self.vddc_on_memory)?,
@@ -387,6 +596,35 @@ pub(crate) mod tests {
         )
     }
 
+    fn boot() -> BootDefaults {
+        BootDefaults {
+            engine: 45_000,
+            memory: 15_000,
+            vddc: Millivolts(950),
+            vddci: Millivolts(900),
+            mvdd: Millivolts(1500),
+        }
+    }
+
+    #[test]
+    fn the_boot_state_takes_the_boot_clocks_and_voltages() {
+        let mut i = image(&[(85_000, 137_000, 0xff01, 800)], &[]);
+        // Say the one state is the boot state.
+        let at = i.data_table(POWERPLAY_INFO).unwrap();
+        let non_clock = at + usize::from(Table(&i.bytes[at..]).u16(13).unwrap());
+        put16(&mut i.bytes, non_clock + 2, CLASS_BOOT);
+        let bins = LeakageVoltages::from_array([Some(893), None, None, None]);
+        let p = PowerPlay::parse(&i)
+            .unwrap()
+            .resolve(&bins, &boot())
+            .unwrap();
+        let l = p.states[0].levels[0];
+        assert_eq!(
+            (l.engine.0, l.memory.0, l.vddc.0, l.vddci.0),
+            (45_000, 15_000, 950, 900)
+        );
+    }
+
     #[test]
     fn the_table_is_read_with_its_virtual_ids_kept() {
         let p = PowerPlay::parse(&d700()).unwrap();
@@ -405,7 +643,10 @@ pub(crate) mod tests {
     #[test]
     fn resolving_replaces_the_ids_in_the_levels_and_the_dependency_tables() {
         let bins = LeakageVoltages::from_array([Some(893), Some(1062), None, None]);
-        let p = PowerPlay::parse(&d700()).unwrap().resolve(&bins).unwrap();
+        let p = PowerPlay::parse(&d700())
+            .unwrap()
+            .resolve(&bins, &boot())
+            .unwrap();
         let levels: Vec<u16> = p.states[0].levels.iter().map(|l| l.vddc.0).collect();
         let table: Vec<u16> = p.vddc_on_engine.iter().map(|d| d.voltage.0).collect();
         assert_eq!(levels, [825, 881, 893, 1062]);
@@ -420,7 +661,7 @@ pub(crate) mod tests {
             _ => unreachable!(),
         };
         assert_eq!(
-            PowerPlay::parse(&d700()).unwrap().resolve(&bins),
+            PowerPlay::parse(&d700()).unwrap().resolve(&bins, &boot()),
             Err(Error::Unresolved(id))
         );
     }
@@ -430,7 +671,7 @@ pub(crate) mod tests {
         let i = image(&[], &[(30_000, 950), (45_000, 881), (65_000, 893)]);
         let p = PowerPlay::parse(&i)
             .unwrap()
-            .resolve(&LeakageVoltages::default())
+            .resolve(&LeakageVoltages::default(), &boot())
             .unwrap();
         let table: Vec<u16> = p.vddc_on_engine.iter().map(|d| d.voltage.0).collect();
         assert_eq!(table, [881, 881, 893]);

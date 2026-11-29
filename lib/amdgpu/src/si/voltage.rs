@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+// Copyright 2006-2007 Advanced Micro Devices, Inc.
 // Copyright 2007-8 Advanced Micro Devices, Inc.
 // Copyright 2008 Red Hat Inc.
 // Copyright 2013 Advanced Micro Devices, Inc.
@@ -117,6 +118,12 @@ impl LeakageVoltages {
     #[cfg(test)]
     pub(crate) fn from_array(bins: [Option<u16>; VIRTUAL_IDS]) -> Self {
         Self(bins.map(|b| b.map(Millivolts)))
+    }
+
+    /// The voltage of the virtual ID `0xff01 + index`, for tests.
+    #[cfg(test)]
+    pub(crate) fn virtual_level(&self, index: usize) -> Option<Millivolts> {
+        self.0.get(index).copied().flatten()
     }
 
     /// The voltage `v` stands for on this GPU; `None` for a virtual ID the

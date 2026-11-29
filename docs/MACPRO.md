@@ -130,7 +130,9 @@ Each milestone runs only the tests it touches (targeted runs). The full gates ru
   measured rows).
 - The raw ACPI tables, read from FreeBSD's `/dev/mem` without `VFCT`, are in
   `tests/corpus/acpi/macpro61/`.
-- Still missing: `bless --info`, and which Thunderbolt port carries the display.
+- Still missing: `bless --info`, and which physical Thunderbolt port carries the display. macOS
+  says it is framebuffer port 5 (`DP6`) of the GPU at bus 6 (2026-11-29,
+  [GRAPHICS.md §18.7](GRAPHICS.md#187-what-macos-shows-2026-11-29)).
 
 - HARDWARE.md §9: replace "Expected" rows with the measured facts in §2, dated and attributed.
 - Ask the fork project, on its next FreeBSD boot, for the read-only capture HARDWARE.md §9 lists.

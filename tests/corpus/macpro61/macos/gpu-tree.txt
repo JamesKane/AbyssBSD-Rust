@@ -1,0 +1,157 @@
+GFX1@0  [IOPCIDevice]
+    AAPL,slot-name = 'Slot-1'
+    ATY,Card# = '109-C3861XA-00'
+    ATY,Copyright = 'Copyright AMD Inc. All Rights Reserved. 2005-2013'
+    ATY,DeviceID = 9867
+    ATY,EFIVersion = '01.0D.687'
+    ATY,PlatformInfo = <128 bytes>
+    ATY,Rom# = '113-C3861J-687'
+    ATY,VendorID = 0210
+    VRAM,totalMB = 6144
+    model = 'AMD FirePro D700'
+    name = 'ATY,IkuraParent'
+    (also: ATY,EFICompileDate, ATY,EFIDriverType, ATY,EFIVersionB, ATY,EFIVersionE, ATY,MCLK, ATY,MemRevisionID, ATY,MemVendorID, ATY,PageFlipEnable, ATY,RefCLK, ATY,SCLK, ATY,bin_image, ATY,memsize, ATY,remap-size, ATY,vram_base)
+    AppleGraphicsDeviceControlClient@  [AppleGraphicsDeviceControlClient]
+  AMDSupport@  [AMDSupport]
+  AMDRadeonX4000_AMDRadeonHWServicesSI@  [AMDRadeonX4000_AMDRadeonHWServicesSI]
+    AMDRadeonX4030_AMDRadeonHWLibsCAIL@  [AMDRadeonX4030_AMDRadeonHWLibsCAIL]
+  AMD7000Controller@1@  [AMD7000Controller]
+      (also: ATY,Hamachi, ATY,Ikura, ATY,IkuraS, ATY,Kani, ATY,KaniS, ATY,Maguro, ATY,MaguroS, ATY,MaxMClkKHz, ATY,MaxSClkKHz, ATY,Namako, ATY,Ramen, ATY,Tako)
+  ATY,Ikura@0  [AtiFbStub]
+      IOFBDependentID = 4294968271
+      IOFBDependentIndex = 0
+      connector-type = 2048
+      display-type = 'NONE'
+      name = 'ATY,Ikura'
+      port-number = 0
+      (also: AAPL,gray-page, AAPL,gray-value, ATY,ActiveFlags, ATY,ControlFlags)
+    AMDFramebufferSI@  [AMDFramebuffer]
+        IOFBDependentID = 4294968271
+        IOFBDependentIndex = 0
+        IOFBProbeOptions = 1025
+        IOFBTransform = 0
+        IOFramebufferOpenGLIndex = 0
+        (also: AAPL,mux-switch-state, IOFBCLUTDefer, IOFBConfig, IOFBCursorInfo, IOFBGammaCount, IOFBGammaHeaderSize, IOFBGammaWidth, IOFBI2CInterfaceIDs, IOFBI2CInterfaceInfo, IOFBNeedsRefresh, IOFBScalerInfo, IOFBTimingRange, IOFBUIScale, IOFBWaitCursorFrames, IOFBWaitCursorPeriod)
+      IOFramebufferI2CInterface@  [IOFramebufferI2CInterface]
+GFX2@0  [IOPCIDevice]
+    AAPL,slot-name = 'Slot-2'
+    ATY,Card# = '109-C3861XA-00'
+    ATY,Copyright = 'Copyright AMD Inc. All Rights Reserved. 2005-2013'
+    ATY,DeviceID = 9867
+    ATY,EFIEnabledMode = 02
+    ATY,EFIVersion = '01.0D.687'
+    ATY,PlatformInfo = <128 bytes>
+    ATY,Rom# = '113-C3861J-687'
+    ATY,VendorID = 0210
+    VRAM,totalMB = 6144
+    hda-gfx = 'onboard-2'
+    model = 'AMD FirePro D700'
+    name = 'ATY,IkuraSParent'
+    (also: ATY,EFI-dpcd-post-training, ATY,EFI-dpcd-training-result, ATY,EFICompileDate, ATY,EFIDriverType, ATY,EFIOrientation, ATY,EFIVersionB, ATY,EFIVersionE, ATY,MCLK, ATY,MemRevisionID, ATY,MemVendorID, ATY,PageFlipEnable, ATY,RefCLK, ATY,SCLK, ATY,TileInfo, ATY,bin_image, ATY,memsize, ATY,remap-size, ATY,vram_base)
+    AppleGraphicsDeviceControlClient@  [AppleGraphicsDeviceControlClient]
+  AMDSupport@  [AMDSupport]
+  AMDRadeonX4000_AMDRadeonHWServicesSI@  [AMDRadeonX4000_AMDRadeonHWServicesSI]
+    AMDRadeonX4030_AMDRadeonHWLibsCAIL@  [AMDRadeonX4030_AMDRadeonHWLibsCAIL]
+  AMD7000Controller@2@  [AMD7000Controller]
+      (also: ATY,Hamachi, ATY,Ikura, ATY,IkuraS, ATY,Kani, ATY,KaniS, ATY,Maguro, ATY,MaguroS, ATY,MaxMClkKHz, ATY,MaxSClkKHz, ATY,Namako, ATY,Ramen, ATY,Tako)
+  ATY,IkuraS@0  [AtiFbStub]
+      IOFBDependentID = 4294968274
+      IOFBDependentIndex = 0
+      connector-type = 1024
+      display-type = 'NONE'
+      name = 'ATY,IkuraS'
+      port-number = 0
+      (also: AAPL,gray-page, AAPL,gray-value, ATY,ActiveFlags, ATY,ControlFlags)
+    AMDFramebufferSI@  [AMDFramebuffer]
+        IOFBDependentID = 4294968274
+        IOFBDependentIndex = 0
+        IOFBProbeOptions = 1025
+        IOFBTransform = 0
+        IOFramebufferOpenGLIndex = 1
+        (also: AAPL,mux-switch-state, AAPL,primary-display, ATY,fb_linebytes, ATY,fb_offset, ATY,fb_size, IOFBCLUTDefer, IOFBConfig, IOFBCursorInfo, IOFBGammaCount, IOFBGammaHeaderSize, IOFBGammaWidth, IOFBI2CInterfaceIDs, IOFBI2CInterfaceInfo, IOFBNeedsRefresh, IOFBScalerInfo, IOFBTimingRange, IOFBUIScale, IOFBWaitCursorFrames, IOFBWaitCursorPeriod)
+      IOFramebufferI2CInterface@  [IOFramebufferI2CInterface]
+  ATY,IkuraS@1  [AtiFbStub]
+      IOFBDependentID = 4294968274
+      IOFBDependentIndex = 1
+      connector-type = 1024
+      display-type = 'NONE'
+      name = 'ATY,IkuraS'
+      port-number = 1
+      (also: AAPL,gray-page, AAPL,gray-value, ATY,ActiveFlags, ATY,ControlFlags)
+    AMDFramebufferSI@  [AMDFramebuffer]
+        IOFBDependentID = 4294968274
+        IOFBDependentIndex = 1
+        IOFBProbeOptions = 1025
+        IOFBTransform = 0
+        IOFramebufferOpenGLIndex = 2
+        (also: AAPL,mux-switch-state, ATY,fb_linebytes, ATY,fb_offset, ATY,fb_size, IOFBCLUTDefer, IOFBConfig, IOFBCursorInfo, IOFBGammaCount, IOFBGammaHeaderSize, IOFBGammaWidth, IOFBI2CInterfaceIDs, IOFBI2CInterfaceInfo, IOFBNeedsRefresh, IOFBScalerInfo, IOFBTimingRange, IOFBUIScale, IOFBWaitCursorFrames, IOFBWaitCursorPeriod)
+      IOFramebufferI2CInterface@  [IOFramebufferI2CInterface]
+  ATY,IkuraS@2  [AtiFbStub]
+      IOFBDependentID = 4294968274
+      IOFBDependentIndex = 2
+      connector-type = 1024
+      display-type = 'NONE'
+      name = 'ATY,IkuraS'
+      port-number = 2
+      (also: AAPL,gray-page, AAPL,gray-value, ATY,ActiveFlags, ATY,ControlFlags)
+    AMDFramebufferSI@  [AMDFramebuffer]
+        IOFBDependentID = 4294968274
+        IOFBDependentIndex = 2
+        IOFBProbeOptions = 1025
+        IOFBTransform = 0
+        IOFramebufferOpenGLIndex = 3
+        (also: AAPL,mux-switch-state, ATY,fb_linebytes, ATY,fb_offset, ATY,fb_size, IOFBCLUTDefer, IOFBConfig, IOFBCursorInfo, IOFBGammaCount, IOFBGammaHeaderSize, IOFBGammaWidth, IOFBI2CInterfaceIDs, IOFBI2CInterfaceInfo, IOFBNeedsRefresh, IOFBScalerInfo, IOFBTimingRange, IOFBUIScale, IOFBWaitCursorFrames, IOFBWaitCursorPeriod)
+      IOFramebufferI2CInterface@  [IOFramebufferI2CInterface]
+  ATY,IkuraS@3  [AtiFbStub]
+      IOFBDependentID = 4294968274
+      IOFBDependentIndex = 3
+      connector-type = 1024
+      display-type = 'NONE'
+      name = 'ATY,IkuraS'
+      port-number = 3
+      (also: AAPL,gray-page, AAPL,gray-value, ATY,ActiveFlags, ATY,ControlFlags)
+    AMDFramebufferSI@  [AMDFramebuffer]
+        IOFBDependentID = 4294968274
+        IOFBDependentIndex = 3
+        IOFBProbeOptions = 1025
+        IOFBTransform = 0
+        IOFramebufferOpenGLIndex = 4
+        (also: AAPL,mux-switch-state, ATY,fb_linebytes, ATY,fb_offset, ATY,fb_size, IOFBCLUTDefer, IOFBConfig, IOFBCursorInfo, IOFBGammaCount, IOFBGammaHeaderSize, IOFBGammaWidth, IOFBI2CInterfaceIDs, IOFBI2CInterfaceInfo, IOFBNeedsRefresh, IOFBScalerInfo, IOFBTimingRange, IOFBUIScale, IOFBWaitCursorFrames, IOFBWaitCursorPeriod)
+      IOFramebufferI2CInterface@  [IOFramebufferI2CInterface]
+  ATY,IkuraS@4  [AtiFbStub]
+      IOFBDependentID = 4294968274
+      IOFBDependentIndex = 4
+      connector-type = 1024
+      display-type = 'NONE'
+      name = 'ATY,IkuraS'
+      port-number = 4
+      (also: AAPL,gray-page, AAPL,gray-value, ATY,ActiveFlags, ATY,ControlFlags)
+    AMDFramebufferSI@  [AMDFramebuffer]
+        IOFBDependentID = 4294968274
+        IOFBDependentIndex = 4
+        IOFBProbeOptions = 1025
+        IOFBTransform = 0
+        IOFramebufferOpenGLIndex = 5
+        (also: AAPL,mux-switch-state, ATY,fb_linebytes, ATY,fb_offset, ATY,fb_size, IOFBCLUTDefer, IOFBConfig, IOFBCursorInfo, IOFBGammaCount, IOFBGammaHeaderSize, IOFBGammaWidth, IOFBI2CInterfaceIDs, IOFBI2CInterfaceInfo, IOFBNeedsRefresh, IOFBScalerInfo, IOFBTimingRange, IOFBUIScale, IOFBWaitCursorFrames, IOFBWaitCursorPeriod)
+      IOFramebufferI2CInterface@  [IOFramebufferI2CInterface]
+  ATY,IkuraS@5  [AtiFbStub]
+      AAPL,boot-display = 01000000
+      ATY,EFIDisplay = 'DP6'
+      IOFBDependentID = 4294968274
+      IOFBDependentIndex = 5
+      connector-type = 1024
+      display-type = 'LCD'
+      name = 'ATY,IkuraS'
+      port-number = 5
+      (also: AAPL,gray-page, AAPL,gray-value, ATY,ActiveFlags, ATY,ControlFlags)
+    AMDFramebufferSI@  [AMDFramebuffer]
+        IOFBCurrentPixelClock = 241500000
+        IOFBDependentID = 4294968274
+        IOFBDependentIndex = 5
+        IOFBProbeOptions = 1025
+        IOFBTransform = 0
+        IOFramebufferOpenGLIndex = 6
+        (also: AAPL,mux-switch-state, ATY,fb_linebytes, ATY,fb_offset, ATY,fb_size, IOFBCLUTDefer, IOFBConfig, IOFBCurrentPixelCount, IOFBCurrentPixelCountReal, IOFBCursorInfo, IOFBDetailedTimings, IOFBGammaCount, IOFBGammaHeaderSize, IOFBGammaWidth, IOFBI2CInterfaceIDs, IOFBI2CInterfaceInfo, IOFBMemorySize, IOFBNeedsRefresh, IOFBScalerInfo, IOFBTimingRange, IOFBUIScale, IOFBWaitCursorFrames, IOFBWaitCursorPeriod)
+      IOFramebufferI2CInterface@  [IOFramebufferI2CInterface]
+      display0@  [IODisplayConnect]
+        AppleDisplay@  [AppleDisplay]

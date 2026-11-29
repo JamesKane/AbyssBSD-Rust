@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+amdgpu = { path = "../../lib/amdgpu" }
 bus = { path = "../../sys/bus" }
 devtree = { path = "../../lib/devtree" }
 irq = { path = "../../sys/irq" }

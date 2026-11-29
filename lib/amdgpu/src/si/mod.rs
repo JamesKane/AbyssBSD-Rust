@@ -3,6 +3,8 @@
 // Copyright 2008 Advanced Micro Devices, Inc.
 // Copyright 2008 Red Hat Inc.
 // Copyright 2009 Jerome Glisse.
+// Copyright 2015 Advanced Micro Devices, Inc.
+// Copyright (C) 2016 Advanced Micro Devices, Inc.
 // Copyright (c) 2026 The AbyssBSD Project
 //! Southern Islands (the first Graphics Core Next generation), without
 //! hardware: the Mac Pro 2013's two `FirePro` D700s (docs/GRAPHICS.md section 18).
@@ -17,8 +19,13 @@
 //! AtomBIOS interpreter ([`crate::atom`]) and the image reader
 //! ([`crate::vbios`]) are common to both.
 
+pub mod firmware;
+pub mod firmware_info;
 pub mod powerplay;
 pub mod voltage;
+pub mod voltage_objects;
+
+use crate::regs::Window;
 
 #[cfg(test)]
 mod rom_tests;
@@ -27,6 +34,48 @@ mod rom_tests;
 pub const REGISTER_BAR: u8 = 2;
 /// The PCI BAR of the video memory window.
 pub const VRAM_BAR: u8 = 0;
+
+/// `CONFIG_MEMSIZE` (dword `0x150a`): the video memory's size in MiB, set
+/// when the video BIOS has initialised the GPU.
+pub const CONFIG_MEMSIZE: usize = 0x150a * 4;
+
+/// The register that holds the die's leakage value (dword `0x5d`, bits 4 to
+/// 13), which the video BIOS's `SetVoltage` table reads.
+pub const LEAKAGE: usize = 0x5d * 4;
+
+/// The least the register window can be (the D700's is 256 KiB).
+pub const REGISTER_WINDOW_MIN: u64 = 0x4_0000;
+
+/// What a first read of the GPU finds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    /// Reads answer all ones: nothing is there to talk to.
+    Silent,
+    /// The firmware did not initialise it (the video BIOS's `ASIC_Init`
+    /// would have to run).
+    NotPosted,
+    /// Initialised, with this much video memory.
+    Posted { vram_mib: u32 },
+}
+
+/// Reads whether the GPU answers and whether firmware initialised it, as the
+/// reference does for chips before Sea Islands. One read, no writes.
+pub fn presence(registers: &dyn Window) -> Presence {
+    match registers.read32(CONFIG_MEMSIZE) {
+        u32::MAX => Presence::Silent,
+        0 => Presence::NotPosted,
+        vram_mib => Presence::Posted { vram_mib },
+    }
+}
+
+/// The die's leakage value as the `SetVoltage` table takes it from the
+/// register's contents.
+#[must_use]
+pub fn leakage_value(register: u32) -> u16 {
+    #[allow(clippy::cast_possible_truncation, reason = "ten bits")]
+    let value = ((register >> 4) & 0x3ff) as u16;
+    value
+}
 
 /// The chips this code knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +100,37 @@ impl Chip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A register window where only `CONFIG_MEMSIZE` reads something, and a
+    /// write fails the test.
+    struct Memsize(u32);
+
+    impl Window for Memsize {
+        fn read32(&self, offset: usize) -> u32 {
+            assert_eq!(offset, CONFIG_MEMSIZE);
+            self.0
+        }
+
+        fn write32(&self, offset: usize, _: u32) {
+            panic!("identification wrote register {offset:#x}");
+        }
+    }
+
+    #[test]
+    fn presence_is_one_read_of_the_memory_size() {
+        assert_eq!(presence(&Memsize(u32::MAX)), Presence::Silent);
+        assert_eq!(presence(&Memsize(0)), Presence::NotPosted);
+        assert_eq!(
+            presence(&Memsize(6144)),
+            Presence::Posted { vram_mib: 6144 }
+        );
+    }
+
+    #[test]
+    fn the_leakage_value_is_ten_bits_of_its_register() {
+        assert_eq!(leakage_value(0x2900), 656);
+        assert_eq!(leakage_value(0xffff_c00f), 0);
+    }
 
     #[test]
     fn the_d700_is_tahiti_and_the_rdna2_parts_are_not_southern_islands() {

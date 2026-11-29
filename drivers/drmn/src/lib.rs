@@ -38,6 +38,7 @@ mod interrupt;
 mod kms;
 mod psp;
 mod render;
+mod si;
 mod sink;
 mod vram;
 
@@ -198,6 +199,8 @@ enum Backend {
         control: Arc<Control>,
     },
     Amd(Arc<amd::Amd>),
+    /// A Southern Islands part: identified, nothing more yet.
+    SouthernIslands,
 }
 
 /// `drmnN`.
@@ -269,6 +272,17 @@ impl Driver for Drmn {
                     }
                 }
             }
+            // Before the RDNA2 path, whose registers are others here.
+            VENDOR_AMD
+                if let Some(chip) = amdgpu::si::Chip::from_device_id(
+                    aperture.pci().function.header.ident.device,
+                ) =>
+            {
+                si::identify(&aperture, chip, &log)?;
+                Ok(Self {
+                    backend: Backend::SouthernIslands,
+                })
+            }
             VENDOR_AMD => match amd::identify(&aperture) {
                 Some(id) => {
                     log(format_args!(
@@ -308,6 +322,7 @@ impl Driver for Drmn {
             match &self.backend {
                 Backend::Nvidia { control, .. } => control::publish(t, node, control),
                 Backend::Amd(a) => amd::publish(t, node, a),
+                Backend::SouthernIslands => {}
             }
         });
         Ok(())

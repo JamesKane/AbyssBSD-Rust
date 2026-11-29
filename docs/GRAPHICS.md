@@ -1520,15 +1520,15 @@ So Southern Islands is its own modules. The RDNA2 paths stay as they are.
 
 ### 18.4 Stages
 
-The Mac Pro is not available ([MACPRO.md](MACPRO.md): parked) and QEMU has no Tahiti, so **each
-stage exits on host tests**: against register models and the machine's captures. What only the
+QEMU has no Tahiti, and AbyssBSD does not run on the Mac Pro yet ([MACPRO.md](MACPRO.md)), so
+**each stage exits on host tests**: against register models and the machine's captures. What only the
 machine can show is listed for its bring-up. Power management comes before any stage whose test on
 the machine would load the GPUs: both share the CPU's one fan.
 
 | Stage | Work | Exit (host) |
 |---|---|---|
 | **S0** | Identification; each GPU's own video BIOS from `VFCT`; leakage voltages through the BIOS's `SetVoltage` table; the `PowerPlay` states and clock-to-voltage tables | Both D700 ROMs parse to the measured levels and voltages |
-| **S1** | The rest of the power data: voltage regulator objects, limits, power containment and fan tables; firmware files (`tahiti_*`) and their headers; attach under `vgapci` with registers in BAR 2, writing nothing | The ROMs and the firmware files decode; a register model accepts the attach |
+| **S1** | The rest of the power data: voltage regulator objects, limits, leakage and phase-shedding rows, the fan table; firmware files (`tahiti_*`) and their headers; attach under `vgapci` with registers in BAR 2, writing nothing | The ROMs and the firmware files decode; a register model accepts the attach |
 | **S2** | Power management: the controller's firmware load and messages, its state, memory and voltage tables, the state adjustment rules, the §18.3 behaviours | The tables built for each D700 against a model controller, checked field by field against the reference's rules |
 | **S3** | Display (display engine DCE 6.0): the firmware's picture adopted, then mode setting through AtomBIOS; the kernel mode setting card | A register model of the display controller and link sequences; the machine's connector table decoded |
 | **S4** | Memory controller and its address remapping table, interrupt ring, graphics, compute and DMA rings, the render node for `radeonsi` | Register and ring models |
@@ -1548,18 +1548,66 @@ the machine would load the GPUs: both share the CPU's one fan.
   table (the GPU then keeps its boot clocks) rather than staying in it as a voltage.
 - **The real ROMs.** `AMDGPU_SI_VBIOS_DIR=<dir> cargo test -p amdgpu` runs
   `si::rom_tests` on `vbios-gpu0.rom` and `vbios-gpu1.rom` (the fork project's dumps in
-  `../abyss-swift-vm`; not committed). Each performance state reads 300/150 MHz at 825 mV, 450/1370
-  at 881, then 650 and 850 at the virtual IDs. With a leakage register value of `0x29xx` they
+  `../abyss-swift-vm`; not committed). macOS's own copies (`ATY,bin_image`, 2026-11-29) are
+  byte-identical, GPU 0's at bus 2 and GPU 1's at bus 6. Each performance state reads 300/150 MHz,
+  450/1370, then 650 and 850 at the virtual IDs. With a leakage register value of `0x29xx` they
   resolve to 893/1062 mV on GPU 0, and with `0x2cxx` to 881/1043 mV on GPU 1: the voltages the
-  fork measured. **Those register values were found by trying values**, not read from the machine,
-  so the voltages are not an independent check of the lookup. What it does show: the BIOS runs
-  through, its bins include exactly the measured pairs, and the levels parse as measured.
+  fork measured. Those register values were first found by trying values. S1's leakage cross-check
+  (below) shows the lookup agrees with the ROM's own tables; the register values themselves are
+  still not read from the machine.
 - The `ASIC_Init` table (command table 0) does not end with every register reading zero: it polls.
   It is only needed for a GPU the firmware did not post.
 
 **Where the machine's BIOSes come from.** The Mac Pro has a `VFCT` table (`acpidump.dsl`: 131,232
 bytes, room for two 64 KiB images), and the fork's logs show `drm-kmod`, which requires the exact
-bus, fetching both GPUs' BIOSes from it. The corpus has not the table itself.
+bus, fetching both GPUs' BIOSes from it. The corpus has not the table itself, and macOS 12.7.6
+does not publish its ACPI tables.
 
-**For the machine's bring-up:** read register dword `0x5d` of each GPU; capture `VFCT` and check
-that each GPU's block equals its ROM dump.
+### 18.6 S1 (2026-11-29)
+
+- **Power data.** `si::powerplay` now also reads the limits (129 W, containment from 87 W, 20 %
+  overdrive), the four leakage voltage rows, the one phase-shedding limit, the fan table and the
+  platform's voltage timings. `resolve` also gives the boot state the clocks and voltages of
+  `FirmwareInfo` (`si::firmware_info`: 450 and 150 MHz, 881 mV), which S0 had missed. A table that
+  asks for what the D700 has not (voltages found at run time, battery clock limits) is refused.
+  The extended header names only the video encoder's table (S5).
+- **Voltage control** (`si::voltage_objects`): the core, memory and memory-interface voltages are
+  all set through pins; the core's table has 16 steps from 800 to 1156 mV. No phase-shedding pin
+  table, no serial regulator interface.
+- **Leakage cross-check.** The ROM's leakage objects (modes `0x10` and `0x11`) list five bins, a
+  voltage and the highest leakage value of each. With the register's bits 4 to 13 set to either
+  end of each bin, the `SetVoltage` table answers that bin's voltage: `0xff01` from mode `0x11`
+  (918 down to 862 mV), `0xff02` from mode `0x10` (1100 down to 1025 mV). So GPU 0's leakage value
+  is in 650 to 696 and GPU 1's in 697 to 736, if the fork's voltages are right.
+- **Firmware** (`si::firmware`): the files `drm-kmod` loaded on the machine are
+  `tahiti_{pfp,me,ce,rlc,mc,smc}.bin` (and `uvd`, S5). The memory controller's has 36 register
+  settings before its image; the management controller's image loads at `0x10000` and is checked to
+  end inside its 128 KiB. `AMDGPU_SI_FIRMWARE_DIR=<dir>` tests the real files (the fork's
+  `firmware/amdgpukmsfw-files`). The containers' CRC field is not a CRC-32 of the image, and the
+  reference does not check it.
+- **Attach.** `vgapci` maps a Southern Islands GPU's BAR 2 and nothing else: no video memory, DMA,
+  interrupt or bus mastering. `drmn` takes it before the RDNA2 path, reads the memory size (all
+  ones: no answer; zero: not initialised by firmware) and the leakage register, and decodes its
+  BIOS from `VFCT` without running a table. It writes no register. `gop-kms` keeps the display.
+  The first boot on the machine will therefore log each GPU's leakage value. Tested by a register
+  model (`amdgpu::si`); the `vgapci` and `drmn` glue has no model and has not run on the GPUs.
+
+### 18.7 What macOS shows (2026-11-29)
+
+`tests/corpus/macpro61/macos/gpu-tree.txt`:
+
+- **Bus 2** (`106b:0128`, `ATY,Ikura`) has one framebuffer, port 0, connector type `0x800`, no
+  display.
+- **Bus 6** (`106b:0127`, `ATY,IkuraS`) has six, ports 0 to 5, connector type `0x400`. The boot
+  display is port 5, which the firmware calls `DP6`, at a 241.5 MHz pixel clock.
+- Reading `0x400` as DisplayPort and `0x800` as HDMI (macOS's connector type codes; to be checked
+  against the ROM's connector table in S3), the HDMI port is wired to the GPU at bus 2, which the
+  FreeBSD capture saw with nothing connected, and the six Thunderbolt ports to the one at bus 6.
+
+macOS also gives the memory: vendor ID 6, revision 6 (as its driver numbers them), 150 MHz at
+boot and 1370 MHz at most; the engine 450 MHz at boot and 850 MHz at most; a 27 MHz reference
+clock. The values are kept with the captured ROMs, outside the repository
+(`../AbyssBSD-Rust-notes/macpro-capture-2026-11-29/`).
+
+**For the machine's bring-up:** the first AbyssBSD (or FreeBSD) boot: each GPU's leakage value from
+`drmn`'s log, and `VFCT` itself, to check each block equals its ROM.

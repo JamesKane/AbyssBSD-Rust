@@ -91,13 +91,13 @@ fn le16(b: &[u8], at: usize) -> Option<u16> {
 
 /// The common header of a file (02 section 2): its major and minor version
 /// and the main image.
-struct Header<'a> {
-    major: u16,
-    minor: u16,
-    payload: &'a [u8],
+pub(crate) struct Header<'a> {
+    pub(crate) major: u16,
+    pub(crate) minor: u16,
+    pub(crate) payload: &'a [u8],
 }
 
-fn header(file: &[u8], size_must_match: bool) -> Result<Header<'_>, Error> {
+pub(crate) fn header(file: &[u8], size_must_match: bool) -> Result<Header<'_>, Error> {
     if file.len() < 0x20 {
         return Err(Error::Short);
     }
