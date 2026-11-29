@@ -2014,3 +2014,61 @@ probe exists, `drmn` cannot describe the firmware's picture on bus 6, and saying
 the memory clock change under it. Either the probe comes first or the calls take an explicit
 unknown. Bus 2, with no display, does not depend on it.
 
+### 18.22 S2d: what the reference sets up before power management starts (2026-11-29)
+
+From the source (`e90c912900`; `amdgpu_device.c`, `si.c`, `gmc_v6_0.c`, `si_ih.c`, `gfx_v6_0.c`,
+`si_dma.c`, `si_dpm.c`, all MIT). Tahiti's blocks are, in order: common, memory controller,
+interrupt handler, graphics, DMA, power management, display, video. `amdgpu_device_ip_init` first
+runs every block's software setup, with the common and memory controller blocks' hardware setup
+inside that loop. Then come the interrupt handler's hardware setup, a firmware step that does
+nothing here (power management has no `load_firmware`), and the rest in list order. So before
+`si_dpm_hw_init` the reference has run what is below. The logging patch traced only power
+management, so none of it is in the trace.
+
+| Step | What it does | Decision |
+|---|---|---|
+| Device setup | `asic_init` only if the memory size reads 0; no reset (`si_need_reset_on_init` is false) | **Skip**, as the reference does on the Mac. An unposted GPU is already refused. |
+| Common: revision | read from `CC_DRM_ID_STRAPS` | **Do:** `drmn` gives `Design` the surveyed revision. |
+| Common: `si_fix_pci_max_read_req_size` | PCIe read request size | **Skip:** DMA only; bus mastering stays off. |
+| Common: golden registers | four tables, 170 register patches (36 general, 7 run list, 126 clock gating, 1 more) | **Do before the trigger:** port them. |
+| Common: `si_pcie_gen3_enable` | retrains the link; returns early at 8 GT/s | **Skip, and require it:** refuse to start unless the link is at 8 GT/s. |
+| Common: `si_program_aspm` | PCIe link power saving, with some clock settings | **Skip** (see below). |
+| Memory controller: `mc_program`, `gart_enable` | CPU and GPU address maps, VGA, translation tables | **Skip** until S4. |
+| Memory controller: `mc_load_microcode` | loads its engine's firmware and waits for memory training, only if the engine is not running | **Require:** refuse to start unless it runs and reports training done. Loading it would retrain memory under a live display, so it is not ported blind. |
+| Power management's software setup | `si_dpm_init`: the trace's lines 1 to 5, a check that matters only to device `0x6819`; the link's speed | **Skip** the check. The speed comes from the PCIe capability's link status, a plain read. |
+| Interrupt handler | interrupt ring, bus mastering, interrupts on | **Skip:** heat is polled (S4 adds interrupts). With bus mastering off the GPU cannot write a ring. `EnableThermalInterrupt` is still sent, as traced. |
+| Graphics: `constants_init`, command processor | tiling and shader setup, rings | **Skip** until S4. |
+| Graphics: run list controller (`rlc.resume`) | stops and resets it, loads `tahiti_rlc.bin`, starts it | **Open** (see below). |
+| DMA | its rings | **Skip** until S4. |
+| `si_dpm_setup_asic` | clock registers, `STATIC_PM_EN` (trace lines 6 to 22) | **Done:** `dpm::set_up`. |
+
+After `si_dpm_hw_init` come the display and video blocks and each block's late setup, including
+power management's own `renew_thermal_range`, which is done. None of the rest comes first.
+
+**Evidence for the skips.** I compared the registers that `si_program_aspm`, `gmc_v6_0_mc_program`,
+`gart_enable`, the interrupt, graphics and DMA functions above write by name with those power
+management reads or writes in the trace. Apart from the memory engine loader's index and data pair,
+the only shared one is `MISC_CLK_CNTL`, in `si_program_aspm`. That function would set bits 0 and 8,
+and the reference read `0x1202008` when power management got there, with both clear. So whatever it
+did, that register shows none of it. Of the golden tables' registers the trace touches one,
+`CB_CGTT_SCLK_CTRL`, which it only reads: `0x100`, the clock gating table's value. This comparison
+has limits: writes through computed addresses (the HDP loop), the controller's indirect space and
+the PCIe port space are not in it, and **a shared register is not the only way to depend** on a
+step.
+
+**Open: the run list controller.** `si_dpm.c` names none of its registers. The source cannot say
+whether the power controller's firmware needs it running, and the reference never starts power
+management without it. If the survey finds it running, nothing is needed to start. If not, the
+choice is to port its loading (a dozen registers and its firmware, otherwise S4 work) before the
+first run, or to try without it on bus 2. Porting it keeps to the reference's order and is the
+recommendation.
+
+**What the survey now shows** (read-only, added for this): the memory engine and its training
+(`0xa32`, `0xa3a`), the run list controller (`0x30c0`), the interrupt ring (`0xf80`),
+`MISC_CLK_CNTL`, `CB_CGTT_SCLK_CTRL` (`0x100` if the firmware already applied that clock gating
+value; one register of 126, so not proof of the table) and the link's speed. The reference read the
+first four as part of the steps above, and none has been read on the Mac under AbyssBSD.
+
+**So the trigger needs:** the golden tables ported; checks of the memory engine and the link; and
+the run list controller settled after the first boot's survey.
+

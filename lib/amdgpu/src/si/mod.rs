@@ -109,6 +109,17 @@ pub fn pcie_speed(control: u32) -> u8 {
     ((control >> 13) & 3).to_le_bytes()[0]
 }
 
+/// The same numbering from a PCI Express capability's link status register,
+/// whose bits 0 to 3 count from 1: what [`PCIE_SPEED_CONTROL`] says, found
+/// without writing the port's index register.
+#[must_use]
+pub fn pcie_speed_from_status(link_status: u16) -> Option<u8> {
+    match link_status & 0xf {
+        speed @ 1..=3 => Some((speed - 1).to_le_bytes()[0]),
+        _ => None,
+    }
+}
+
 /// The die's leakage value as the `SetVoltage` table takes it from the
 /// register's contents.
 #[must_use]
@@ -173,6 +184,10 @@ mod tests {
         assert!(!is_gddr5(0x3000_0000));
         assert_eq!(pcie_speed(0x077c_4d23), 2);
         assert_eq!(pcie_speed(0), 0);
+        assert_eq!(pcie_speed_from_status(0x1083), Some(2));
+        assert_eq!(pcie_speed_from_status(0x1081), Some(0));
+        assert_eq!(pcie_speed_from_status(0), None);
+        assert_eq!(pcie_speed_from_status(4), None);
     }
 
     #[test]

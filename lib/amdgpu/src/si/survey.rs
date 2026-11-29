@@ -8,7 +8,9 @@
 //!
 //! The list is what the reference reads before power management starts
 //! (the trace's first 53 lines on each GPU), then what it reads later that
-//! sets what is written, and three registers the trace did not log. Two of
+//! sets what is written, three registers the trace did not log, and what
+//! shows whether the setup the reference does before power management starts
+//! is already there (docs/GRAPHICS.md section 18.22). Two of
 //! the reference's early reads are not made: the PCI Express port register
 //! and `MC_SEQ_IO_DEBUG_DATA` are each reached only by writing an index
 //! register first.
@@ -29,42 +31,34 @@ const DISPLAY: [u32; 4] = [0x1b9c, 0x1b80, 0x1b87, 0x1b8d];
 /// The six display controllers' bases, from the first's.
 const DISPLAY_OFFSETS: [u32; 6] = [0, 0x300, 0x2600, 0x2900, 0x2c00, 0x2f00];
 
+/// The memory controller's engine: its control, and its training's state.
+pub const MEMORY_ENGINE: u32 = 0xa32;
+pub const MEMORY_TRAINING: u32 = 0xa3a;
+/// The graphics block's run list controller.
+pub const RUN_LIST_CONTROL: u32 = 0x30c0;
+/// The interrupt ring's control.
+pub const INTERRUPT_RING_CONTROL: u32 = 0xf80;
+
 /// The registers that are not a display controller's: dword indices.
-const PLAIN: [u32; 31] = [
+#[rustfmt::skip]
+const PLAIN: [u32; 37] = [
     // The memory's type and shape.
-    0xa80,
-    0x9d8, // The engine and memory clocks' settings.
-    0x180,
-    0x181,
-    0x182,
-    0x183,
-    0x188,
-    0x189,
-    0xae9,
-    0xae8,
-    0xaf0,
-    0xaf1,
-    0xaed,
-    0xaee,
-    0xaef,
-    0xaf3,
-    0xaf4, // Power management's control.
-    0x1e0, // Leakage, the memory module and size, the memory's timing.
-    0x5d,
-    BIOS_SCRATCH_4,
-    0x150a,
-    0x9dd,
-    0x9de,
-    0xa02,
+    0xa80, 0x9d8,
+    // The engine and memory clocks' settings.
+    0x180, 0x181, 0x182, 0x183, 0x188, 0x189,
+    0xae9, 0xae8, 0xaf0, 0xaf1, 0xaed, 0xaee, 0xaef, 0xaf3, 0xaf4,
+    // Power management's control.
+    0x1e0,
+    // Leakage, the memory module and size, the memory's timing.
+    0x5d, BIOS_SCRATCH_4, 0x150a, 0x9dd, 0x9de, 0xa02,
     // The memory's sequencer and the first controller's stutter.
-    0xa99,
-    0xa95,
-    0xa96,
-    0x1b35,
+    0xa99, 0xa95, 0xa96, 0x1b35,
     // Not in the trace: the timer clock's pins and the revision.
-    0x198,
-    0x199,
-    REVISION_STRAP,
+    0x198, 0x199, REVISION_STRAP,
+    // What earlier setup leaves: the deep sleep clock's register, one of the
+    // golden clock gating values (`CB_CGTT_SCLK_CTRL`), and the engines.
+    0x19c, 0x2698,
+    MEMORY_ENGINE, MEMORY_TRAINING, RUN_LIST_CONTROL, INTERRUPT_RING_CONTROL,
 ];
 
 /// The survey's registers, as dword indices.
@@ -116,6 +110,30 @@ pub fn parse_line(text: &str) -> Option<(u8, Vec<(u32, u32)>)> {
         })
         .collect::<Option<Vec<_>>>()?;
     Some((bus.parse().ok()?, values))
+}
+
+/// Which of the GPU's engines the reference would have started are running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Engines {
+    /// The memory controller's own, with its firmware.
+    pub memory: bool,
+    /// Both memory channels report their training done.
+    pub memory_trained: bool,
+    pub run_list: bool,
+    pub interrupt_ring: bool,
+}
+
+impl Engines {
+    /// From the four registers' contents.
+    #[must_use]
+    pub fn from_registers(memory: u32, training: u32, run_list: u32, interrupts: u32) -> Self {
+        Self {
+            memory: memory & 1 != 0,
+            memory_trained: training >> 30 == 3,
+            run_list: run_list & 1 != 0,
+            interrupt_ring: interrupts & 1 != 0,
+        }
+    }
 }
 
 /// The chip's revision, from [`REVISION_STRAP`].
@@ -174,6 +192,15 @@ mod tests {
         assert_eq!(back, values);
         assert_eq!(parse_line("drmn1: AMD Tahiti"), None);
         assert_eq!(parse_line("si survey 2: 180=zz"), None);
+    }
+
+    #[test]
+    fn the_engines_are_bits() {
+        let all = Engines::from_registers(1, 0xc000_0000, 1, 1);
+        assert!(all.memory && all.memory_trained && all.run_list && all.interrupt_ring);
+        let none = Engines::from_registers(!1, 0x8000_0000, !1, !1);
+        assert!(!none.memory && !none.memory_trained && !none.run_list && !none.interrupt_ring);
+        assert!(!Engines::from_registers(0, 0x4000_0000, 0, 0).memory_trained);
     }
 
     #[test]

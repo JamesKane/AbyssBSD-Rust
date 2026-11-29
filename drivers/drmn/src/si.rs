@@ -68,6 +68,36 @@ fn log_survey(bus: u8, registers: &Registers<'_>, log: &dyn Fn(core::fmt::Argume
             "memory that is not GDDR5"
         },
     ));
+    log(format_args!(
+        "{:?}",
+        survey::Engines::from_registers(
+            value(survey::MEMORY_ENGINE),
+            value(survey::MEMORY_TRAINING),
+            value(survey::RUN_LIST_CONTROL),
+            value(survey::INTERRUPT_RING_CONTROL),
+        )
+    ));
+}
+
+/// The PCI Express capability's ID, and its link status register's offset
+/// in it.
+const EXPRESS_CAPABILITY: u8 = 0x10;
+const LINK_STATUS: u16 = 0x12;
+
+/// Logs the link's speed as the power tables number it.
+fn log_link(gpu: &Aperture, log: &dyn Fn(core::fmt::Arguments<'_>)) {
+    let pci = gpu.pci();
+    let speed = pci
+        .function
+        .caps
+        .iter()
+        .find(|c| c.id == EXPRESS_CAPABILITY)
+        .map(|c| pci.read16(u16::from(c.offset) + LINK_STATUS))
+        .and_then(amdgpu::si::pcie_speed_from_status);
+    match speed {
+        Some(speed) => log(format_args!("PCI Express link speed {speed} (2 is 8 GT/s)")),
+        None => log(format_args!("PCI Express link speed not read")),
+    }
 }
 
 /// Identifies the GPU.
@@ -101,6 +131,7 @@ pub(crate) fn identify(
     ));
     if powered {
         log_survey(gpu.pci().function.addr.bus, &registers, log);
+        log_link(gpu, log);
     }
     // The BIOS is only decoded: running its tables waits for the driver.
     match vbios_image(gpu).map(Image::parse) {
