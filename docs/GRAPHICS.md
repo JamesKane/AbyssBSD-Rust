@@ -1827,3 +1827,26 @@ the messages, the switch sequence, the read-only probe of the displays (with the
 heat polling and `asmc`'s power limit. The trace holds every one of those writes and messages in
 order.
 
+**How S2d is to be built and tested.**
+
+- One sequence, in `lib/amdgpu/si` over one hardware trait, so `drmn` and the test run the same
+  code. Every step that can fail without the hardware runs before the first write. The controller's
+  stopped, running and halted states become types; uploads and timing sets only when it is not
+  running.
+- The test replays the trace in lockstep: each access the driver makes must be the trace's next
+  line (reads are served its values, writes must equal them). The exceptions are listed: the
+  muted firmware words; the video BIOS tables' own accesses, run against a register map with the
+  read-backs checked; and reads made by files the trace did not cover.
+- **A matching replay is not proof of safety on AbyssBSD.** The trace starts from the state the
+  fork's driver left after its other blocks started (only the two power management files were
+  traced). So `drmn`'s read-only attach logs every register S2 reads, and on the first AbyssBSD
+  boot that log is compared with the trace's first lines before the hardware path is ever
+  triggered. The interrupt controller's enable is logged too: the enable unmasks thermal alerts,
+  and these GPUs have no interrupt vector (S4), so heat is polled.
+- **The power limit and shutdown paths have nothing from the machine.** Without a second capture
+  (the fork's forced-level control toggled with logging on, and a reboot with its log streamed
+  off the machine; neither needs a load), they are tested against the model only and marked
+  unverified.
+- The display probe needs the pixel clock, which the display controllers' registers do not hold:
+  to settle, with the method's error stated, since the monitor's blank is 11 µs over the limit.
+
