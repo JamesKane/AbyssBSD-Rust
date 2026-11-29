@@ -1,0 +1,742 @@
+nexus0
+  apic0 <APIC resources>
+      I/O memory addresses:
+          0xfec00000-0xfec0001f
+          0xfec01000-0xfec0101f
+          0xfee00000-0xfee0053f
+  efirtc0 <EFI Realtime Clock>
+  acpi0 <ALASKA A M I >
+      Interrupt request lines:
+          0x9
+      I/O ports:
+          0x10-0x1f
+          0x22-0x3f
+          0x63
+          0x65
+          0x67-0x6f
+          0x72-0x7f
+          0x80
+          0x84-0x86
+          0x88
+          0x8c-0x8e
+          0x90-0x9f
+          0xa2-0xbf
+          0xe0-0xef
+          0x40b
+          0x4d0-0x4d1
+          0x4d6
+          0x800-0x89f
+          0x900-0x90f
+          0x910-0x91f
+          0xa00-0xa2f
+          0xa30-0xa3f
+          0xa40-0xa4f
+          0xb00-0xb0f
+          0xb20-0xb3f
+          0xc00-0xc01
+          0xc14
+          0xc50-0xc51
+          0xc52
+          0xc6c
+          0xc6f
+          0xcd8-0xcdf
+      I/O memory addresses:
+          0xe0000000-0xefffffff
+          0xf7200000-0xf72fffff
+          0xf7700000-0xf777ffff
+          0xfe000000-0xfe01ffff
+          0xfeb00000-0xfeb00fff
+          0xfec10000-0xfec10fff
+          0xfedc0000-0xfedc0fff
+          0xfee00000-0xfee00fff
+          0xff000000-0xffffffff
+    acpi_timer0 <32-bit timer at 3.579545MHz>
+        ACPI I/O ports:
+            0x808-0x80b
+    pcib0 <ACPI Host-PCI bridge> pnpinfo _HID=PNP0A08 _UID=0 _CID=PNP0A03 at handle=\_SB_.PCI0
+        I/O ports:
+            0xcf8-0xcff
+      pci0 <ACPI PCI bus>
+          PCI domain 0 bus numbers:
+              0
+        hostb0 <Host to PCI bridge> pnpinfo vendor=0x1022 device=0x14d8 subvendor=0x1022 subdevice=0x14d8 class=0x060000 at slot=0 function=0 dbsf=pci0:0:0:0 handle=\_SB_.PCI0.GNBD
+          amdsmn0 <AMD Family 19h System Management Network>
+          amdtemp0 <AMD Family 19h CPU On-Die Thermal Sensors>
+        unknown pnpinfo vendor=0x1022 device=0x14d9 subvendor=0x1458 subdevice=0xd000 class=0x080600 at slot=0 function=2 dbsf=pci0:0:0:2 handle=\_SB_.PCI0.IOMA
+        hostb1 <Host to PCI bridge> pnpinfo vendor=0x1022 device=0x14da subvendor=0x0000 subdevice=0x0000 class=0x060000 at slot=1 function=0 dbsf=pci0:0:1:0 handle=\_SB_.PCI0.D003
+          unknown <AMD Family 19h System Management Network>
+          amdtemp1 <AMD Family 19h CPU On-Die Thermal Sensors>
+        pcib1 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x14db subvendor=0x1022 subdevice=0x1453 class=0x060400 at slot=1 function=1 dbsf=pci0:0:1:1 handle=\_SB_.PCI0.GPP0
+            I/O ports:
+                0xf000-0xffff
+            I/O memory addresses:
+                0xdd000000-0xde0fffff
+                0xf800000000-0xfc01ffffff
+            PCI domain 0 bus numbers:
+                1
+          pci1 <ACPI PCI bus>
+              pcib1 bus numbers:
+                  1
+            vgapci0 <VGA-compatible display> pnpinfo vendor=0x10de device=0x2786 subvendor=0x1462 subdevice=0x5137 class=0x030000 at slot=0 function=0 dbsf=pci0:1:0:0 handle=\_SB_.PCI0.GPP0.VGA_
+                pcib1 I/O port window:
+                    0xf000-0xf07f
+                pcib1 memory window:
+                    0xdd000000-0xddffffff
+                pcib1 prefetch window:
+                    0xf800000000-0xfbffffffff
+                    0xfc00000000-0xfc01ffffff
+              drmn0 <NVIDIA GPU> at channel=0
+            hdac0 <NVIDIA (0x22bc) HDA Controller> pnpinfo vendor=0x10de device=0x22bc subvendor=0x1462 subdevice=0x5137 class=0x040300 at slot=0 function=1 dbsf=pci0:1:0:1 handle=\_SB_.PCI0.GPP0.HDAU
+                pcib1 memory window:
+                    0xde080000-0xde083fff
+              hdacc0 <NVIDIA (0x00a5) HDA CODEC> at channel=0
+                hdaa0 <NVIDIA (0x00a5) Audio Function Group> at channel=1
+        pcib2 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x14db subvendor=0x1022 subdevice=0x1453 class=0x060400 at slot=1 function=4 dbsf=pci0:0:1:4 handle=\_SB_.PCI0.GPP3
+            I/O memory addresses:
+                0xdf200000-0xdf2fffff
+            PCI domain 0 bus numbers:
+                2
+          pci2 <ACPI PCI bus>
+              pcib2 bus numbers:
+                  2
+            nvme0 <Generic NVMe Device> pnpinfo vendor=0x144d device=0xa80a subvendor=0x144d subdevice=0xa801 class=0x010802 at slot=0 function=0 dbsf=pci0:2:0:0
+                Interrupt request lines:
+                    0x40
+                    0x41
+                    0x42
+                    0x43
+                    0x44
+                    0x45
+                    0x46
+                    0x47
+                    0x48
+                    0x49
+                    0x4a
+                    0x4b
+                    0x4c
+                    0x4d
+                    0x4e
+                    0x4f
+                    0x50
+                    0x51
+                    0x52
+                    0x53
+                    0x54
+                    0x55
+                    0x56
+                    0x57
+                pcib2 memory window:
+                    0xdf200000-0xdf203fff
+        pcib3 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x14db subvendor=0x1022 subdevice=0x1453 class=0x060400 at slot=1 function=5 dbsf=pci0:0:1:5 handle=\_SB_.PCI0.GPP4
+            I/O memory addresses:
+                0xdf100000-0xdf1fffff
+            PCI domain 0 bus numbers:
+                3
+          pci3 <ACPI PCI bus>
+              pcib3 bus numbers:
+                  3
+            nvme1 <Generic NVMe Device> pnpinfo vendor=0x15b7 device=0x5017 subvendor=0x15b7 subdevice=0x5017 class=0x010802 at slot=0 function=0 dbsf=pci0:3:0:0
+                Interrupt request lines:
+                    0x58
+                    0x59
+                    0x5a
+                    0x5b
+                    0x5c
+                    0x5d
+                    0x5e
+                    0x5f
+                    0x60
+                    0x61
+                    0x62
+                    0x63
+                    0x64
+                    0x65
+                    0x66
+                    0x67
+                    0x68
+                    0x69
+                    0x6a
+                    0x6b
+                    0x6c
+                    0x6d
+                    0x6e
+                    0x6f
+                pcib3 memory window:
+                    0xdf100000-0xdf103fff
+        hostb2 <Host to PCI bridge> pnpinfo vendor=0x1022 device=0x14da subvendor=0x0000 subdevice=0x0000 class=0x060000 at slot=2 function=0 dbsf=pci0:0:2:0 handle=\_SB_.PCI0.D00F
+          unknown <AMD Family 19h System Management Network>
+          amdtemp2 <AMD Family 19h CPU On-Die Thermal Sensors>
+        pcib4 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x14db subvendor=0x1022 subdevice=0x1453 class=0x060400 at slot=2 function=1 dbsf=pci0:0:2:1 handle=\_SB_.PCI0.GPP7
+            I/O ports:
+                0xe000-0xefff
+            I/O memory addresses:
+                0xde200000-0xdebfffff
+            PCI domain 0 bus numbers:
+                4-21
+          pci4 <ACPI PCI bus>
+              pcib4 bus numbers:
+                  4
+            pcib5 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f4 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=0 function=0 dbsf=pci0:4:0:0 handle=\_SB_.PCI0.GPP7.UP00
+                pcib4 bus numbers:
+                    5-21
+                pcib4 I/O port window:
+                    0xe000-0xefff
+                pcib4 memory window:
+                    0xde200000-0xdebfffff
+              pci5 <ACPI PCI bus>
+                  pcib5 bus numbers:
+                      5
+                pcib6 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=0 function=0 dbsf=pci0:5:0:0 handle=\_SB_.PCI0.GPP7.UP00.DP00
+                    pcib5 bus numbers:
+                        6
+                  pci6 <ACPI PCI bus>
+                      pcib6 bus numbers:
+                          6
+                pcib7 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=4 function=0 dbsf=pci0:5:4:0 handle=\_SB_.PCI0.GPP7.UP00.DP20
+                    pcib5 bus numbers:
+                        7
+                  pci7 <ACPI PCI bus>
+                      pcib7 bus numbers:
+                          7
+                pcib8 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=5 function=0 dbsf=pci0:5:5:0 handle=\_SB_.PCI0.GPP7.UP00.DP28
+                    pcib5 bus numbers:
+                        8
+                  pci8 <ACPI PCI bus>
+                      pcib8 bus numbers:
+                          8
+                pcib9 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=6 function=0 dbsf=pci0:5:6:0 handle=\_SB_.PCI0.GPP7.UP00.DP30
+                    pcib5 bus numbers:
+                        9
+                  pci9 <ACPI PCI bus>
+                      pcib9 bus numbers:
+                          9
+                pcib10 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=7 function=0 dbsf=pci0:5:7:0 handle=\_SB_.PCI0.GPP7.UP00.DP38
+                    pcib5 bus numbers:
+                        10
+                  pci10 <ACPI PCI bus>
+                      pcib10 bus numbers:
+                          10
+                pcib11 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=8 function=0 dbsf=pci0:5:8:0 handle=\_SB_.PCI0.GPP7.UP00.DP40
+                    pcib5 bus numbers:
+                        11-19
+                    pcib5 I/O port window:
+                        0xe000-0xefff
+                    pcib5 memory window:
+                        0xde200000-0xde9fffff
+                  pci11 <ACPI PCI bus>
+                      pcib11 bus numbers:
+                          11
+                    pcib12 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f4 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=0 function=0 dbsf=pci0:11:0:0 handle=\_SB_.PCI0.GPP7.UP00.DP40.UP00
+                        pcib11 bus numbers:
+                            12-19
+                        pcib11 I/O port window:
+                            0xe000-0xefff
+                        pcib11 memory window:
+                            0xde200000-0xde9fffff
+                      pci12 <ACPI PCI bus>
+                          pcib12 bus numbers:
+                              12
+                        pcib13 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=0 function=0 dbsf=pci0:12:0:0 handle=\_SB_.PCI0.GPP7.UP00.DP40.UP00.DP00
+                            pcib12 bus numbers:
+                                13
+                          pci13 <ACPI PCI bus>
+                              pcib13 bus numbers:
+                                  13
+                        pcib14 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=2 function=0 dbsf=pci0:12:2:0 handle=\_SB_.PCI0.GPP7.UP00.DP40.UP00.DP10
+                            pcib12 bus numbers:
+                                14
+                            pcib12 memory window:
+                                0xde200000-0xde4fffff
+                          pci14 <ACPI PCI bus>
+                              pcib14 bus numbers:
+                                  14
+                            unknown pnpinfo vendor=0x14c3 device=0x7925 subvendor=0x105b subdevice=0xe112 class=0x028000 at slot=0 function=0 dbsf=pci0:14:0:0 handle=\_SB_.PCI0.GPP7.UP00.DP40.UP00.DP10.WN00
+                                pcib14 memory window:
+                                    0xde200000-0xde3fffff
+                                    0xde400000-0xde407fff
+                        pcib15 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=3 function=0 dbsf=pci0:12:3:0 handle=\_SB_.PCI0.GPP7.UP00.DP40.UP00.DP18
+                            pcib12 bus numbers:
+                                15
+                            pcib12 I/O port window:
+                                0xe000-0xefff
+                            pcib12 memory window:
+                                0xde900000-0xde9fffff
+                          pci15 <ACPI PCI bus>
+                              pcib15 bus numbers:
+                                  15
+                            rge0 <RTL8125> pnpinfo vendor=0x10ec device=0x8125 subvendor=0x1458 subdevice=0xe000 class=0x020000 at slot=0 function=0 dbsf=pci0:15:0:0 handle=\_SB_.PCI0.GPP7.UP00.DP40.UP00.DP18.LN00
+                                Interrupt request lines:
+                                    0x70
+                                pcib15 I/O port window:
+                                    0xe000-0xe0ff
+                                pcib15 memory window:
+                                    0xde900000-0xde90ffff
+                                    0xde910000-0xde913fff
+                        pcib16 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=4 function=0 dbsf=pci0:12:4:0 handle=\_SB_.PCI0.GPP7.UP00.DP40.UP00.DP20
+                            pcib12 bus numbers:
+                                16
+                          pci16 <ACPI PCI bus>
+                              pcib16 bus numbers:
+                                  16
+                        pcib17 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=8 function=0 dbsf=pci0:12:8:0 handle=\_SB_.PCI0.GPP7.UP00.DP40.UP00.DP40
+                            pcib12 bus numbers:
+                                17
+                          pci17 <ACPI PCI bus>
+                              pcib17 bus numbers:
+                                  17
+                        pcib18 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=12 function=0 dbsf=pci0:12:12:0 handle=\_SB_.PCI0.GPP7.UP00.DP40.UP00.DP60
+                            pcib12 bus numbers:
+                                18
+                            pcib12 memory window:
+                                0xde800000-0xde8fffff
+                          pci18 <ACPI PCI bus>
+                              pcib18 bus numbers:
+                                  18
+                            xhci0 <XHCI (generic) USB 3.0 controller> pnpinfo vendor=0x1022 device=0x43fd subvendor=0x1b21 subdevice=0x1142 class=0x0c0330 at slot=0 function=0 dbsf=pci0:18:0:0 handle=\_SB_.PCI0.GPP7.UP00.DP40.UP00.DP60.XH00
+                                Interrupt request lines:
+                                    0x71
+                                pcib18 memory window:
+                                    0xde800000-0xde807fff
+                              usbus0
+                                uhub0 <AMD XHCI root HUB, class 9/0, rev 3.00/1.00, addr 1> pnpinfo vendor=0x0000 product=0x0000 devclass=0x09 devsubclass=0x00 devproto=0x03 sernum="" release=0x0100 mode=host intclass=0x09 intsubclass=0x00 intprotocol=0x00 at bus=0 hubaddr=0 port=0 devaddr=1 interface=0 ugen=ugen0.1
+                                  unknown pnpinfo vendor=0x0489 product=0xe124 devclass=0xef devsubclass=0x02 devproto=0x01 sernum="000000000" release=0x0100 mode=host intclass=0xe0 intsubclass=0x01 intprotocol=0x01 at bus=0 hubaddr=1 port=11 devaddr=2 interface=0 ugen=ugen0.2
+                                  unknown pnpinfo vendor=0x0489 product=0xe124 devclass=0xef devsubclass=0x02 devproto=0x01 sernum="000000000" release=0x0100 mode=host intclass=0xe0 intsubclass=0x01 intprotocol=0x01 at bus=0 hubaddr=1 port=11 devaddr=2 interface=1 ugen=ugen0.2
+                                  unknown pnpinfo vendor=0x0489 product=0xe124 devclass=0xef devsubclass=0x02 devproto=0x01 sernum="000000000" release=0x0100 mode=host intclass=0xe0 intsubclass=0x01 intprotocol=0x01 at bus=0 hubaddr=1 port=11 devaddr=2 interface=2 ugen=ugen0.2
+                        pcib19 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=13 function=0 dbsf=pci0:12:13:0 handle=\_SB_.PCI0.GPP7.UP00.DP40.UP00.DP68
+                            pcib12 bus numbers:
+                                19
+                            pcib12 memory window:
+                                0xde600000-0xde7fffff
+                          pci19 <ACPI PCI bus>
+                              pcib19 bus numbers:
+                                  19
+                            ahci0 <AHCI SATA controller> pnpinfo vendor=0x1022 device=0x43f6 subvendor=0x1b21 subdevice=0x1062 class=0x010601 at slot=0 function=0 dbsf=pci0:19:0:0 handle=\_SB_.PCI0.GPP7.UP00.DP40.UP00.DP68.SA00
+                                Interrupt request lines:
+                                    0x72
+                                pcib19 memory window:
+                                    0xde680000-0xde6803ff
+                              ahcich0 <AHCI channel> at channel=0
+                                  I/O memory addresses:
+                                      0xde680100-0xde68017f
+                              ahcich1 <AHCI channel> at channel=1
+                                  I/O memory addresses:
+                                      0xde680180-0xde6801ff
+                              ahcich2 <AHCI channel> at channel=2
+                                  I/O memory addresses:
+                                      0xde680200-0xde68027f
+                              ahcich3 <AHCI channel> at channel=3
+                                  I/O memory addresses:
+                                      0xde680280-0xde6802ff
+                              ahcich4 at channel=4 (disabled)
+                              ahcich5 at channel=5 (disabled)
+                pcib20 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=12 function=0 dbsf=pci0:5:12:0 handle=\_SB_.PCI0.GPP7.UP00.DP60
+                    pcib5 bus numbers:
+                        20
+                    pcib5 memory window:
+                        0xdeb00000-0xdebfffff
+                  pci20 <ACPI PCI bus>
+                      pcib20 bus numbers:
+                          20
+                    xhci1 <XHCI (generic) USB 3.0 controller> pnpinfo vendor=0x1022 device=0x43fd subvendor=0x1b21 subdevice=0x1142 class=0x0c0330 at slot=0 function=0 dbsf=pci0:20:0:0 handle=\_SB_.PCI0.GPP7.UP00.DP60.XH00
+                        Interrupt request lines:
+                            0x73
+                        pcib20 memory window:
+                            0xdeb00000-0xdeb07fff
+                      usbus1
+                        uhub1 <AMD XHCI root HUB, class 9/0, rev 3.00/1.00, addr 1> pnpinfo vendor=0x0000 product=0x0000 devclass=0x09 devsubclass=0x00 devproto=0x03 sernum="" release=0x0100 mode=host intclass=0x09 intsubclass=0x00 intprotocol=0x00 at bus=1 hubaddr=0 port=0 devaddr=1 interface=0 ugen=ugen1.1
+                          usbhid0 <ITE Tech. Inc. GIGABYTE Device, class 0/0, rev 2.00/0.03, addr 1> pnpinfo vendor=0x048d product=0x5711 devclass=0x00 devsubclass=0x00 devproto=0x00 sernum="" release=0x0003 mode=host intclass=0x03 intsubclass=0x01 intprotocol=0x00 at bus=1 hubaddr=1 port=13 devaddr=2 interface=0 ugen=ugen1.2
+                            hidbus0 <HID bus>
+                              unknown pnpinfo page=0x0059 usage=0x0001 bus=0x03 vendor=0x048d product=0x5711 version=0x0003 at index=0
+                          usbhid1 <ITE Tech. Inc. GIGABYTE Device, class 0/0, rev 2.00/0.03, addr 1> pnpinfo vendor=0x048d product=0x5711 devclass=0x00 devsubclass=0x00 devproto=0x00 sernum="" release=0x0003 mode=host intclass=0x03 intsubclass=0x00 intprotocol=0x00 at bus=1 hubaddr=1 port=13 devaddr=2 interface=1 ugen=ugen1.2
+                            hidbus1 <HID bus>
+                              unknown pnpinfo page=0xff89 usage=0x0010 bus=0x03 vendor=0x048d product=0x5711 version=0x0003 at index=0
+                              unknown pnpinfo page=0xff89 usage=0x00cc bus=0x03 vendor=0x048d product=0x5711 version=0x0003 at index=1
+                          usbhid2 <SEM USB Keyboard, class 0/0, rev 1.10/1.11, addr 2> pnpinfo vendor=0x1a2c product=0x506f devclass=0x00 devsubclass=0x00 devproto=0x00 sernum="" release=0x0111 mode=host intclass=0x03 intsubclass=0x01 intprotocol=0x01 at bus=1 hubaddr=1 port=15 devaddr=3 interface=0 ugen=ugen1.3
+                            hidbus2 <HID bus>
+                              hkbd0 <SEM USB Keyboard> pnpinfo page=0x0001 usage=0x0006 bus=0x03 vendor=0x1a2c product=0x506f version=0x0111 at index=0
+                          usbhid3 <SEM USB Keyboard, class 0/0, rev 1.10/1.11, addr 2> pnpinfo vendor=0x1a2c product=0x506f devclass=0x00 devsubclass=0x00 devproto=0x00 sernum="" release=0x0111 mode=host intclass=0x03 intsubclass=0x00 intprotocol=0x00 at bus=1 hubaddr=1 port=15 devaddr=3 interface=1 ugen=ugen1.3
+                            hidbus3 <HID bus>
+                              hcons0 <SEM USB Keyboard Consumer Control> pnpinfo page=0x000c usage=0x0001 bus=0x03 vendor=0x1a2c product=0x506f version=0x0111 at index=0
+                              hsctrl0 <SEM USB Keyboard System Control> pnpinfo page=0x0001 usage=0x0080 bus=0x03 vendor=0x1a2c product=0x506f version=0x0111 at index=1
+                          usbhid4 <vendor 0x30fa USB OPTICAL MOUSE, class 0/0, rev 1.10/1.00, addr 3> pnpinfo vendor=0x30fa product=0x0300 devclass=0x00 devsubclass=0x00 devproto=0x00 sernum="" release=0x0100 mode=host intclass=0x03 intsubclass=0x01 intprotocol=0x02 at bus=1 hubaddr=1 port=16 devaddr=4 interface=0 ugen=ugen1.4
+                            hidbus4 <HID bus>
+                              hms0 <vendor 0x30fa USB OPTICAL MOUSE> pnpinfo page=0x0001 usage=0x0002 bus=0x03 vendor=0x30fa product=0x0300 version=0x0100 at index=0
+                pcib21 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328 class=0x060400 at slot=13 function=0 dbsf=pci0:5:13:0 handle=\_SB_.PCI0.GPP7.UP00.DP68
+                    pcib5 bus numbers:
+                        21
+                    pcib5 memory window:
+                        0xdea00000-0xdeafffff
+                  pci21 <ACPI PCI bus>
+                      pcib21 bus numbers:
+                          21
+                    ahci1 <AHCI SATA controller> pnpinfo vendor=0x1022 device=0x43f6 subvendor=0x1b21 subdevice=0x1062 class=0x010601 at slot=0 function=0 dbsf=pci0:21:0:0 handle=\_SB_.PCI0.GPP7.UP00.DP68.SA00
+                        Interrupt request lines:
+                            0x74
+                        pcib21 memory window:
+                            0xdea80000-0xdea803ff
+                      ahcich6 <AHCI channel> at channel=0
+                          I/O memory addresses:
+                              0xdea80100-0xdea8017f
+                      ahcich7 <AHCI channel> at channel=1
+                          I/O memory addresses:
+                              0xdea80180-0xdea801ff
+                      ahcich8 <AHCI channel> at channel=2
+                          I/O memory addresses:
+                              0xdea80200-0xdea8027f
+                      ahcich9 <AHCI channel> at channel=3
+                          I/O memory addresses:
+                              0xdea80280-0xdea802ff
+                      ahcich10 at channel=4 (disabled)
+                      ahcich11 at channel=5 (disabled)
+        pcib22 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x14db subvendor=0x1022 subdevice=0x1453 class=0x060400 at slot=2 function=2 dbsf=pci0:0:2:2 handle=\_SB_.PCI0.GPP8
+            I/O ports:
+                0x7000-0xcfff
+            I/O memory addresses:
+                0xac000000-0xdc7fffff
+                0xb800000000-0xf7ffffffff
+            PCI domain 0 bus numbers:
+                22-121
+          pci22 <ACPI PCI bus>
+              pcib22 bus numbers:
+                  22
+            pcib23 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1b21 device=0x2421 subvendor=0x1b21 subdevice=0x2421 class=0x060400 at slot=0 function=0 dbsf=pci0:22:0:0 handle=\_SB_.PCI0.GPP8.U4UP
+                pcib22 bus numbers:
+                    23-121
+                pcib22 I/O port window:
+                    0x7000-0xcfff
+                pcib22 memory window:
+                    0xac000000-0xdc7fffff
+                pcib22 prefetch window:
+                    0xb800000000-0xf7ffffffff
+              pci23 <ACPI PCI bus>
+                  pcib23 bus numbers:
+                      23
+                pcib24 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1b21 device=0x2423 subvendor=0x1b21 subdevice=0x2423 class=0x060400 at slot=0 function=0 dbsf=pci0:23:0:0 handle=\_SB_.PCI0.GPP8.U4UP.U4P0
+                    pcib23 bus numbers:
+                        24-71
+                    pcib23 I/O port window:
+                        0xa000-0xcfff
+                    pcib23 memory window:
+                        0xc4000000-0xdbffffff
+                    pcib23 prefetch window:
+                        0xd800000000-0xf7ffffffff
+                  pci24 <ACPI PCI bus>
+                      pcib24 bus numbers:
+                          24
+                pcib25 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1b21 device=0x2423 subvendor=0x1b21 subdevice=0x2423 class=0x060400 at slot=1 function=0 dbsf=pci0:23:1:0 handle=\_SB_.PCI0.GPP8.U4UP.U4P1
+                    pcib23 bus numbers:
+                        72-119
+                    pcib23 I/O port window:
+                        0x7000-0x9fff
+                    pcib23 memory window:
+                        0xac000000-0xc3ffffff
+                    pcib23 prefetch window:
+                        0xb800000000-0xd7ffffffff
+                  pci25 <ACPI PCI bus>
+                      pcib25 bus numbers:
+                          72
+                pcib26 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1b21 device=0x2423 subvendor=0x1b21 subdevice=0x2423 class=0x060400 at slot=2 function=0 dbsf=pci0:23:2:0 handle=\_SB_.PCI0.GPP8.U4UP.U4P2
+                    pcib23 bus numbers:
+                        120
+                    pcib23 memory window:
+                        0xdc400000-0xdc7fffff
+                  pci26 <ACPI PCI bus>
+                      pcib26 bus numbers:
+                          120
+                    xhci2 <XHCI (generic) USB 3.0 controller> pnpinfo vendor=0x1b21 device=0x2426 subvendor=0x1b21 subdevice=0x2426 class=0x0c0330 at slot=0 function=0 dbsf=pci0:120:0:0 handle=\_SB_.PCI0.GPP8.U4UP.U4P2.UXHC
+                        Interrupt request lines:
+                            0x75
+                        pcib26 memory window:
+                            0xdc400000-0xdc407fff
+                      usbus2
+                        uhub2 <(0x1b21) XHCI root HUB, class 9/0, rev 3.00/1.00, addr 1> pnpinfo vendor=0x0000 product=0x0000 devclass=0x09 devsubclass=0x00 devproto=0x03 sernum="" release=0x0100 mode=host intclass=0x09 intsubclass=0x00 intprotocol=0x00 at bus=2 hubaddr=0 port=0 devaddr=1 interface=0 ugen=ugen2.1
+                pcib27 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1b21 device=0x2423 subvendor=0x1b21 subdevice=0x2423 class=0x060400 at slot=3 function=0 dbsf=pci0:23:3:0 handle=\_SB_.PCI0.GPP8.U4UP.U4P3
+                    pcib23 bus numbers:
+                        121
+                    pcib23 memory window:
+                        0xdc000000-0xdc3fffff
+                  pci27 <ACPI PCI bus>
+                      pcib27 bus numbers:
+                          121
+                    unknown pnpinfo vendor=0x1b21 device=0x2425 subvendor=0x1b21 subdevice=0x2425 class=0x0c0340 at slot=0 function=0 dbsf=pci0:121:0:0 handle=\_SB_.PCI0.GPP8.U4UP.U4P3.UHI0
+                        pcib27 memory window:
+                            0xdc000000-0xdc03ffff
+                            0xdc040000-0xdc04ffff
+        hostb3 <Host to PCI bridge> pnpinfo vendor=0x1022 device=0x14da subvendor=0x0000 subdevice=0x0000 class=0x060000 at slot=3 function=0 dbsf=pci0:0:3:0 handle=\_SB_.PCI0.D012
+          unknown <AMD Family 19h System Management Network>
+          amdtemp3 <AMD Family 19h CPU On-Die Thermal Sensors>
+        hostb4 <Host to PCI bridge> pnpinfo vendor=0x1022 device=0x14da subvendor=0x0000 subdevice=0x0000 class=0x060000 at slot=4 function=0 dbsf=pci0:0:4:0 handle=\_SB_.PCI0.D021
+          unknown <AMD Family 19h System Management Network>
+          amdtemp4 <AMD Family 19h CPU On-Die Thermal Sensors>
+        hostb5 <Host to PCI bridge> pnpinfo vendor=0x1022 device=0x14da subvendor=0x0000 subdevice=0x0000 class=0x060000 at slot=8 function=0 dbsf=pci0:0:8:0 handle=\_SB_.PCI0.D026
+          unknown <AMD Family 19h System Management Network>
+          amdtemp5 <AMD Family 19h CPU On-Die Thermal Sensors>
+        pcib28 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x14dd subvendor=0x1022 subdevice=0x14dd class=0x060400 at slot=8 function=1 dbsf=pci0:0:8:1 handle=\_SB_.PCI0.GP17
+            I/O ports:
+                0xd000-0xdfff
+            I/O memory addresses:
+                0xdec00000-0xdeffffff
+                0xfc10000000-0xfc201fffff
+            PCI domain 0 bus numbers:
+                122
+          pci28 <ACPI PCI bus>
+              pcib28 bus numbers:
+                  122
+            vgapci1 <VGA-compatible display> pnpinfo vendor=0x1002 device=0x164e subvendor=0x1458 subdevice=0xd000 class=0x030000 at slot=0 function=0 dbsf=pci0:122:0:0 handle=\_SB_.PCI0.GP17.VGA_
+                Interrupt request lines:
+                    0x76
+                pcib28 I/O port window:
+                    0xd000-0xd0ff
+                pcib28 memory window:
+                    0xdef00000-0xdef7ffff
+                pcib28 prefetch window:
+                    0xfc10000000-0xfc1fffffff
+                    0xfc20000000-0xfc201fffff
+              drmn1 <AMD GPU> at channel=0
+            hdac1 <ATI (0x1640) HDA Controller> pnpinfo vendor=0x1002 device=0x1640 subvendor=0x1002 subdevice=0x1640 class=0x040300 at slot=0 function=1 dbsf=pci0:122:0:1 handle=\_SB_.PCI0.GP17.HDAU
+                pcib28 memory window:
+                    0xdef88000-0xdef8bfff
+              hdacc1 <ATI (0xaa01) HDA CODEC> at channel=0
+                hdaa1 <ATI (0xaa01) Audio Function Group> at channel=1
+            unknown pnpinfo vendor=0x1022 device=0x1649 subvendor=0x1022 subdevice=0x1649 class=0x108000 at slot=0 function=2 dbsf=pci0:122:0:2 handle=\_SB_.PCI0.GP17.APSP
+                pcib28 memory window:
+                    0xdee00000-0xdeefffff
+                    0xdef8c000-0xdef8dfff
+            xhci3 <AMD Raphael/Granite Ridge USB 3.1 controller> pnpinfo vendor=0x1022 device=0x15b6 subvendor=0x1458 subdevice=0x5007 class=0x0c0330 at slot=0 function=3 dbsf=pci0:122:0:3 handle=\_SB_.PCI0.GP17.XHC0
+                Interrupt request lines:
+                    0x77
+                pcib28 memory window:
+                    0xded00000-0xdedfffff
+              usbus3
+                uhub3 <AMD XHCI root HUB, class 9/0, rev 3.00/1.00, addr 1> pnpinfo vendor=0x0000 product=0x0000 devclass=0x09 devsubclass=0x00 devproto=0x03 sernum="" release=0x0100 mode=host intclass=0x09 intsubclass=0x00 intprotocol=0x00 at bus=3 hubaddr=0 port=0 devaddr=1 interface=0 ugen=ugen3.1
+            xhci4 <AMD Raphael/Granite Ridge USB 3.1 controller> pnpinfo vendor=0x1022 device=0x15b7 subvendor=0x1458 subdevice=0x5007 class=0x0c0330 at slot=0 function=4 dbsf=pci0:122:0:4 handle=\_SB_.PCI0.GP17.XHC1
+                Interrupt request lines:
+                    0x78
+                pcib28 memory window:
+                    0xdec00000-0xdecfffff
+              usbus4
+                uhub4 <AMD XHCI root HUB, class 9/0, rev 3.00/1.00, addr 1> pnpinfo vendor=0x0000 product=0x0000 devclass=0x09 devsubclass=0x00 devproto=0x03 sernum="" release=0x0100 mode=host intclass=0x09 intsubclass=0x00 intprotocol=0x00 at bus=4 hubaddr=0 port=0 devaddr=1 interface=0 ugen=ugen4.1
+            hdac2 <AMD Raven HDA Controller> pnpinfo vendor=0x1022 device=0x15e3 subvendor=0x1458 subdevice=0xa0c3 class=0x040300 at slot=0 function=6 dbsf=pci0:122:0:6 handle=\_SB_.PCI0.GP17.AZAL
+                pcib28 memory window:
+                    0xdef80000-0xdef87fff
+              hdacc2 <Realtek ALC1220 HDA CODEC> at channel=0
+                hdaa2 <Realtek ALC1220 Audio Function Group> at channel=1
+        pcib29 <ACPI PCI-PCI bridge> pnpinfo vendor=0x1022 device=0x14dd subvendor=0x1022 subdevice=0x14dd class=0x060400 at slot=8 function=3 dbsf=pci0:0:8:3 handle=\_SB_.PCI0.GP19
+            I/O memory addresses:
+                0xdf000000-0xdf0fffff
+            PCI domain 0 bus numbers:
+                123
+          pci29 <ACPI PCI bus>
+              pcib29 bus numbers:
+                  123
+            xhci5 <AMD Raphael/Granite Ridge USB 2.0 controller> pnpinfo vendor=0x1022 device=0x15b8 subvendor=0x1458 subdevice=0x5007 class=0x0c0330 at slot=0 function=0 dbsf=pci0:123:0:0 handle=\_SB_.PCI0.GP19.XHC2
+                Interrupt request lines:
+                    0x79
+                pcib29 memory window:
+                    0xdf000000-0xdf0fffff
+              usbus5
+                uhub5 <AMD XHCI root HUB, class 9/0, rev 3.00/1.00, addr 1> pnpinfo vendor=0x0000 product=0x0000 devclass=0x09 devsubclass=0x00 devproto=0x03 sernum="" release=0x0100 mode=host intclass=0x09 intsubclass=0x00 intprotocol=0x00 at bus=5 hubaddr=0 port=0 devaddr=1 interface=0 ugen=ugen5.1
+        unknown pnpinfo vendor=0x1022 device=0x790b subvendor=0x1458 subdevice=0x5001 class=0x0c0500 at slot=20 function=0 dbsf=pci0:0:20:0 handle=\_SB_.PCI0.D032
+        isab0 <PCI-ISA bridge> pnpinfo vendor=0x1022 device=0x790e subvendor=0x1458 subdevice=0x5001 class=0x060100 at slot=20 function=3 dbsf=pci0:0:20:3 handle=\_SB_.PCI0.SBRG
+          isa0 <ISA bus>
+            amdsbwd0 <AMD FCH Rev 41h+ Watchdog Timer>
+                I/O ports:
+                    0xcd6-0xcd7
+                I/O memory addresses:
+                    0xfed80b00-0xfed80b07
+                ACPI I/O memory addresses:
+                    0xfeb00000-0xfeb00007
+        hostb6 <Host to PCI bridge> pnpinfo vendor=0x1022 device=0x14e0 subvendor=0x0000 subdevice=0x0000 class=0x060000 at slot=24 function=0 dbsf=pci0:0:24:0
+          unknown <AMD Family 19h System Management Network>
+          amdtemp6 <AMD Family 19h CPU On-Die Thermal Sensors>
+        hostb7 <Host to PCI bridge> pnpinfo vendor=0x1022 device=0x14e1 subvendor=0x0000 subdevice=0x0000 class=0x060000 at slot=24 function=1 dbsf=pci0:0:24:1
+          unknown <AMD Family 19h System Management Network>
+          amdtemp7 <AMD Family 19h CPU On-Die Thermal Sensors>
+        hostb8 <Host to PCI bridge> pnpinfo vendor=0x1022 device=0x14e2 subvendor=0x0000 subdevice=0x0000 class=0x060000 at slot=24 function=2 dbsf=pci0:0:24:2
+          unknown <AMD Family 19h System Management Network>
+          amdtemp8 <AMD Family 19h CPU On-Die Thermal Sensors>
+        hostb9 <Host to PCI bridge> pnpinfo vendor=0x1022 device=0x14e3 subvendor=0x0000 subdevice=0x0000 class=0x060000 at slot=24 function=3 dbsf=pci0:0:24:3
+          unknown <AMD Family 19h System Management Network>
+          amdtemp9 <AMD Family 19h CPU On-Die Thermal Sensors>
+        hostb10 <Host to PCI bridge> pnpinfo vendor=0x1022 device=0x14e4 subvendor=0x0000 subdevice=0x0000 class=0x060000 at slot=24 function=4 dbsf=pci0:0:24:4
+          unknown <AMD Family 19h System Management Network>
+          amdtemp10 <AMD Family 19h CPU On-Die Thermal Sensors>
+        hostb11 <Host to PCI bridge> pnpinfo vendor=0x1022 device=0x14e5 subvendor=0x0000 subdevice=0x0000 class=0x060000 at slot=24 function=5 dbsf=pci0:0:24:5
+          unknown <AMD Family 19h System Management Network>
+          amdtemp11 <AMD Family 19h CPU On-Die Thermal Sensors>
+        hostb12 <Host to PCI bridge> pnpinfo vendor=0x1022 device=0x14e6 subvendor=0x0000 subdevice=0x0000 class=0x060000 at slot=24 function=6 dbsf=pci0:0:24:6
+          unknown <AMD Family 19h System Management Network>
+          amdtemp12 <AMD Family 19h CPU On-Die Thermal Sensors>
+        hostb13 <Host to PCI bridge> pnpinfo vendor=0x1022 device=0x14e7 subvendor=0x0000 subdevice=0x0000 class=0x060000 at slot=24 function=7 dbsf=pci0:0:24:7
+          unknown <AMD Family 19h System Management Network>
+          amdtemp13 <AMD Family 19h CPU On-Die Thermal Sensors>
+    unknown pnpinfo _HID=PNP0C01 _UID=200 _CID=none at handle=\_SB_.PCI0.AMDN
+    unknown pnpinfo _HID=PNP0C02 _UID=21 _CID=none at handle=\_SB_.PCI0.IOMA
+    unknown pnpinfo _HID=PNP0C02 _UID=20 _CID=none at handle=\_SB_.PCI0.GNBD.BROD
+    unknown pnpinfo _HID=PNP0C02 _UID=0 _CID=none at handle=\_SB_.PCI0.GP17.APSP
+    unknown pnpinfo _HID=PNP0000 _UID=0 _CID=none at handle=\_SB_.PCI0.SBRG.PIC_
+        I/O ports:
+            0x20-0x21
+            0xa0-0xa1
+    unknown pnpinfo _HID=PNP0200 _UID=0 _CID=none at handle=\_SB_.PCI0.SBRG.DMAD
+        I/O ports:
+            0x0-0xf
+            0x81-0x83
+            0x87
+            0x89-0x8b
+            0x8f
+            0xc0-0xdf
+    attimer0 <AT timer> pnpinfo _HID=PNP0100 _UID=0 _CID=none at handle=\_SB_.PCI0.SBRG.TMR_
+        I/O ports:
+            0x40-0x43
+    atrtc0 <AT realtime clock> pnpinfo _HID=PNP0B00 _UID=0 _CID=none at handle=\_SB_.PCI0.SBRG.RTC0
+        I/O ports:
+            0x70-0x71
+    unknown pnpinfo _HID=PNP0800 _UID=0 _CID=none at handle=\_SB_.PCI0.SBRG.SPKR
+        I/O ports:
+            0x61
+    unknown pnpinfo _HID=PNP0C02 _UID=0 _CID=none at handle=\_SB_.PCI0.SBRG.SIO1
+    unknown pnpinfo _HID=PNP0C02 _UID=1792 _CID=none at handle=\_SB_.PCI0.S900
+    acpi_button0 <Power Button> pnpinfo _HID=PNP0C0C _UID=170 _CID=none at handle=\_SB_.PWRB
+    unknown pnpinfo _HID=PNP0C0F _UID=1 _CID=none at handle=\_SB_.LNKA
+    unknown pnpinfo _HID=PNP0C0F _UID=2 _CID=none at handle=\_SB_.LNKB
+    unknown pnpinfo _HID=PNP0C0F _UID=3 _CID=none at handle=\_SB_.LNKC
+    unknown pnpinfo _HID=PNP0C0F _UID=4 _CID=none at handle=\_SB_.LNKD
+    unknown pnpinfo _HID=PNP0C0F _UID=5 _CID=none at handle=\_SB_.LNKE
+    unknown pnpinfo _HID=PNP0C0F _UID=6 _CID=none at handle=\_SB_.LNKF
+    unknown pnpinfo _HID=PNP0C0F _UID=7 _CID=none at handle=\_SB_.LNKG
+    unknown pnpinfo _HID=PNP0C0F _UID=8 _CID=none at handle=\_SB_.LNKH
+    unknown pnpinfo _HID=MSFT0101 _UID=1 _CID=none at handle=\_SB_.TPM_
+        I/O memory addresses:
+            0x8e23b000-0x8e23efff
+            0x8e23f000-0x8e242fff
+    unknown pnpinfo _HID=AMDI0030 _UID=0 _CID=AMDI0030 at handle=\_SB_.GPIO
+        I/O memory addresses:
+            0xfed81500-0xfed818ff
+    unknown pnpinfo _HID=AMDI0052 _UID=0 _CID=none at handle=\_SB_.PPKG
+    unknown pnpinfo _HID=AMDI0010 _UID=0 _CID=none at handle=\_SB_.I2CA
+        I/O memory addresses:
+            0xfedc2000-0xfedc2fff
+    unknown pnpinfo _HID=AMDI0010 _UID=1 _CID=none at handle=\_SB_.I2CB
+        I/O memory addresses:
+            0xfedc3000-0xfedc3fff
+    unknown pnpinfo _HID=ITE8800 _UID=7 _CID=PNP0CA0 at handle=\_SB_.I2CB.ITE2
+    unknown pnpinfo _HID=ITE8800 _UID=6 _CID=PNP0CA0 at handle=\_SB_.I2CB.ITE3
+    unknown pnpinfo _HID=MSFT8000 _UID=1 _CID=MSFT8000 at handle=\_SB_.RHPX
+    unknown pnpinfo _HID=PNP0C02 _UID=139 _CID=none at handle=\_SB_.AWR0
+    unknown pnpinfo _HID=PNP0C02 _UID=128 _CID=none at handle=\_SB_.AWR0.ABR0
+    unknown pnpinfo _HID=PNP0C02 _UID=129 _CID=none at handle=\_SB_.AWR0.ABR1
+    unknown pnpinfo _HID=PNP0C02 _UID=130 _CID=none at handle=\_SB_.AWR0.ABR2
+    unknown pnpinfo _HID=PNP0C02 _UID=131 _CID=none at handle=\_SB_.AWR0.ABR3
+    unknown pnpinfo _HID=PNP0C02 _UID=140 _CID=none at handle=\_SB_.AWR1
+    unknown pnpinfo _HID=PNP0C02 _UID=132 _CID=none at handle=\_SB_.AWR1.ABR4
+    unknown pnpinfo _HID=PNP0C02 _UID=133 _CID=none at handle=\_SB_.AWR1.ABR5
+    unknown pnpinfo _HID=PNP0C02 _UID=134 _CID=none at handle=\_SB_.AWR1.ABR6
+    unknown pnpinfo _HID=PNP0C02 _UID=135 _CID=none at handle=\_SB_.AWR1.ABR7
+    unknown pnpinfo _HID=PNP0C02 _UID=136 _CID=none at handle=\_SB_.AWR1.ABR8
+    unknown pnpinfo _HID=PNP0C02 _UID=137 _CID=none at handle=\_SB_.AWR1.ABR9
+    unknown pnpinfo _HID=PNP0C02 _UID=138 _CID=none at handle=\_SB_.AWR1.ABRA
+    unknown pnpinfo _HID=ACPI0010 _UID=1 _CID=PNP0A05 at handle=\_SB_.PLTF
+    cpu0 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=0 _CID=none at handle=\_SB_.PLTF.C000
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd0 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq0 <CPU frequency control>
+    cpu12 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=1 _CID=none at handle=\_SB_.PLTF.C001
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd12 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq12 <CPU frequency control>
+    cpu1 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=2 _CID=none at handle=\_SB_.PLTF.C002
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd1 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq1 <CPU frequency control>
+    cpu13 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=3 _CID=none at handle=\_SB_.PLTF.C003
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd13 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq13 <CPU frequency control>
+    cpu2 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=4 _CID=none at handle=\_SB_.PLTF.C004
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd2 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq2 <CPU frequency control>
+    cpu14 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=5 _CID=none at handle=\_SB_.PLTF.C005
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd14 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq14 <CPU frequency control>
+    cpu3 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=6 _CID=none at handle=\_SB_.PLTF.C006
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd3 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq3 <CPU frequency control>
+    cpu15 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=7 _CID=none at handle=\_SB_.PLTF.C007
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd15 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq15 <CPU frequency control>
+    cpu4 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=8 _CID=none at handle=\_SB_.PLTF.C008
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd4 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq4 <CPU frequency control>
+    cpu16 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=9 _CID=none at handle=\_SB_.PLTF.C009
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd16 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq16 <CPU frequency control>
+    cpu5 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=10 _CID=none at handle=\_SB_.PLTF.C00A
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd5 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq5 <CPU frequency control>
+    cpu17 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=11 _CID=none at handle=\_SB_.PLTF.C00B
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd17 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq17 <CPU frequency control>
+    cpu6 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=12 _CID=none at handle=\_SB_.PLTF.C00C
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd6 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq6 <CPU frequency control>
+    cpu18 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=13 _CID=none at handle=\_SB_.PLTF.C00D
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd18 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq18 <CPU frequency control>
+    cpu7 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=14 _CID=none at handle=\_SB_.PLTF.C00E
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd7 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq7 <CPU frequency control>
+    cpu19 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=15 _CID=none at handle=\_SB_.PLTF.C00F
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd19 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq19 <CPU frequency control>
+    cpu8 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=16 _CID=none at handle=\_SB_.PLTF.C010
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd8 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq8 <CPU frequency control>
+    cpu20 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=17 _CID=none at handle=\_SB_.PLTF.C011
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd20 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq20 <CPU frequency control>
+    cpu9 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=18 _CID=none at handle=\_SB_.PLTF.C012
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd9 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq9 <CPU frequency control>
+    cpu21 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=19 _CID=none at handle=\_SB_.PLTF.C013
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd21 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq21 <CPU frequency control>
+    cpu10 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=20 _CID=none at handle=\_SB_.PLTF.C014
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd10 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq10 <CPU frequency control>
+    cpu22 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=21 _CID=none at handle=\_SB_.PLTF.C015
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd22 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq22 <CPU frequency control>
+    cpu11 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=22 _CID=none at handle=\_SB_.PLTF.C016
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd11 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq11 <CPU frequency control>
+    cpu23 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=23 _CID=none at handle=\_SB_.PLTF.C017
+      unknown <CPU On-Die Thermal Sensors>
+      hwpstate_amd23 <AMD Collaborative Processor Performance Control (CPPC)>
+      cpufreq23 <CPU frequency control>
+    hpet0 <High Precision Event Timer> pnpinfo _HID=PNP0103 _UID=0 _CID=none at handle=\HPET
+        I/O memory addresses:
+            0xfed00000-0xfed003ff
+    unknown pnpinfo _HID=PNP0C14 _UID=0 _CID=none at handle=\GSA1
+    unknown pnpinfo _HID=PNP0C14 _UID=0 _CID=none at handle=\AOD_
+    acpi_tz0 <Thermal Zone> pnpinfo _HID=none _UID=0 _CID=none at handle=\_TZ_.TZ10
+    apei0 <ACPI Platform Error Interface> pnpinfo unknown

@@ -1,0 +1,317 @@
+---<<BOOT>>---
+Copyright (c) 1992-2025 The FreeBSD Project.
+Copyright (c) 1979, 1980, 1983, 1986, 1988, 1989, 1991, 1992, 1993, 1994
+	The Regents of the University of California. All rights reserved.
+FreeBSD is a registered trademark of The FreeBSD Foundation.
+FreeBSD 15.1-RELEASE releng/15.1-n283562-96841ea08dcf GENERIC amd64
+FreeBSD clang version 19.1.7 (https://github.com/llvm/llvm-project.git llvmorg-19.1.7-0-gcd708029e0b2)
+VT(efifb): resolution 1024x768
+CPU: AMD Ryzen 9 7900X 12-Core Processor             (4691.35-MHz K8-class CPU)
+  Origin="AuthenticAMD"  Id=0xa60f12  Family=0x19  Model=0x61  Stepping=2
+  Features=0x178bfbff<FPU,VME,DE,PSE,TSC,MSR,PAE,MCE,CX8,APIC,SEP,MTRR,PGE,MCA,CMOV,PAT,PSE36,CLFLUSH,MMX,FXSR,SSE,SSE2,HTT>
+  Features2=0x7ed8320b<SSE3,PCLMULQDQ,MON,SSSE3,FMA,CX16,SSE4.1,SSE4.2,MOVBE,POPCNT,AESNI,XSAVE,OSXSAVE,AVX,F16C,RDRAND>
+  AMD Features=0x2e500800<SYSCALL,NX,MMX+,FFXSR,Page1GB,RDTSCP,LM>
+  AMD Features2=0x75c237ff<LAHF,CMP,SVM,ExtAPIC,CR8,ABM,SSE4A,MAS,Prefetch,OSVW,IBS,SKINIT,WDT,TCE,Topology,PCXC,PNXC,DBE,PL2I,MWAITX,ADMSKX>
+  Structured Extended Features=0xf1bf97a9<FSGSBASE,BMI1,AVX2,SMEP,BMI2,ERMS,INVPCID,PQM,PQE,AVX512F,AVX512DQ,RDSEED,ADX,SMAP,AVX512IFMA,CLFLUSHOPT,CLWB,AVX512CD,SHA,AVX512BW,AVX512VL>
+  Structured Extended Features2=0x405fde<AVX512VBMI,UMIP,PKU,OSPKE,AVX512VBMI2,GFNI,VAES,VPCLMULQDQ,AVX512VNNI,AVX512BITALG,AVX512VPOPCNTDQ,RDPID>
+  Structured Extended Features3=0x10000010<FSRM,L1DFL>
+  Structured Extended Features4=0x20
+  XSAVE Features=0xf<XSAVEOPT,XSAVEC,XINUSE,XSAVES>
+  AMD Extended Feature Extensions ID EBX=0x791ef257<CLZERO,IRPerf,XSaveErPtr,RDPRU,BE,WBNOINVD,IBPB,INT_WBINVD,IBRS,STIBP,STIBP_ALWAYSON,PREFER_IBRS,SAMEMODE_IBRS,NOLMSLE,SSBD,CPPC,PSFD,BTC_NO,IBPB_RET>
+  SVM: NP,NRIP,VClean,AFlush,DAssist,NAsids=32768
+  TSC: P-state invariant, performance statistics
+real memory  = 104117829632 (99294 MB)
+avail memory = 99770548224 (95148 MB)
+Event timer "LAPIC" quality 600
+ACPI APIC Table: <ALASKA A M I >
+FreeBSD/SMP: Multiprocessor System Detected: 24 CPUs
+FreeBSD/SMP: 1 package(s) x 2 cache groups x 6 core(s) x 2 hardware threads
+random: registering fast source Intel Secure Key Seed
+random: fast provider: "Intel Secure Key Seed"
+random: unblocking device.
+ioapic0 <Version 2.1> irqs 0-23
+ioapic1 <Version 2.1> irqs 24-55
+Launching APs: 22 23 15 14 13 4 5 12 9 3 1 17 8 2 16 10 20 7 18 11 21 6 19
+random: entropy device external interface
+kbd0 at kbdmux0
+efirtc0: <EFI Realtime Clock>
+efirtc0: registered as a time-of-day clock, resolution 1.000000s
+smbios0: <System Management BIOS> at iomem 0x97ad0000-0x97ad0017
+smbios0: Entry point: v3 (64-bit), Version: 3.7
+aesni0: <AES-CBC,AES-CCM,AES-GCM,AES-ICM,AES-XTS,SHA1,SHA256>
+acpi0: <ALASKA A M I >
+acpi0: Power Button (fixed)
+attimer0: <AT timer> port 0x40-0x43 irq 0 on acpi0
+Timecounter "i8254" frequency 1193182 Hz quality 0
+Event timer "i8254" frequency 1193182 Hz quality 100
+atrtc0: <AT realtime clock> port 0x70-0x71 on acpi0
+atrtc0: registered as a time-of-day clock, resolution 1.000000s
+Event timer "RTC" frequency 32768 Hz quality 0
+hpet0: <High Precision Event Timer> iomem 0xfed00000-0xfed003ff irq 0,8 on acpi0
+Timecounter "HPET" frequency 14318180 Hz quality 950
+Event timer "HPET" frequency 14318180 Hz quality 350
+Event timer "HPET1" frequency 14318180 Hz quality 350
+Event timer "HPET2" frequency 14318180 Hz quality 350
+Timecounter "ACPI-fast" frequency 3579545 Hz quality 900
+acpi_timer0: <32-bit timer at 3.579545MHz> port 0x808-0x80b on acpi0
+pcib0: <ACPI Host-PCI bridge> port 0xcf8-0xcff on acpi0
+pci0: <ACPI PCI bus> on pcib0
+pci0: <base peripheral, IOMMU> at device 0.2 (no driver attached)
+pcib1: <ACPI PCI-PCI bridge> at device 1.1 on pci0
+pci1: <ACPI PCI bus> on pcib1
+vgapci0: <VGA-compatible display> port 0xf000-0xf07f mem 0xdd000000-0xddffffff,0xf800000000-0xfbffffffff,0xfc00000000-0xfc01ffffff at device 0.0 on pci1
+hdac0: <NVIDIA (0x22bc) HDA Controller> mem 0xde080000-0xde083fff at device 0.1 on pci1
+pcib2: <ACPI PCI-PCI bridge> at device 1.4 on pci0
+pci2: <ACPI PCI bus> on pcib2
+nvme0: <Generic NVMe Device> mem 0xdf200000-0xdf203fff at device 0.0 on pci2
+pcib3: <ACPI PCI-PCI bridge> at device 1.5 on pci0
+pci3: <ACPI PCI bus> on pcib3
+nvme1: <Generic NVMe Device> mem 0xdf100000-0xdf103fff at device 0.0 on pci3
+pcib4: <ACPI PCI-PCI bridge> at device 2.1 on pci0
+pci4: <ACPI PCI bus> on pcib4
+pcib5: <ACPI PCI-PCI bridge> at device 0.0 on pci4
+pci5: <ACPI PCI bus> on pcib5
+pcib6: <ACPI PCI-PCI bridge> at device 0.0 on pci5
+pci6: <ACPI PCI bus> on pcib6
+pcib7: <ACPI PCI-PCI bridge> at device 4.0 on pci5
+pci7: <ACPI PCI bus> on pcib7
+pcib8: <ACPI PCI-PCI bridge> at device 5.0 on pci5
+pci8: <ACPI PCI bus> on pcib8
+pcib9: <ACPI PCI-PCI bridge> at device 6.0 on pci5
+pci9: <ACPI PCI bus> on pcib9
+pcib10: <ACPI PCI-PCI bridge> at device 7.0 on pci5
+pci10: <ACPI PCI bus> on pcib10
+pcib11: <ACPI PCI-PCI bridge> at device 8.0 on pci5
+pci11: <ACPI PCI bus> on pcib11
+pcib12: <ACPI PCI-PCI bridge> at device 0.0 on pci11
+pci12: <ACPI PCI bus> on pcib12
+pcib13: <ACPI PCI-PCI bridge> at device 0.0 on pci12
+pci13: <ACPI PCI bus> on pcib13
+pcib14: <ACPI PCI-PCI bridge> at device 2.0 on pci12
+pci14: <ACPI PCI bus> on pcib14
+pci14: <network> at device 0.0 (no driver attached)
+pcib15: <ACPI PCI-PCI bridge> at device 3.0 on pci12
+pci15: <ACPI PCI bus> on pcib15
+pci15: <network, ethernet> at device 0.0 (no driver attached)
+pcib16: <ACPI PCI-PCI bridge> at device 4.0 on pci12
+pci16: <ACPI PCI bus> on pcib16
+pcib17: <ACPI PCI-PCI bridge> at device 8.0 on pci12
+pci17: <ACPI PCI bus> on pcib17
+pcib18: <ACPI PCI-PCI bridge> at device 12.0 on pci12
+pci18: <ACPI PCI bus> on pcib18
+xhci0: <XHCI (generic) USB 3.0 controller> mem 0xde800000-0xde807fff at device 0.0 on pci18
+xhci0: 32 bytes context size, 64-bit DMA
+xhci0: xECP capabilities <LEGACY,PROTO,PROTO,PROTO,DEBUG>
+usbus0 on xhci0
+usbus0: 5.0Gbps Super Speed USB v3.0
+pcib19: <ACPI PCI-PCI bridge> at device 13.0 on pci12
+pci19: <ACPI PCI bus> on pcib19
+ahci0: <AMD 600 Series AHCI SATA controller> mem 0xde680000-0xde6803ff at device 0.0 on pci19
+ahci0: AHCI v1.31 with 6 6Gbps ports, Port Multiplier supported
+ahcich0: <AHCI channel> at channel 0 on ahci0
+ahcich1: <AHCI channel> at channel 1 on ahci0
+ahcich2: <AHCI channel> at channel 2 on ahci0
+ahcich3: <AHCI channel> at channel 3 on ahci0
+pcib20: <ACPI PCI-PCI bridge> at device 12.0 on pci5
+pci20: <ACPI PCI bus> on pcib20
+xhci1: <XHCI (generic) USB 3.0 controller> mem 0xdeb00000-0xdeb07fff at device 0.0 on pci20
+xhci1: 32 bytes context size, 64-bit DMA
+xhci1: xECP capabilities <LEGACY,PROTO,PROTO,DEBUG>
+usbus1 on xhci1
+usbus1: 5.0Gbps Super Speed USB v3.0
+pcib21: <ACPI PCI-PCI bridge> at device 13.0 on pci5
+pci21: <ACPI PCI bus> on pcib21
+ahci1: <AMD 600 Series AHCI SATA controller> mem 0xdea80000-0xdea803ff at device 0.0 on pci21
+ahci1: AHCI v1.31 with 6 6Gbps ports, Port Multiplier supported
+ahcich6: <AHCI channel> at channel 0 on ahci1
+ahcich7: <AHCI channel> at channel 1 on ahci1
+ahcich8: <AHCI channel> at channel 2 on ahci1
+ahcich9: <AHCI channel> at channel 3 on ahci1
+pcib22: <ACPI PCI-PCI bridge> at device 2.2 on pci0
+pci22: <ACPI PCI bus> on pcib22
+pcib23: <ACPI PCI-PCI bridge> at device 0.0 on pci22
+pci23: <ACPI PCI bus> on pcib23
+pcib24: <ACPI PCI-PCI bridge> at device 0.0 on pci23
+pcib25: <ACPI PCI-PCI bridge> at device 1.0 on pci23
+pcib26: <ACPI PCI-PCI bridge> at device 2.0 on pci23
+pci24: <ACPI PCI bus> on pcib26
+xhci2: <XHCI (generic) USB 3.0 controller> mem 0xdc400000-0xdc407fff at device 0.0 on pci24
+xhci2: 32 bytes context size, 64-bit DMA
+xhci2: xECP capabilities <LEGACY,PROTO,PROTO,DEBUG>
+usbus2 on xhci2
+usbus2: 5.0Gbps Super Speed USB v3.0
+pcib27: <ACPI PCI-PCI bridge> at device 3.0 on pci23
+pci25: <ACPI PCI bus> on pcib27
+pci25: <serial bus, USB> at device 0.0 (no driver attached)
+pcib28: <ACPI PCI-PCI bridge> at device 8.1 on pci0
+pci26: <ACPI PCI bus> on pcib28
+vgapci1: <VGA-compatible display> port 0xd000-0xd0ff mem 0xfc10000000-0xfc1fffffff,0xfc20000000-0xfc201fffff,0xdef00000-0xdef7ffff at device 0.0 on pci26
+hdac1: <ATI (0x1640) HDA Controller> mem 0xdef88000-0xdef8bfff at device 0.1 on pci26
+pci26: <encrypt/decrypt> at device 0.2 (no driver attached)
+xhci3: <AMD Raphael/Granite Ridge USB 3.1 controller> mem 0xded00000-0xdedfffff at device 0.3 on pci26
+xhci3: 64 bytes context size, 64-bit DMA
+xhci3: xECP capabilities <LEGACY,PROTO,PROTO,PROTO,DEBUG>
+usbus3 on xhci3
+usbus3: 5.0Gbps Super Speed USB v3.0
+xhci4: <AMD Raphael/Granite Ridge USB 3.1 controller> mem 0xdec00000-0xdecfffff at device 0.4 on pci26
+xhci4: 64 bytes context size, 64-bit DMA
+xhci4: xECP capabilities <LEGACY,PROTO,PROTO,PROTO,DEBUG>
+usbus4 on xhci4
+usbus4: 5.0Gbps Super Speed USB v3.0
+hdac2: <AMD Raven HDA Controller> mem 0xdef80000-0xdef87fff at device 0.6 on pci26
+pcib29: <ACPI PCI-PCI bridge> at device 8.3 on pci0
+pci27: <ACPI PCI bus> on pcib29
+xhci5: <AMD Raphael/Granite Ridge USB 2.0 controller> mem 0xdf000000-0xdf0fffff at device 0.0 on pci27
+xhci5: 64 bytes context size, 64-bit DMA
+xhci5: xECP capabilities <LEGACY,PROTO,DEBUG>
+usbus5 on xhci5
+usbus5: 5.0Gbps Super Speed USB v3.0
+isab0: <PCI-ISA bridge> at device 20.3 on pci0
+isa0: <ISA bus> on isab0
+acpi_button0: <Power Button> on acpi0
+acpi_syscontainer0: <System Container> on acpi0
+acpi_tz0: <Thermal Zone> on acpi0
+cpu0: <ACPI CPU> on acpi0
+hwpstate0: <Cool`n'Quiet 2.0> on cpu0
+cpufreq0: <CPU frequency control> on cpu0
+Timecounter "TSC-low" frequency 1172796954 Hz quality 1000
+Timecounters tick every 1.000 msec
+hdacc0: <NVIDIA (0x00a5) HDA CODEC> at cad 0 on hdac0
+hdaa0: <NVIDIA (0x00a5) Audio Function Group> at nid 1 on hdacc0
+pcm0: <NVIDIA (0x00a5) (HDMI/DP 8ch)> at nid 4 on hdaa0
+pcm1: <NVIDIA (0x00a5) (HDMI/DP 8ch)> at nid 5 on hdaa0
+pcm2: <NVIDIA (0x00a5) (HDMI/DP 8ch)> at nid 6 on hdaa0
+pcm3: <NVIDIA (0x00a5) (HDMI/DP 8ch)> at nid 7 on hdaa0
+ugen2.1: <(0x1b21) XHCI root HUB> at usbus2
+ugen1.1: <AMD XHCI root HUB> at usbus1
+ugen0.1: <AMD XHCI root HUB> at usbus0
+ugen4.1: <AMD XHCI root HUB> at usbus4
+ugen5.1: <AMD XHCI root HUB> at usbus5
+ugen3.1: <AMD XHCI root HUB> at usbus3
+uhub0 on usbus2
+uhub0: <(0x1b21) XHCI root HUB, class 9/0, rev 3.00/1.00, addr 1> on usbus2
+uhub1 on usbus1
+uhub1: <AMD XHCI root HUB, class 9/0, rev 3.00/1.00, addr 1> on usbus1
+uhub2 on usbus4
+uhub2: <AMD XHCI root HUB, class 9/0, rev 3.00/1.00, addr 1> on usbus4
+uhub3 on usbus0
+uhub3: <AMD XHCI root HUB, class 9/0, rev 3.00/1.00, addr 1> on usbus0
+uhub4 on usbus3
+uhub4: <AMD XHCI root HUB, class 9/0, rev 3.00/1.00, addr 1> on usbus3
+uhub5 on usbus5
+uhub5: <AMD XHCI root HUB, class 9/0, rev 3.00/1.00, addr 1> on usbus5
+nvme1: Allocated 64MB host memory buffer
+hdacc1: <ATI R6xx HDA CODEC> at cad 0 on hdac1
+hdaa1: <ATI R6xx Audio Function Group> at nid 1 on hdacc1
+pcm4: <ATI R6xx (HDMI)> at nid 3 on hdaa1
+pcm5: <ATI R6xx (HDMI)> at nid 5 on hdaa1
+pcm6: <ATI R6xx (HDMI)> at nid 7 on hdaa1
+pcm7: <ATI R6xx (HDMI)> at nid 9 on hdaa1
+hdacc2: <Realtek ALC1220 HDA CODEC> at cad 0 on hdac2
+hdaa2: <Realtek ALC1220 Audio Function Group> at nid 1 on hdacc2
+pcm8: <Realtek ALC1220 (Analog)> at nid 20 and 24,25 on hdaa2
+pcm9: <Realtek ALC1220 (Front Analog Headphones)> at nid 27 on hdaa2
+pcm10: <Realtek ALC1220 (Rear Digital)> at nid 30 on hdaa2
+Trying to mount root from ufs:/dev/gpt/fbsdroot [rw]...
+nda0 at nvme0 bus 0 scbus8 target 0 lun 1
+nda0: <Samsung SSD 980 PRO 2TB 3B2QGXA7 S6B0NG0R739549M>
+nda0: Serial Number S6B0NG0R739549M
+nda0: nvme version 1.3
+nda0: 1907729MB (3907029168 512 byte sectors)
+nda1 at nvme1 bus 0 scbus9 target 0 lun 1
+nda1: <WD PC SN740 SDDPNQD-256G-2006 HPS1 24413C804394>
+nda1: Serial Number 24413C804394
+nda1: nvme version 1.4
+nda1: 244198MB (500118192 512 byte sectors)
+ada0 at ahcich6 bus 0 scbus4 target 0 lun 0
+ada0: <WDC WD8003FFBX-68B9AN0 83.00A83> ACS-2 ATA SATA 3.x device
+ada0: Serial Number REDACTED
+ada0: 600.000MB/s transfers (SATA 3.x, UDMA6, PIO 8192bytes)
+ada0: Command Queueing enabled
+ada0: 7630885MB (15628053168 512 byte sectors)
+ada1 at ahcich7 bus 0 scbus5 target 0 lun 0
+ada1: <WDC WD8003FFBX-68B9AN0 83.00A83> ACS-2 ATA SATA 3.x device
+ada1: Serial Number REDACTED
+ada1: 600.000MB/s transfers (SATA 3.x, UDMA6, PIO 8192bytes)
+ada1: Command Queueing enabled
+ada1: 7630885MB (15628053168 512 byte sectors)
+ada2 at ahcich8 bus 0 scbus6 target 0 lun 0
+ada2: <HGST HDN726060ALE614 APGNW7JH> ACS-2 ATA SATA 3.x device
+ada2: Serial Number REDACTED
+ada2: 600.000MB/s transfers (SATA 3.x, UDMA6, PIO 8192bytes)
+ada2: Command Queueing enabled
+ada2: 5723166MB (11721045168 512 byte sectors)
+ada3 at ahcich9 bus 0 scbus7 target 0 lun 0
+ada3: <HGST HDN726060ALE614 APGNW7JH> ACS-2 ATA SATA 3.x device
+ada3: Serial Number REDACTED
+ada3: 600.000MB/s transfers (SATA 3.x, UDMA6, PIO 8192bytes)
+ada3: Command Queueing enabled
+ada3: 5723166MB (11721045168 512 byte sectors)
+uhub5: 1 port with 1 removable, self powered
+uhub0: 4 ports with 4 removable, self powered
+uhub2: 4 ports with 4 removable, self powered
+uhub4: 4 ports with 4 removable, self powered
+uhub3: 18 ports with 18 removable, self powered
+uhub1: 18 ports with 18 removable, self powered
+ugen0.2: <MediaTek Inc. WirelessDevice> at usbus0
+Root mount waiting for: usbus1
+ugen1.2: <ITE Tech. Inc. GIGABYTE Device> at usbus1
+usbhid0 on uhub1
+usbhid0: <ITE Tech. Inc. GIGABYTE Device, class 0/0, rev 2.00/0.03, addr 1> on usbus1
+hidbus0: <HID bus> on usbhid0
+usbhid1 on uhub1
+usbhid1: <ITE Tech. Inc. GIGABYTE Device, class 0/0, rev 2.00/0.03, addr 1> on usbus1
+hidbus1: <HID bus> on usbhid1
+ugen1.3: <SEM USB Keyboard> at usbus1
+usbhid2 on uhub1
+usbhid2: <SEM USB Keyboard, class 0/0, rev 1.10/1.11, addr 2> on usbus1
+hidbus2: <HID bus> on usbhid2
+hkbd0: <SEM USB Keyboard> on hidbus2
+kbd1 at hkbd0
+usbhid3 on uhub1
+usbhid3: <SEM USB Keyboard, class 0/0, rev 1.10/1.11, addr 2> on usbus1
+hidbus3: <HID bus> on usbhid3
+Root mount waiting for: usbus1
+ugen1.4: <vendor 0x30fa USB OPTICAL MOUSE> at usbus1
+usbhid4 on uhub1
+usbhid4: <vendor 0x30fa USB OPTICAL MOUSE, class 0/0, rev 1.10/1.00, addr 3> on usbus1
+hidbus4: <HID bus> on usbhid4
+re0: <Realtek PCIe 2.5GbE Family Controller> port 0xe000-0xe0ff mem 0xde900000-0xde90ffff,0xde910000-0xde913fff at device 0.0 on pci15
+re0: Using Memory Mapping!
+re0: Using 1 MSI-X message
+re0: version:1.102.01
+re0: Ethernet address: xx:xx:xx:xx:xx:xx
+
+This product is covered by one or more of the following patents:            
+US6,570,884, US6,115,776, and US6,327,625.
+re0: Ethernet address: xx:xx:xx:xx:xx:xx
+intsmb0: <AMD FCH SMBus Controller> at device 20.0 on pci0
+smbus0: <System Management Bus> on intsmb0
+acpi_wmi0: <ACPI-WMI mapping> on acpi0
+acpi_wmi0: cannot find EC device
+acpi_wmi0: Embedded MOF found
+acpi_wmi1: <ACPI-WMI mapping> on acpi0
+acpi_wmi1: cannot find EC device
+acpi_wmi1: Embedded MOF found
+ig4iic0: <Designware I2C Controller> iomem 0xfedc2000-0xfedc2fff irq 10 on acpi0
+iicbus0: <Philips I2C bus (ACPI-hinted)> on ig4iic0
+ig4iic1: <Designware I2C Controller> iomem 0xfedc3000-0xfedc3fff irq 11 on acpi0
+iicbus1: <Philips I2C bus (ACPI-hinted)> on ig4iic1
+iicbus1: <unknown card> at addr 0x42
+iicbus1: <unknown card> at addr 0x40
+hcons0: <SEM USB Keyboard Consumer Control> on hidbus3
+hsctrl0: <SEM USB Keyboard System Control> on hidbus3
+hms0: <vendor 0x30fa USB OPTICAL MOUSE> on hidbus4
+hms0: 5 buttons and [XYW] coordinates ID=0
+lo0: link state changed to UP
+re0: link state changed to DOWN
+re0: link state changed to UP
+ubt0 on uhub3
+ubt0: <MediaTek Inc. WirelessDevice, class 239/2, rev 2.10/1.00, addr 1> on usbus0
+ubt1 on uhub3
+ubt1: <MediaTek Inc. WirelessDevice, class 239/2, rev 2.10/1.00, addr 1> on usbus0
+ubt1: ubt_attach:681: could not get two interfaces
+device_attach: ubt1 attach returned 6
+ng_hci_process_command_complete: ubt0hci - HCI command failed, OGF=0x3, OCF=0x3, status=0xc
+ng_hci_process_command_complete: ubt0hci - HCI command failed, OGF=0x3, OCF=0x3, status=0xc
+ng_hci_process_command_complete: ubt0hci - HCI command failed, OGF=0x3, OCF=0x3, status=0xc

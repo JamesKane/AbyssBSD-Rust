@@ -6,7 +6,10 @@ WIFI7, HARDWARE.md §5), for ROADMAP P8.0 and the device-tree comparisons of P8.
 | Directory | Source |
 |---|---|
 | `linux/` | Fedora 44, kernel `7.2.11-200.fc44.x86_64`. Captured 2026-11-09 with `tools/capture/linux-ground-truth.sh x870e`, which lists the command behind each file |
-| `freebsd/` | Not yet: FreeBSD 15.1 (`acpidump`, `devinfo -rv`, `pciconf -lv`, ...) |
+| `freebsd/` | Stock FreeBSD 15.1-RELEASE GENERIC on the machine, 2026-11-29: `devinfo`, `devinfo -rv`, `devinfo -u`, `pciconf -lv`, `kldstat -v`, `kern.sched.topology_spec`, `cpu-apicid.txt` (below), `dmesg.boot`, `uname -a`. The network MAC address and the data disks' serial numbers are removed from `dmesg.boot` |
+| `abyssbsd/` `devinfo.txt`, `devinfo-rv.txt`, `devinfo-u.txt`, `pciconf-lv.txt`, `cpu-apicid.txt` | AbyssBSD on the same day, the kernel of `fd179a0` |
+
+`cpu-apicid.c` printed `cpu-apicid.txt` on both: each CPU's x2APIC ID, core and thread.
 
 The ACPI tables, from Linux's `/sys/firmware/acpi/tables`, are in
 [`../acpi/x870e/`](../acpi/x870e/): 30 tables (the DSDT and 15 SSDTs among them), every checksum

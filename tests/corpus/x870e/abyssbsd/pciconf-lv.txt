@@ -1,0 +1,323 @@
+hostb0@pci0:0:0:0:	class=0x060000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14d8 subvendor=0x1022 subdevice=0x14d8
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Root Complex'
+    class      = bridge
+    subclass   = HOST-PCI
+none0@pci0:0:0:2:	class=0x080600 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14d9 subvendor=0x1458 subdevice=0xd000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge IOMMU'
+    class      = base peripheral
+    subclass   = IOMMU
+hostb1@pci0:0:1:0:	class=0x060000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14da subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Dummy Host Bridge'
+    class      = bridge
+    subclass   = HOST-PCI
+pcib1@pci0:0:1:1:	class=0x060400 rev=0x00 hdr=0x01 vendor=0x1022 device=0x14db subvendor=0x1022 subdevice=0x1453
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge GPP Bridge'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib2@pci0:0:1:4:	class=0x060400 rev=0x00 hdr=0x01 vendor=0x1022 device=0x14db subvendor=0x1022 subdevice=0x1453
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge GPP Bridge'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib3@pci0:0:1:5:	class=0x060400 rev=0x00 hdr=0x01 vendor=0x1022 device=0x14db subvendor=0x1022 subdevice=0x1453
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge GPP Bridge'
+    class      = bridge
+    subclass   = PCI-PCI
+hostb2@pci0:0:2:0:	class=0x060000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14da subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Dummy Host Bridge'
+    class      = bridge
+    subclass   = HOST-PCI
+pcib4@pci0:0:2:1:	class=0x060400 rev=0x00 hdr=0x01 vendor=0x1022 device=0x14db subvendor=0x1022 subdevice=0x1453
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge GPP Bridge'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib22@pci0:0:2:2:	class=0x060400 rev=0x00 hdr=0x01 vendor=0x1022 device=0x14db subvendor=0x1022 subdevice=0x1453
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge GPP Bridge'
+    class      = bridge
+    subclass   = PCI-PCI
+hostb3@pci0:0:3:0:	class=0x060000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14da subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Dummy Host Bridge'
+    class      = bridge
+    subclass   = HOST-PCI
+hostb4@pci0:0:4:0:	class=0x060000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14da subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Dummy Host Bridge'
+    class      = bridge
+    subclass   = HOST-PCI
+hostb5@pci0:0:8:0:	class=0x060000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14da subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Dummy Host Bridge'
+    class      = bridge
+    subclass   = HOST-PCI
+pcib28@pci0:0:8:1:	class=0x060400 rev=0x00 hdr=0x01 vendor=0x1022 device=0x14dd subvendor=0x1022 subdevice=0x14dd
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Internal GPP Bridge to Bus [C:A]'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib29@pci0:0:8:3:	class=0x060400 rev=0x00 hdr=0x01 vendor=0x1022 device=0x14dd subvendor=0x1022 subdevice=0x14dd
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Internal GPP Bridge to Bus [C:A]'
+    class      = bridge
+    subclass   = PCI-PCI
+none1@pci0:0:20:0:	class=0x0c0500 rev=0x71 hdr=0x00 vendor=0x1022 device=0x790b subvendor=0x1458 subdevice=0x5001
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'FCH SMBus Controller'
+    class      = serial bus
+    subclass   = SMBus
+isab0@pci0:0:20:3:	class=0x060100 rev=0x51 hdr=0x00 vendor=0x1022 device=0x790e subvendor=0x1458 subdevice=0x5001
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'FCH LPC Bridge'
+    class      = bridge
+    subclass   = PCI-ISA
+hostb6@pci0:0:24:0:	class=0x060000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14e0 subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Data Fabric; Function 0'
+    class      = bridge
+    subclass   = HOST-PCI
+hostb7@pci0:0:24:1:	class=0x060000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14e1 subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Data Fabric; Function 1'
+    class      = bridge
+    subclass   = HOST-PCI
+hostb8@pci0:0:24:2:	class=0x060000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14e2 subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Data Fabric; Function 2'
+    class      = bridge
+    subclass   = HOST-PCI
+hostb9@pci0:0:24:3:	class=0x060000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14e3 subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Data Fabric; Function 3'
+    class      = bridge
+    subclass   = HOST-PCI
+hostb10@pci0:0:24:4:	class=0x060000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14e4 subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Data Fabric; Function 4'
+    class      = bridge
+    subclass   = HOST-PCI
+hostb11@pci0:0:24:5:	class=0x060000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14e5 subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Data Fabric; Function 5'
+    class      = bridge
+    subclass   = HOST-PCI
+hostb12@pci0:0:24:6:	class=0x060000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14e6 subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Data Fabric; Function 6'
+    class      = bridge
+    subclass   = HOST-PCI
+hostb13@pci0:0:24:7:	class=0x060000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x14e7 subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge Data Fabric; Function 7'
+    class      = bridge
+    subclass   = HOST-PCI
+vgapci0@pci0:1:0:0:	class=0x030000 rev=0xa1 hdr=0x00 vendor=0x10de device=0x2786 subvendor=0x1462 subdevice=0x5137
+    vendor     = 'NVIDIA Corporation'
+    device     = 'AD104 [GeForce RTX 4070]'
+    class      = display
+    subclass   = VGA
+hdac0@pci0:1:0:1:	class=0x040300 rev=0xa1 hdr=0x00 vendor=0x10de device=0x22bc subvendor=0x1462 subdevice=0x5137
+    vendor     = 'NVIDIA Corporation'
+    device     = 'AD104 High Definition Audio Controller'
+    class      = multimedia
+    subclass   = HDA
+nvme0@pci0:2:0:0:	class=0x010802 rev=0x00 hdr=0x00 vendor=0x144d device=0xa80a subvendor=0x144d subdevice=0xa801
+    vendor     = 'Samsung Electronics Co Ltd'
+    device     = 'NVMe SSD Controller PM9A1/PM9A3/980PRO'
+    class      = mass storage
+    subclass   = NVM
+nvme1@pci0:3:0:0:	class=0x010802 rev=0x01 hdr=0x00 vendor=0x15b7 device=0x5017 subvendor=0x15b7 subdevice=0x5017
+    vendor     = 'Sandisk Corp'
+    device     = 'WD SN560/SN740/SN770/SN5000 NVMe SSD'
+    class      = mass storage
+    subclass   = NVM
+pcib5@pci0:4:0:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f4 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Upstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib6@pci0:5:0:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib7@pci0:5:4:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib8@pci0:5:5:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib9@pci0:5:6:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib10@pci0:5:7:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib11@pci0:5:8:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib20@pci0:5:12:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib21@pci0:5:13:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib12@pci0:11:0:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f4 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Upstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib13@pci0:12:0:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib14@pci0:12:2:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib15@pci0:12:3:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib16@pci0:12:4:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib17@pci0:12:8:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib18@pci0:12:12:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib19@pci0:12:13:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1022 device=0x43f5 subvendor=0x1b21 subdevice=0x3328
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+none2@pci0:14:0:0:	class=0x028000 rev=0x00 hdr=0x00 vendor=0x14c3 device=0x7925 subvendor=0x105b subdevice=0xe112
+    vendor     = 'MEDIATEK Corp.'
+    device     = 'MT7925 802.11be 160MHz 2x2 PCIe Wireless Network Adapter [Filogic 360]'
+    class      = network
+rge0@pci0:15:0:0:	class=0x020000 rev=0x0c hdr=0x00 vendor=0x10ec device=0x8125 subvendor=0x1458 subdevice=0xe000
+    vendor     = 'Realtek Semiconductor Co., Ltd.'
+    device     = 'RTL8125 2.5GbE Controller'
+    class      = network
+    subclass   = ethernet
+xhci0@pci0:18:0:0:	class=0x0c0330 rev=0x01 hdr=0x00 vendor=0x1022 device=0x43fd subvendor=0x1b21 subdevice=0x1142
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '800 Series Chipset USB 3.x XHCI Controller'
+    class      = serial bus
+    subclass   = USB
+ahci0@pci0:19:0:0:	class=0x010601 rev=0x01 hdr=0x00 vendor=0x1022 device=0x43f6 subvendor=0x1b21 subdevice=0x1062
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset SATA Controller'
+    class      = mass storage
+    subclass   = SATA
+xhci1@pci0:20:0:0:	class=0x0c0330 rev=0x01 hdr=0x00 vendor=0x1022 device=0x43fd subvendor=0x1b21 subdevice=0x1142
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '800 Series Chipset USB 3.x XHCI Controller'
+    class      = serial bus
+    subclass   = USB
+ahci1@pci0:21:0:0:	class=0x010601 rev=0x01 hdr=0x00 vendor=0x1022 device=0x43f6 subvendor=0x1b21 subdevice=0x1062
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = '600 Series Chipset SATA Controller'
+    class      = mass storage
+    subclass   = SATA
+pcib23@pci0:22:0:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1b21 device=0x2421 subvendor=0x1b21 subdevice=0x2421
+    vendor     = 'ASMedia Technology Inc.'
+    device     = 'ASM4242 PCIe Switch Upstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib24@pci0:23:0:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1b21 device=0x2423 subvendor=0x1b21 subdevice=0x2423
+    vendor     = 'ASMedia Technology Inc.'
+    device     = 'ASM4242 PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib25@pci0:23:1:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1b21 device=0x2423 subvendor=0x1b21 subdevice=0x2423
+    vendor     = 'ASMedia Technology Inc.'
+    device     = 'ASM4242 PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib26@pci0:23:2:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1b21 device=0x2423 subvendor=0x1b21 subdevice=0x2423
+    vendor     = 'ASMedia Technology Inc.'
+    device     = 'ASM4242 PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib27@pci0:23:3:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x1b21 device=0x2423 subvendor=0x1b21 subdevice=0x2423
+    vendor     = 'ASMedia Technology Inc.'
+    device     = 'ASM4242 PCIe Switch Downstream Port'
+    class      = bridge
+    subclass   = PCI-PCI
+xhci2@pci0:120:0:0:	class=0x0c0330 rev=0x01 hdr=0x00 vendor=0x1b21 device=0x2426 subvendor=0x1b21 subdevice=0x2426
+    vendor     = 'ASMedia Technology Inc.'
+    device     = 'ASM4242 USB 3.2 xHCI Controller'
+    class      = serial bus
+    subclass   = USB
+none3@pci0:121:0:0:	class=0x0c0340 rev=0x01 hdr=0x00 vendor=0x1b21 device=0x2425 subvendor=0x1b21 subdevice=0x2425
+    vendor     = 'ASMedia Technology Inc.'
+    device     = 'ASM4242 USB 4 / Thunderbolt 3 Host Router'
+    class      = serial bus
+    subclass   = USB
+vgapci1@pci0:122:0:0:	class=0x030000 rev=0xc2 hdr=0x00 vendor=0x1002 device=0x164e subvendor=0x1458 subdevice=0xd000
+    vendor     = 'Advanced Micro Devices, Inc. [AMD/ATI]'
+    device     = 'Raphael'
+    class      = display
+    subclass   = VGA
+hdac1@pci0:122:0:1:	class=0x040300 rev=0x00 hdr=0x00 vendor=0x1002 device=0x1640 subvendor=0x1002 subdevice=0x1640
+    vendor     = 'Advanced Micro Devices, Inc. [AMD/ATI]'
+    device     = 'Radeon High Definition Audio Controller'
+    class      = multimedia
+    subclass   = HDA
+none4@pci0:122:0:2:	class=0x108000 rev=0x00 hdr=0x00 vendor=0x1022 device=0x1649 subvendor=0x1022 subdevice=0x1649
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Family 19h PSP/CCP'
+    class      = encrypt/decrypt
+xhci3@pci0:122:0:3:	class=0x0c0330 rev=0x00 hdr=0x00 vendor=0x1022 device=0x15b6 subvendor=0x1458 subdevice=0x5007
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge USB 3.1 xHCI'
+    class      = serial bus
+    subclass   = USB
+xhci4@pci0:122:0:4:	class=0x0c0330 rev=0x00 hdr=0x00 vendor=0x1022 device=0x15b7 subvendor=0x1458 subdevice=0x5007
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge USB 3.1 xHCI'
+    class      = serial bus
+    subclass   = USB
+hdac2@pci0:122:0:6:	class=0x040300 rev=0x00 hdr=0x00 vendor=0x1022 device=0x15e3 subvendor=0x1458 subdevice=0xa0c3
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Ryzen HD Audio Controller'
+    class      = multimedia
+    subclass   = HDA
+xhci5@pci0:123:0:0:	class=0x0c0330 rev=0x00 hdr=0x00 vendor=0x1022 device=0x15b8 subvendor=0x1458 subdevice=0x5007
+    vendor     = 'Advanced Micro Devices, Inc. [AMD]'
+    device     = 'Raphael/Granite Ridge USB 2.0 xHCI'
+    class      = serial bus
+    subclass   = USB

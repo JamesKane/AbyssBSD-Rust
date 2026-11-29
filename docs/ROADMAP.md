@@ -779,6 +779,47 @@ stock 15.1. Open:
 - **Exit:** the `x86_64-multiuser` scenario from the framebuffer and a USB keyboard alone; fsx with
   `fsck_ffs` on the media NVMe and a USB disk; the device tree against FreeBSD's `devinfo`; every
   suite so far within 2% of FreeBSD on the machine, P7's over its physical NIC.
+- **Exit status (2026-11-29, the kernel of `fd179a0`, `/boot/kernel/kernel` sha256 `aafceeb8…`):**
+  - **Framebuffer and USB keyboard:** the owner reports that it already works on the machine; it had not
+    been recorded. Not yet recorded: whether the `x86_64-multiuser` scenario's steps were run there.
+  - **fsx and `fsck_ffs`, NVMe: passed.** A new UFS2 with soft updates on the media disk's scratch partition
+    (`nda1p6`), FreeBSD's `fsx`, 12 runs, all `A-OK`: seeds 1-4 in turn, `-N 100000`; seeds 5-8 at once,
+    `-N 50000 -l 16777216 -o 131072`; seeds 9-12 at once, `-N 50000 -l 4194304 -c 100 -i 100`. 800,000
+    operations, 21 s, no new kernel messages. `fsck_ffs -f -n` then found nothing, under AbyssBSD and again
+    under stock 15.1, which also found the root (`abyssroot`, unmounted) clean.
+  - **fsx and `fsck_ffs`, USB disk:** not run; needs a disk whose contents may be destroyed.
+  - **`devinfo` against stock** (`tests/corpus/x870e/`; attached devices as plain `devinfo` lists them:
+    stock 243, AbyssBSD 220; matched by PCI address and ACPI handle with `devinfo -rv`): every PCI function
+    and ACPI node with a handle that stock attaches a driver to is in AbyssBSD's tree, with the same driver
+    but for the NIC (`re0`, stock's `realtek-re-kmod` port; ours `rge0`) and those below. Open, each to be
+    fixed or entered in compat-deviations:
+    - No driver or device, with a reason already given for the Orange Pi: `smbios0`, `ram0`,
+      `acpi_sysresource` (19), `cryptosoft0`, and `aesni0` (`crypto(9)`, M-Z, as `armv8crypto`); `pcm0`-`10`
+      (sound, M-D; here `hdac`, `hdacc` and `hdaa` attach, 3 each).
+    - No reason recorded: `ubt0` (MediaTek Bluetooth); `intsmb0` and `smbus0`; `ig4iic0`-`1` and
+      `iicbus0`-`1`; `acpi_wmi0`-`1`; `atdma0`; `pci_link0`-`7`; `acpi_syscontainer0`; `acpi_perf0`-`23`.
+    - Names and shape: stock's `hwpstate0` and one `cpufreq0` are ours `hwpstate_amd0`-`23` and 24
+      `cpufreq` (16.0-CURRENT names the class `hwpstate_amd`); ours has an empty `pci` bus under `pcib24` and
+      `pcib25` (two ASM4242 USB4 downstream ports), which stock does not.
+    - Attached only in ours: `amdsmn0`, `amdtemp0`, `amdsbwd0` (modules on stock, not loaded), `drmn0`-`1`
+      (no `drm-kmod` loaded on stock), `apei0` (the driver is in stock's kernel and did not attach; why not
+      looked into).
+    - Not compared: resources.
+  - **CPU numbering differs (defect).** AbyssBSD numbers CPUs in the MADT's order: 0-11 the first thread of
+    each of the 12 cores, 12-23 their second threads. FreeBSD numbers them by APIC ID, a core's two
+    threads next to each other (`assign_cpu_ids`; both measured, `cpu-apicid.txt`). So `dev.cpu.N`, `cpuset`
+    and the `acpi_cpu` handles name different threads: ACPI `C001` is stock's `cpu1`, our `cpu12`.
+  - **The X870E's perf results did not compare like with like.** `perf-run.sh` (`p4`-`p7`: CPUs
+    0,2,...,14) and `p2` (0,2,...,16) take every other CPU to get one thread of each core. On stock they do:
+    8 or 9 cores. On AbyssBSD they are 6 cores, two (`p2`: three) with both threads in use, and the fourth
+    CPU of the list is on the other CCD, where stock's is not. A benchmark bound to one CPU runs on one
+    thread of one core on both, though not the same core. One that uses several is not comparable, and which
+    way its ratio moves is not known. Every X870E run since 2026-11-23 is affected.
+  - **Also:** our UFS mount does not write the mount point into the superblock (`fs_fsmnt`), as
+    `ffs_mountfs` does: `fsck_ffs` showed none after our read-write mount.
+  - **Performance:** every component passed its latest run (`tests/perf/x870e/results/`), but see the CPU
+    numbering above; the runs are also at different commits (`p2` 2026-11-25), and `p3` was not run here.
+    Number the CPUs as FreeBSD does, then run all suites at one commit.
 
 ## Phase 11: Self-hosting and hardening = **v1.0 / Day 1 complete** (L)
 
