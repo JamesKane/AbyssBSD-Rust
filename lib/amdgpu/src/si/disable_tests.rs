@@ -7,13 +7,13 @@
 //! have their numbers from `ppsmc.h` alone. These tests need the Mac Pro's
 //! ROM and the controller's firmware, as `si::dpm_tests` do.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use std::vec::Vec;
 
 use super::dpm::{Error, Hardware, Heads, Running};
 use super::dpm_tests::{Mac, Registers, model, on_model, start};
-use super::smc::{self, Message, indirect, reg};
+use super::smc::{self, CLOCK_DISABLE, IN_RESET, Message, indirect, reg};
 use super::smc_tests::{Event, Model};
 use crate::regs::Window;
 
@@ -41,12 +41,17 @@ enum Step {
     /// A register's dword index, written.
     Write(u32),
     Message(u32),
+    /// The controller put into reset, and its clock stopped.
+    Reset,
+    ClockOff,
 }
 
 /// The model, keeping what is written to its ordinary registers and the
 /// messages it is sent.
 struct Recorder<'a> {
     model: &'a Model,
+    /// The indirect pair's address.
+    index: Cell<u32>,
     steps: RefCell<Vec<Step>>,
 }
 
@@ -56,6 +61,17 @@ impl Window for Recorder<'_> {
     }
 
     fn write32(&self, offset: usize, value: u32) {
+        if offset == reg::INDEX {
+            self.index.set(value);
+        }
+        if offset == reg::DATA {
+            let step = match self.index.get() {
+                indirect::RESET_CNTL => (value & IN_RESET != 0).then_some(Step::Reset),
+                indirect::CLOCK_CNTL => (value & CLOCK_DISABLE != 0).then_some(Step::ClockOff),
+                _ => None,
+            };
+            self.steps.borrow_mut().extend(step);
+        }
         if offset == reg::MESSAGE {
             self.steps.borrow_mut().push(Step::Message(value));
         } else if ![reg::INDEX, reg::DATA, reg::ACCESS_CNTL].contains(&offset) {
@@ -106,6 +122,7 @@ fn disable(
 ) -> (Result<(), Vec<Error>>, Vec<Step>) {
     let recorder = Recorder {
         model,
+        index: Cell::new(0),
         steps: RefCell::default(),
     };
     let recorded = Hardware {
@@ -124,7 +141,7 @@ fn sent(steps: &[Step]) -> Vec<u32> {
         .iter()
         .filter_map(|s| match s {
             Step::Message(m) => Some(*m),
-            Step::Write(_) => None,
+            Step::Write(_) | Step::Reset | Step::ClockOff => None,
         })
         .collect()
 }
@@ -158,8 +175,10 @@ fn shutting_down_is_the_references_steps_in_order() {
                 w(GENERAL_POWER),
                 w(GENERAL_POWER),
                 m(Message::ResetToDefaults),
-                // The stop is through the indirect pair; then the arbiter,
-                // from the second set to the first.
+                // The reset's four reads come first (they write nothing);
+                // only then the arbiter, from the second set to the first.
+                Step::Reset,
+                Step::ClockOff,
                 w(SETS[0].1[0]),
                 w(SETS[0].1[1]),
                 w(BURST_TIME),
@@ -177,6 +196,32 @@ fn shutting_down_is_the_references_steps_in_order() {
         let fan = model.read32(FAN_CONTROL as usize * 4);
         assert_eq!(((fan >> 11) & 7, fan & 0xff), (3, 0x42));
         assert_eq!(model.read32(ARBITER_REQUEST as usize * 4) & 0xff, 0x0a);
+    });
+}
+
+/// What each register shutting down changes is left holding, from values in
+/// which a wrong bit, or a bit set for cleared, shows.
+#[test]
+fn each_change_is_to_its_own_bits() {
+    on_model(1, |mac, design, model, hw| {
+        let running = started(mac, design, model, hw);
+        let set = |register: u32, value| model.write32(register as usize * 4, value);
+        let get = |register: u32| model.read32(register as usize * 4);
+        set(VOLTAGE_RESPONSE, 0xffff_ffff);
+        set(PLL_SPREAD, 0xffff_ffff);
+        // Every bit on but thermal protection's, which is to be set.
+        set(GENERAL_POWER, !(1 << 2));
+        // The fan in its static mode, with other bits all on.
+        set(FAN_CONTROL, !0x38ff | (1 << 11));
+        assert_eq!(design.disable(hw, Some(running)), Ok(()));
+        assert_eq!(get(VOLTAGE_RESPONSE), 0);
+        // The engine's spread spectrum off.
+        assert_eq!(get(PLL_SPREAD), !1);
+        // Thermal protection's bit set; power management's own and spread
+        // spectrum's cleared.
+        assert_eq!(get(GENERAL_POWER), !(1 | (1 << 23)));
+        // The mode (3) and minimum (0x42) as before the start.
+        assert_eq!(get(FAN_CONTROL), !0x38ff | (3 << 11) | 0x42);
     });
 }
 

@@ -2219,8 +2219,9 @@ needs the clock registers that `set_up` reads.)
 - **power off first.** All three captures began with the Mac powered off. After a restart from
   macOS or the FreeBSD stick, the engines, the power controller and the golden settings may be as
   the last driver left them. The first AbyssBSD boot, and any triggered run, start from power off;
-- **the way back:** `drmn`'s `stop` calls `Design::disable` (18.26) on shutdown and reboot, and the
-  trigger offers it too. Power off after a run all the same (18.26 says why).
+- **the way back:** `Design::disable` (18.26) is written. The trigger is to call it from `drmn`'s
+  `stop` on shutdown and reboot, and offer it on its own. Power off after a run all the same (18.26
+  says why).
 
 ### 18.26 S2d: shutting power management down (2026-11-29)
 
@@ -2244,8 +2245,12 @@ here.) `running` is `None` after a start that failed, which returns none: what n
 The reference does not shut down after a failed start at all. (`enable` and `switch` stay as
 strict as before.)
 
-**Checked on the model only** (`si::disable_tests`): the order of register writes and messages,
-read from the reference; a start again afterwards; every message refused, and all of them silent;
+**One failed start it cannot clean up:** one that fails after the arbiter has moved to its second
+registers but before the controller starts. `disable` finds no controller running and does nothing.
+The second registers hold copies of the first's timings, so the memory runs as before.
+
+**Checked on the model only** (`si::disable_tests`): the order of register writes, messages, the
+reset and the clock's stop, read from the reference; each changed register's bits; a start again afterwards; every message refused, and all of them silent;
 after a failed start; each arbiter set and an unknown one; a controller not running; a fan of no
 duty, and no fan. With shutdown giving up at the first failure, the refusal tests fail. **No
 capture has a shutdown,** and `StopFanControl` (`0x5c`) and `ResetToDefaults` (`0x84`) have their
@@ -2270,6 +2275,11 @@ Nothing shows that a start from this state behaves as one from power off, and ev
 powered off. And a hang or a panic runs no shutdown at all.
 
 **Not wired:** `drmn` has no running power management to stop until the trigger exists. The kernel
-calls each driver's `stop` at shutdown and reboot (`kernel/src/shutdown.rs`), which is where it
-goes.
+calls each driver's `stop` at shutdown and reboot, which is where it goes. **Rules for that
+wiring:** `disable` acts on any running controller, including one this driver never started (the
+FreeBSD stick's, after a warm restart). So `stop` calls it only on a GPU where the trigger began a
+start: an attach without the trigger still writes nothing. Whether the trigger may stop such a
+controller is a separate decision. And a device node the kernel adopted is skipped at shutdown, so
+the trigger must check that its node is not one, above all on the GPU showing the firmware's
+picture.
 
