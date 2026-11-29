@@ -89,6 +89,34 @@ list is in both.
 | `sky1_udphyN` | `sky1_udphy0` for the PHY with `_UID` 3 | `sky1_udphy0` to `sky1_udphy3`, one for each PHY | As `komeda`. Name and description as the board's FreeBSD port has them. |
 | `sky1_syscon`N, `sky1_reset`N, `sky1_pinctrl`N, `scmi_shmem`N | Their own devices where FreeBSD has drivers (`sky1_pinctrl`, `scmi_shmem`) | Also nodes for the shared register windows (`sky1_syscon0` to `3`), the reset controllers (`sky1_reset0`, `1`), and the clock provider | Firmware dependencies the dependency graph must meet (rows above, and "Driver names" at the top). |
 
+### Devices the X870E's FreeBSD attaches and AbyssBSD's tree does not have
+
+Attached devices as plain `devinfo` lists them, stock 15.1 against AbyssBSD (`tests/corpus/x870e/`,
+2026-11-29; stock's NIC driver is the `realtek-re-kmod` port). **Deferred by the owner (2026-11-29)
+until work on a feature that needs them.**
+
+| FreeBSD's devices | AbyssBSD | What it is here, and why it can wait |
+|---|---|---|
+| `ubt0` | No driver | The MediaTek Bluetooth adapter: there is no Bluetooth stack. |
+| `intsmb0`, `smbus0` | No driver | The chipset's SMBus controller; stock lists nothing attached under it. |
+| `ig4iic0`, `ig4iic1`, `iicbus0`, `iicbus1` | No driver | The two Designware I2C controllers; the firmware lists two `ITE8800` (`PNP0CA0`) devices on one, which stock leaves unattached. |
+| `acpi_wmi0`, `acpi_wmi1` | No driver | The firmware's WMI interface; nothing on stock was seen using it. |
+| `pcm0` to `pcm10` | `hdac`, `hdacc` and `hdaa` attach (3 each); no `pcm` | Sound: M-D. |
+| `aesni0`, `cryptosoft0` | No driver | `crypto(9)`: M-Z. |
+| `smbios0`, `ram0`, `acpi_sysresource0` to `18` | No device nodes | As on the Orange Pi (above). |
+| `pci_link0` to `7` | No device | The PCI bridge reads an interrupt link's `_CRS` itself (`sys/acpi/src/pcib.rs`); it does not choose or set a link's interrupt (`_SRS`). |
+| `atdma0` | No driver | The ISA DMA controller. Not checked that nothing needs it. |
+| `acpi_syscontainer0` | No device | The container of the processor devices; the 24 processors are in the tree at stock's handles and units. |
+| `acpi_perf0` to `23` | No driver | `_PSS` frequency settings; this machine's frequency is `hwpstate_amd`'s (CPPC). |
+
+| What | FreeBSD | AbyssBSD |
+|---|---|---|
+| The CPU frequency driver | `hwpstate0` and `cpufreq0` | `hwpstate_amd0` to `23` (16.0-CURRENT's name for the class) and a `cpufreq` on each CPU |
+| `pcib24`, `pcib25` (two ASM4242 USB4 downstream ports) | No `pci` bus under them | An empty `pci` bus under each |
+| `amdsmn0`, `amdtemp0`, `amdsbwd0` | Modules, not loaded | Attached |
+| `drmn0`, `drmn1` | Not attached (no `drm-kmod` loaded) | Attached (native drivers, ADR-0025) |
+| `apei0` | Not attached (the machine has no `HEST` table) | The placeholder device, with nothing under it |
+
 ## CAM and the NVMe control devices
 
 | What | FreeBSD | AbyssBSD | Why |

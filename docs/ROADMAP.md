@@ -777,8 +777,9 @@ stock 15.1. Open:
   the buffer cache: 0.75, and `fs.ufs` 0.837. Mapped writes (`msync`) are still twice stock's cost in
   `fsx` itself. `p3` is bhyve's (it reads `vtbd1` and `nda0`): not run here.
 - **Exit:** the `x86_64-multiuser` scenario from the framebuffer and a USB keyboard alone; fsx with
-  `fsck_ffs` on the media NVMe; the device tree against FreeBSD's `devinfo`; every
-  suite so far within 2% of FreeBSD on the machine, P7's over its physical NIC.
+  `fsck_ffs` on the media NVMe; the device tree against FreeBSD's `devinfo`, each difference fixed or
+  recorded in compat-deviations; every suite so far within 2% of FreeBSD on the machine, P7's over its
+  physical NIC (`p3` and `syscall` as [ADR-0028](adr/0028-x870e-p10-exit-syscall-and-p3.md) decides).
 - **Exit status (2026-11-29, the kernel of `fd179a0`, `/boot/kernel/kernel` sha256 `aafceeb8…`):**
   - **Framebuffer and USB keyboard: met** (the owner's report, 2026-11-29; it had not been recorded): at the
     machine's screen and USB keyboard they have logged in as root, rebooted and shut down.
@@ -792,20 +793,8 @@ stock 15.1. Open:
   - **`devinfo` against stock** (`tests/corpus/x870e/`; attached devices as plain `devinfo` lists them:
     stock 243, AbyssBSD 220; matched by PCI address and ACPI handle with `devinfo -rv`): every PCI function
     and ACPI node with a handle that stock attaches a driver to is in AbyssBSD's tree, with the same driver
-    but for the NIC (`re0`, stock's `realtek-re-kmod` port; ours `rge0`) and those below. Open, each to be
-    fixed or entered in compat-deviations:
-    - No driver or device, with a reason already given for the Orange Pi: `smbios0`, `ram0`,
-      `acpi_sysresource` (19), `cryptosoft0`, and `aesni0` (`crypto(9)`, M-Z, as `armv8crypto`); `pcm0`-`10`
-      (sound, M-D; here `hdac`, `hdacc` and `hdaa` attach, 3 each).
-    - No reason recorded: `ubt0` (MediaTek Bluetooth); `intsmb0` and `smbus0`; `ig4iic0`-`1` and
-      `iicbus0`-`1`; `acpi_wmi0`-`1`; `atdma0`; `pci_link0`-`7`; `acpi_syscontainer0`; `acpi_perf0`-`23`.
-    - Names and shape: stock's `hwpstate0` and one `cpufreq0` are ours `hwpstate_amd0`-`23` and 24
-      `cpufreq` (16.0-CURRENT names the class `hwpstate_amd`); ours has an empty `pci` bus under `pcib24` and
-      `pcib25` (two ASM4242 USB4 downstream ports), which stock does not.
-    - Attached only in ours: `amdsmn0`, `amdtemp0`, `amdsbwd0` (modules on stock, not loaded), `drmn0`-`1`
-      (no `drm-kmod` loaded on stock), `apei0` (the driver is in stock's kernel and did not attach; why not
-      looked into).
-    - Not compared: resources.
+    but for the NIC (`re0`, stock's `realtek-re-kmod` port; ours `rge0`) and those below. The differences are in compat-deviations, deferred by the owner until a feature
+    needs them (2026-11-29). Resources were not compared. **Met.**
   - **CPU numbering (found and fixed 2026-11-29).** AbyssBSD numbered CPUs in the MADT's order: on this
     machine 0-11 the first thread of each of the 12 cores, 12-23 the second. FreeBSD/amd64 numbers them by
     APIC ID, the boot CPU's nodes rotated to the front at each level, so a core's two threads are neighbors
@@ -836,7 +825,7 @@ stock 15.1. Open:
     11-25). `p4`-`p7`, clocks measured: 15 of 16 components pass; **`syscall` fails, 1.043** (`getpid`, its
     only benchmark: AbyssBSD's runs 67.2, 67.2 and 60.8 ns, stock's 64.4, 64.1 and 64.6; the gate not
     rerun). Eight more runs in one later boot, unpinned, agreed within 2% (37.8-38.6 ns): the level does
-    not change from process to process; why a boot would set it is open. `p3` was not run here. All on one kernel.
+    not change from process to process; why a boot would set it is open. `p3` was not run here. All on one kernel. Both are decided by ADR-0028.
 
 ## Phase 11: Self-hosting and hardening = **v1.0 / Day 1 complete** (L)
 
