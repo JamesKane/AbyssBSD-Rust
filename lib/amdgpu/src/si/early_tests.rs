@@ -12,7 +12,7 @@ use std::string::String;
 use std::vec::Vec;
 
 use super::golden;
-use super::survey::Engines;
+use super::survey::{self, Engines};
 use crate::regs::Window;
 
 const BUSES: [u8; 2] = [2, 6];
@@ -183,5 +183,38 @@ fn the_golden_settings_replay_the_machine() {
         };
         // The first thing the reference's common setup writes.
         golden::apply(&replay, golden::tahiti());
+    }
+}
+
+/// What the power management replay is told because its trace did not log
+/// it: the chip's revision, and that the clock pins leave the timers on the
+/// BIOS's reference clock.
+#[test]
+fn the_replays_assumed_revision_and_timer_clock_are_the_machines() {
+    for bus in BUSES {
+        let state = firmware_state(bus);
+        if state.is_empty() {
+            return;
+        }
+        assert_eq!(
+            survey::revision(state[&survey::REVISION_STRAP]),
+            1,
+            "bus {bus}"
+        );
+        struct Pins(BTreeMap<u32, u32>);
+        impl Window for Pins {
+            fn read32(&self, offset: usize) -> u32 {
+                self.0[&u32::try_from(offset / 4).unwrap()]
+            }
+            fn write32(&self, offset: usize, _: u32) {
+                panic!("a write to {offset:#x} while reading the timer clock");
+            }
+        }
+        // Any reference: it comes back as it is.
+        assert_eq!(
+            super::state::timer_clock(&Pins(state), 2_700),
+            2_700,
+            "bus {bus}"
+        );
     }
 }

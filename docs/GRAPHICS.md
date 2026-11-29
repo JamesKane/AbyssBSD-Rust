@@ -2152,7 +2152,9 @@ boot unchanged.**
   `pcie_capability_read_word` refuses that offset and returns 0.)
 - `CB_CGTT_SCLK_CTRL` already `0x100`. But of the 41 golden entries `drmn` previews, the firmware
   had made only 9 on bus 2 and 10 on bus 6, so the first boot should report about 32 not yet made;
-- on bus 6, the firmware's picture on display controller 5.
+- on bus 6, the firmware's picture on display controller 5;
+- chip revision 1, and clock pins that leave the timers on the video BIOS's reference clock: what
+  the power management replay had to be told (18.16) is now measured.
 
 **The golden settings replay the machine in lockstep** on both GPUs: all 170, in order, reads and
 writes. With the set bits masked to the cleared ones, as newer chips do it, the replay fails. This
