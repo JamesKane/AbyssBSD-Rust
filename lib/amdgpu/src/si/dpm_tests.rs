@@ -255,15 +255,31 @@ fn a_refused_fan_start_does_not_stop_the_start() {
 }
 
 #[test]
-fn a_switch_with_displays_on_sends_nothing() {
+fn a_switch_with_a_display_names_its_controller() {
     on_model(1, |mac, design, model, hw| {
         let mut running = start(design, mac, hw).unwrap();
-        model.trace.borrow_mut().clear();
+        let soft = smc::Controller::new(model, hw.delay_us)
+            .tables()
+            .unwrap()
+            .soft_registers;
+        // The display controller's index and the two watermarks' words.
+        let [index, low, high] = [0xc4, 0xc8, 0xcc].map(|at| soft + at);
+        for word in [index, low, high] {
+            model.set_word(word, 0xdead_beef);
+        }
+        let heads = |count, controllers| Heads { count, controllers };
+        // None on: nothing is said.
+        design
+            .switch(hw, &mut running, &mac.plan(), heads(0, 0))
+            .unwrap();
+        assert_eq!(model.word(index), 0xdead_beef);
+        design
+            .switch(hw, &mut running, &mac.plan(), heads(1, 0b10_0100))
+            .unwrap();
         assert_eq!(
-            design.switch(hw, &mut running, &mac.plan(), 1),
-            Err(Error::DisplayWatermarks)
+            [index, low, high].map(|w| model.word(w)),
+            [2, 0xdead_beef, 0xdead_beef]
         );
-        assert_eq!(*model.trace.borrow(), []);
     });
 }
 
@@ -276,7 +292,9 @@ fn switch_messages(
     running: &mut Running,
 ) -> Vec<u32> {
     model.trace.borrow_mut().clear();
-    design.switch(hw, running, &mac.plan(), 0).unwrap();
+    design
+        .switch(hw, running, &mac.plan(), Heads::default())
+        .unwrap();
     messages(model)
 }
 
@@ -314,7 +332,7 @@ fn refused_disables_pass_and_a_refused_enable_stops_the_switch() {
         let estimate = Message::EnableThermalEstimation;
         model.refuse.set(Some(estimate as u32));
         assert_eq!(
-            design.switch(hw, &mut running, &mac.plan(), 0),
+            design.switch(hw, &mut running, &mac.plan(), Heads::default()),
             Err(Error::Controller(smc::Error::Refused(estimate, FAILED)))
         );
         model.refuse.set(None);

@@ -1885,10 +1885,7 @@ refused display notice or disable passes, and a refused long-term average is giv
 enable stops the switch. No test covers a board without engine spread spectrum or without a
 regulator-hot pin.
 
-**A switch with displays on is refused** (`Error::DisplayWatermarks`). The reference then also gives
-the controller the first display's watermarks in lines, which only a display driver can compute
-(S3), and neither GPU switched with a display on in the trace. The hardware trigger has to take this
-into account on the GPU that drives the monitor.
+**With displays on,** a switch also tells the controller the first one's index (18.20).
 
 **What the replay showed that the table tests did not:** the state table goes up with its power
 limits zero, which follow on their own; the controller's header words are read in another order;
@@ -1935,9 +1932,8 @@ inferred). The VFCT comparison needs the first capture's `acpi/` directory.
 `StartFanControl` and leaves the fan's mode alone. It also ignores a refusal of that message. The
 first version started fan control regardless, and its test asserted that.
 
-**Not yet used:** the second trace's platform-limit toggle (`si-smclog-limit.txt`, from line 22775
-on, including traffic outside the set-power-state marks). The shutdown path was not captured, so
-disable can only be tested against the model.
+The shutdown path was not captured, so disable can only be tested against the model. The
+platform-limit toggle is replayed (18.20).
 
 **Before the trigger,** besides what 18.16 leaves:
 
@@ -1955,4 +1951,22 @@ its levels as the top one: three at 650 MHz and 1370 MHz, 893 mV. With those lev
 and its level setting replay on both boots; with the state's levels unadjusted, the replay fails
 inside it. The replay makes the levels itself. Planning for video, and the decoder's own clocks
 (which the logging patch did not trace), are S5.
+
+### 18.20 S2d: the power limit, and a switch with the monitor on (2026-11-29)
+
+The second boot's longer trace replays to its end on both GPUs: the load, then the Mac's platform
+power limit put on and taken off. Each is a display update and a switch. With the limit on, the plan
+is the battery state with only its lowest level allowed, as the fork's change asks (this BIOS has
+no thermal state). With it off, all four levels are allowed again. On bus 6 both switches have the
+monitor on (its blank 461 µs, long enough to change the memory clock in).
+
+**A reference bug, followed as it behaves.** With a display on, `si_upload_smc_data` means to give
+the controller the first display's index and two watermarks. It writes the index, then compares
+`si_write_smc_soft_register`'s result with `PPSMC_Result_OK` (1). The helper returns 0 for success,
+so it returns early, and the watermarks are never written. The trace shows only the index write,
+and the driver writes only the index. So a switch with displays on needs no watermarks from a
+display driver, and the refusal 18.16 described is gone. Without the index write, the replay fails
+at it.
+
+What reads the limit (`asmc`'s `platform_limit`) and calls this is still to be wired.
 

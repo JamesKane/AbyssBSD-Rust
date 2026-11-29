@@ -99,6 +99,7 @@ const FAN_STATIC: u32 = 1;
 
 /// Soft registers (offsets from where the firmware keeps them).
 const SOFT_MEMORY_VOLTAGE_TIME: u32 = 0x60;
+const SOFT_DISPLAY_CONTROLLER: u32 = 0xc4;
 const SOFT_VOLTAGE_DELAY: u32 = 0x0c;
 const SOFT_ACPI_DELAY: u32 = 0x28;
 const SOFT_MEMORY_TIMEOUT: u32 = 0x00;
@@ -112,8 +113,6 @@ const DEFAULT_VOLTAGE_TIME_US: u64 = 1_000;
 pub enum Error {
     /// The controller already runs.
     AlreadyRunning,
-    /// A switch with displays on, whose watermarks are not computed yet.
-    DisplayWatermarks,
     /// The GPU names another memory module than the one prepared for.
     MemoryModule(u8),
     Controller(smc::Error),
@@ -589,9 +588,12 @@ impl<'a> Design<'a> {
     /// Switches to `plan`'s state. The controller is left held to its lowest
     /// level: [`Design::allow`] follows.
     ///
-    /// With displays on, the reference also gives the controller the first
-    /// one's watermarks, in lines. Nothing here computes them yet (stage S3)
-    /// and the trace has no such switch, so `displays` must be 0.
+    /// With displays on, the controller is also told the first one's index.
+    /// The reference means to give it that display's two watermarks as well,
+    /// but never does: its soft register write answers 0 for success, which
+    /// its caller (`si_upload_smc_data`) takes for a failure of the
+    /// controller's (`PPSMC_Result_OK` is 1), so it stops after the first.
+    /// The machine's trace shows that one write, and this does the same.
     ///
     /// # Errors
     ///
@@ -601,11 +603,8 @@ impl<'a> Design<'a> {
         hw: &Hardware<'_, B>,
         running: &mut Running,
         plan: &Plan,
-        displays: u32,
+        heads: Heads,
     ) -> Result<(), Error> {
-        if displays > 0 {
-            return Err(Error::DisplayWatermarks);
-        }
         let tables = running.tables;
         let count = u32::try_from(plan.levels.len()).unwrap_or(0);
         hw.controller().restrict_before_switch()?;
@@ -627,13 +626,19 @@ impl<'a> Design<'a> {
         hw.controller().halt()?;
         let (driver_state, threshold) =
             self.builder(true)
-                .driver_state(hw.registers, &plan.levels, displays)?;
+                .driver_state(hw.registers, &plan.levels, heads.count)?;
         hw.controller().write(
             tables.soft_registers + state::SOFT_WATERMARK_THRESHOLD,
             threshold / 512,
         )?;
         let at = u32::try_from(layout::DRIVER_STATE).unwrap_or(0);
         hw.controller().copy(tables.state + at, &driver_state)?;
+        if heads.count > 0 && heads.controllers != 0 {
+            hw.controller().write(
+                tables.soft_registers + SOFT_DISPLAY_CONTROLLER,
+                heads.controllers.trailing_zeros(),
+            )?;
+        }
         let clocks: Vec<u32> = plan.levels.iter().map(|l| l.memory.0).collect();
         let sets = running.registers_table.driver_sets(&clocks);
         let first =

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The AbyssBSD Project
 //! Power management run against the whole of the machine's trace, from its
-//! start to the last display update, in lockstep (needs `AMDGPU_SI_CAPTURE_DIR`, `AMDGPU_SI_VBIOS_DIR` and
+//! start to the last display update (and, where the capture has it, the power
+//! limit put on and taken off), in lockstep (needs `AMDGPU_SI_CAPTURE_DIR`, `AMDGPU_SI_VBIOS_DIR` and
 //! `AMDGPU_SI_FIRMWARE_DIR`): every register access must be the trace's next
 //! line. A read is answered with what the machine read; a write must be what
 //! the machine wrote.
@@ -91,8 +92,8 @@ struct Replay {
 }
 
 impl Replay {
-    fn read_file(dir: &str, bus: u8) -> Self {
-        let text = std::fs::read_to_string(std::format!("{dir}/si-smclog-load.txt")).unwrap();
+    fn read_file(path: &str, bus: u8) -> Self {
+        let text = std::fs::read_to_string(path).unwrap();
         let mut all: Vec<(u32, Vec<&str>)> = text
             .lines()
             .filter_map(|l| {
@@ -403,7 +404,16 @@ fn power_management_replays_the_machines_trace() {
         (2u8, "vbios-gpu0.rom", 0x2ad2),
         (6, "vbios-gpu1.rom", 0x2d12),
     ] {
-        let replay = Replay::read_file(&capture, bus);
+        // Where the capture has the power limit's test, its file: the load,
+        // then the limit put on and taken off.
+        let limit_file = std::format!("{capture}/si-smclog-limit.txt");
+        let with_limit = std::path::Path::new(&limit_file).exists();
+        let file_name = if with_limit {
+            limit_file
+        } else {
+            std::format!("{capture}/si-smclog-load.txt")
+        };
+        let replay = Replay::read_file(&file_name, bus);
         let image = Image::parse(std::fs::read(std::format!("{roms}/{rom}")).unwrap()).unwrap();
         let bins = LeakageVoltages::read(&image, &Leakage(fuse)).unwrap();
         let boot = BootDefaults::read(&image).unwrap();
@@ -457,7 +467,9 @@ fn power_management_replays_the_machines_trace() {
             interface: &interface,
         };
         let plan = policy::plan(&power, steps, Displays::Off, Heat::default()).unwrap();
-        design.switch(&hardware, &mut running, &plan, 0).unwrap();
+        design
+            .switch(&hardware, &mut running, &plan, Heads::default())
+            .unwrap();
         design.allow(&hardware, &running, plan.low_only).unwrap();
 
         // Then, to the end of the trace: the display updates, the thermal
@@ -481,19 +493,50 @@ fn power_management_replays_the_machines_trace() {
             // The driver's test of the video decoder, then back.
             let video = video_plan(&power);
             replay.reseed(BURST_TIME);
-            design.switch(&hardware, &mut running, &video, 0).unwrap();
+            design
+                .switch(&hardware, &mut running, &video, Heads::default())
+                .unwrap();
             design.allow(&hardware, &running, video.low_only).unwrap();
             design.renew_thermal_range(&hardware).unwrap();
             tell(none, 1);
             // Back to the first state, the activity accounting now on.
             replay.reseed(BURST_TIME);
-            design.switch(&hardware, &mut running, &plan, 0).unwrap();
+            design
+                .switch(&hardware, &mut running, &plan, Heads::default())
+                .unwrap();
             design.allow(&hardware, &running, plan.low_only).unwrap();
             tell(none, 43);
         } else {
             design.renew_thermal_range(&hardware).unwrap();
             tell(none, 8);
             tell(monitor, 131);
+        }
+        if with_limit {
+            let (heads, displays) = if bus == 6 {
+                // The monitor's vertical blank, long enough to change the
+                // memory clock in.
+                let on = Displays::On {
+                    count: 1,
+                    blank_us: 461,
+                };
+                (monitor, on)
+            } else {
+                (none, Displays::Off)
+            };
+            for platform_limit in [true, false] {
+                let heat = Heat {
+                    platform_limit,
+                    gpu_too_hot: false,
+                };
+                let plan = policy::plan(&power, steps, displays, heat).unwrap();
+                assert_eq!(plan.low_only, platform_limit);
+                tell(heads, 1);
+                replay.reseed(BURST_TIME);
+                design
+                    .switch(&hardware, &mut running, &plan, heads)
+                    .unwrap();
+                design.allow(&hardware, &running, plan.low_only).unwrap();
+            }
         }
         assert_eq!(replay.peek(), None, "bus {bus}: left over");
     }
