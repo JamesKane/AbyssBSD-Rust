@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use amdgpu::regs::Window;
 use amdgpu::si::powerplay::PowerPlay;
-use amdgpu::si::{Chip, Presence, survey};
+use amdgpu::si::{Chip, Presence, golden, survey};
 use amdgpu::vbios::{self, Image};
 use bus::AttachError;
 use vgapci::Aperture;
@@ -80,6 +80,22 @@ fn log_survey(bus: u8, registers: &Registers<'_>, log: &dyn Fn(core::fmt::Argume
     }
 }
 
+/// Logs which of the golden settings the firmware has not made, of those
+/// that can be previewed. Reads only.
+fn log_golden(registers: &Registers<'_>, log: &dyn Fn(core::fmt::Arguments<'_>)) {
+    let (differences, checked) = golden::preview(registers, golden::tahiti());
+    log(format_args!(
+        "golden settings: {} of {checked} previewed not yet made",
+        differences.len()
+    ));
+    for d in differences {
+        log(format_args!(
+            "golden {:x}: {:08x}, would be {:08x}",
+            d.register, d.now, d.would_be
+        ));
+    }
+}
+
 /// The PCI Express capability's ID, and its link status register's offset
 /// in it.
 const EXPRESS_CAPABILITY: u8 = 0x10;
@@ -132,6 +148,7 @@ pub(crate) fn identify(
     ));
     if powered {
         log_survey(gpu.pci().function.addr.bus, &registers, log);
+        log_golden(&registers, log);
         log_link(gpu, log);
     }
     // The BIOS is only decoded: running its tables waits for the driver.

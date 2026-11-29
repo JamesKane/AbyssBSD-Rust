@@ -2032,7 +2032,7 @@ management, so none of it is in the trace.
 | Device setup | `asic_init` only if the memory size reads 0; no reset (`si_need_reset_on_init` is false) | **Skip**, as the reference does on the Mac. An unposted GPU is already refused. |
 | Common: revision | read from `CC_DRM_ID_STRAPS` | **Do:** `drmn` gives `Design` the surveyed revision. |
 | Common: `si_fix_pci_max_read_req_size` | PCIe read request size | **Skip:** DMA only; bus mastering stays off. |
-| Common: golden registers | four tables, 170 register patches (36 general, 7 run list, 126 clock gating, 1 more) | **Port before the trigger,** with the run list controller, each table in its order. |
+| Common: golden registers | four tables, 170 register patches (36 general, 7 run list, 126 clock gating, 1 more) | **Done:** `si::golden` (18.23). |
 | Common: `si_pcie_gen3_enable` | retrains the link; returns early at 8 GT/s | **Skip, and require it:** refuse to start unless the link is at 8 GT/s (see below). |
 | Common: `si_program_aspm` | PCIe link power saving, with some clock settings | **Skip** (see below). |
 | Memory controller: `mc_program`, `gart_enable` | CPU and GPU address maps, VGA, translation tables | **Skip** until S4. |
@@ -2040,7 +2040,7 @@ management, so none of it is in the trace.
 | Power management's software setup | `si_dpm_init`: the trace's lines 1 to 5, a check that matters only to device `0x6819`; the link's speed | **Skip** the check. The speed comes from the PCIe capability's link status, a plain read. |
 | Interrupt handler | interrupt ring, bus mastering, interrupts on | **Skip:** heat is polled (S4 adds interrupts). With bus mastering off the GPU cannot write a ring. `EnableThermalInterrupt` is still sent, as traced. |
 | Graphics: `constants_init`, command processor | tiling and shader setup, rings | **Skip** until S4. |
-| Graphics: run list controller (`rlc.resume`) | stops and resets it, loads `tahiti_rlc.bin`, starts it | **Port before the trigger** (see below). |
+| Graphics: run list controller (`rlc.resume`) | stops and resets it, writes two GPU memory addresses, loads `tahiti_rlc.bin`, starts it | **Skip** until S4 (see below). |
 | DMA | its rings | **Skip** until S4. |
 | `si_dpm_setup_asic` | clock registers, `STATIC_PM_EN` (trace lines 6 to 22) | **Done:** `dpm::set_up`. |
 
@@ -2058,18 +2058,19 @@ has limits: writes through computed addresses (the HDP loop), the controller's i
 the PCIe port space are not in it, and **a shared register is not the only way to depend** on a
 step.
 
-**The golden tables and the run list controller go together.** The 7-entry table sets the
-controller up, and the clock gating table sets four of its registers (`RLC_CGTT_MGCG_OVERRIDE`,
-`CGTT_RLC_CLK_CTRL`, `RLC_GCPM_GENERAL_3`, `RLC_CGCG_CGLS_CTRL`). The reference never has the
-tables applied with the controller stopped when power management starts. The tables are sequences,
-not sets: `GRBM_GFX_INDEX`, which chooses the units the following writes reach, is written twice.
-`si_dpm.c` names none of the controller's registers, but the MIT `radeon` driver, which drives the
-same chips, says **"DPM requires the RLC"** (`radeon_pm.c`, in the case that covers Tahiti) and
-does without dynamic power management when the controller's firmware is missing. What that line
-checks is the firmware's presence, not that the controller runs. It is still the best evidence
-there is, and the reference's order agrees. So the loading is ported with the tables: golden tables,
-then the controller, then power management. It is ported whatever the survey finds, since the
-reference stops and reloads a running one.
+**The run list controller is not needed to start (corrected).** An earlier version of this section
+tied it to the golden tables and required porting it. That was wrong. It rested on the MIT `radeon`
+driver's comment "DPM requires the RLC" (`radeon_pm.c`), which only checks that the controller's
+firmware file is there. The order `radeon` runs in says otherwise. `si_init` writes the golden
+registers, then calls `radeon_pm_init`, which for dynamic power management runs `si_dpm_setup_asic`
+and enables it there and then (`radeon_pm_init_dpm`). Only afterwards does `si_startup` load the run
+list controller. Neither `radeon`'s Southern Islands power management nor amdgpu's `si_dpm.c` uses
+the controller. (`r600_dpm.c` has a function that asks it something; the Southern Islands code does
+not call it.) So `radeon` starts power management on these chips with the golden values set and the
+controller as the firmware left it. amdgpu's order, with the controller already running, is the one
+the captures come from. So this driver follows `radeon` on this point, and loading the controller
+waits for S4, with the GPU memory its two buffers need. `radeon` also loads the memory
+controller's firmware inside `si_dpm_setup_asic`, which keeps the memory engine's check below.
 
 **The link.** `si_pcie_gen3_enable` logs "enabling PCIE gen 3 link speeds" before every path that
 retrains, and "already enabled" when it returns early at 8 GT/s. Neither capture's messages (which
@@ -2085,7 +2086,39 @@ it does not, the loader is ported too.
 value; one register of 126, so not proof of the table) and the link's speed. The reference read the
 first four as part of the steps above, and none has been read on the Mac under AbyssBSD.
 
-**So the trigger needs:** the golden tables and the run list controller's loading ported; and
-checks that the memory engine runs and is trained, that the link is at 8 GT/s and that the interrupt
-ring is off (`enable` unmasks the thermal interrupt, and nothing here handles one). A check whose
-registers read all ones has not been read, and refuses.
+**So the trigger needs:** the golden settings applied before `set_up`; and checks that the memory
+engine runs and is trained, that the link is at 8 GT/s and that the interrupt ring is off (`enable`
+unmasks the thermal interrupt, and nothing here handles one). A check whose registers read all ones
+has not been read, and refuses.
+
+### 18.23 S2d: the golden settings (2026-11-29)
+
+`si::golden` writes Tahiti's four tables in the reference's order
+(`si_init_golden_registers`). `si::golden_tables` is generated from `si.c`. An entry that clears
+every bit writes the register without reading it. Any other entry reads, clears its bits and sets
+its value, **unmasked**, as the reference does for chips of this age: two entries of the general
+table set bits they do not clear. `apply` is to be called before `dpm::set_up`. Nothing calls it
+yet.
+
+**Checked:**
+
+- the names resolve as `radeon`'s copy of the tables gives them in raw addresses. The 126 clock
+  gating entries and the one-entry table are identical to `radeon`'s, in order. In the other two
+  tables the differences are entries only amdgpu has (one general register, four more of the
+  virtual memory block's, and `GB_ADDR_CONFIG`) and four wider or narrower masks on the same
+  registers and values. This driver takes amdgpu's;
+- on a model register file, the rule, the order and the unit selection (`GRBM_GFX_INDEX`) left
+  reaching every unit;
+- of the tables' registers the trace reads one, `CB_CGTT_SCLK_CTRL`, and it held the table's value
+  on both GPUs.
+
+**No capture covers the writes themselves,** so they are the one part of the start not compared with
+the machine. A capture logging every register access from the common block's hardware
+initialisation would cover them, and would show the memory engine as the firmware left it. It needs
+another cold boot with an extended logging patch.
+
+**At attach,** `drmn` logs which of the settings the firmware has not made. It previews only the
+entries that change part of a register. The reference reads exactly those, as the firmware left
+them. It never reads the others, most of the clock gating table, and nothing shows that reading
+them is safe.
+

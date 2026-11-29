@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: MIT
+// Copyright 2015 Advanced Micro Devices, Inc.
+// Copyright (c) 2026 The AbyssBSD Project
+//! The "golden" register settings: the fixed values AMD sets in a GPU before
+//! anything else is started (`si_init_golden_registers`, which the common
+//! block's hardware initialisation runs first). They come before power
+//! management: [`apply`] is to be called before
+//! [`super::dpm::set_up`].
+//!
+//! The tables are [`super::golden_tables`]; nothing in the machine's trace
+//! covers them, since the logging patch traced power management only.
+
+use alloc::vec::Vec;
+
+use super::golden_tables::{CLOCK_GATING, GENERAL, GENERAL_2, RUN_LIST};
+use crate::regs::Window;
+
+/// One setting: a register, the bits cleared and the bits then set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The register's dword index.
+    pub register: u32,
+    pub clear: u32,
+    pub set: u32,
+}
+
+/// An entry that clears every bit writes the whole register.
+const WHOLE: u32 = u32::MAX;
+
+impl Entry {
+    pub(super) const fn new(register: u32, clear: u32, set: u32) -> Self {
+        Self {
+            register,
+            clear,
+            set,
+        }
+    }
+
+    /// What the register holding `now` is to hold. As the reference does for
+    /// chips of this age, the bits set are not limited to those cleared: a
+    /// few entries set more.
+    fn value(self, now: u32) -> u32 {
+        (now & !self.clear) | self.set
+    }
+
+    fn offset(self) -> usize {
+        self.register as usize * 4
+    }
+}
+
+/// Tahiti's settings, in the order the reference writes them.
+pub fn tahiti() -> impl Iterator<Item = Entry> {
+    GENERAL
+        .into_iter()
+        .chain(RUN_LIST)
+        .chain(CLOCK_GATING)
+        .chain(GENERAL_2)
+}
+
+/// Writes `entries`, in order. A register written whole is not read first.
+pub fn apply(registers: &dyn Window, entries: impl Iterator<Item = Entry>) {
+    for entry in entries {
+        let now = if entry.clear == WHOLE {
+            0
+        } else {
+            registers.read32(entry.offset())
+        };
+        registers.write32(entry.offset(), entry.value(now));
+    }
+}
+
+/// A setting a GPU does not hold yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Difference {
+    pub register: u32,
+    pub now: u32,
+    pub would_be: u32,
+}
+
+/// What [`apply`] would change, writing nothing, for the log: only of the
+/// entries that change part of a register. The reference reads exactly those
+/// registers, as the firmware left them; it never reads the others, and
+/// nothing shows that reading them is safe. Also how many entries that is.
+#[must_use]
+pub fn preview(
+    registers: &dyn Window,
+    entries: impl Iterator<Item = Entry>,
+) -> (Vec<Difference>, usize) {
+    let mut checked = 0;
+    let differences = entries
+        .filter(|e| e.clear != WHOLE)
+        .filter_map(|entry| {
+            checked += 1;
+            let now = registers.read32(entry.offset());
+            let would_be = entry.value(now);
+            (would_be != now).then_some(Difference {
+                register: entry.register,
+                now,
+                would_be,
+            })
+        })
+        .collect();
+    (differences, checked)
+}
+
+#[cfg(test)]
+mod tests {
+    use core::cell::RefCell;
+
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    /// Chooses which units the writes after it reach.
+    const UNIT_SELECT: u32 = 0x200b;
+    /// Every shader engine, shader array and instance.
+    const EVERY_UNIT: u32 = 0xe000_0000;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Access {
+        Read(u32),
+        Write(u32, u32),
+    }
+
+    /// Registers that all start as `fill`, and what was done to them.
+    struct Registers {
+        fill: u32,
+        values: RefCell<BTreeMap<u32, u32>>,
+        done: RefCell<Vec<Access>>,
+    }
+
+    impl Registers {
+        fn new(fill: u32) -> Self {
+            Self {
+                fill,
+                values: RefCell::default(),
+                done: RefCell::default(),
+            }
+        }
+        fn value(&self, register: u32) -> u32 {
+            *self.values.borrow().get(&register).unwrap_or(&self.fill)
+        }
+    }
+
+    impl Window for Registers {
+        fn read32(&self, offset: usize) -> u32 {
+            let register = u32::try_from(offset / 4).unwrap();
+            self.done.borrow_mut().push(Access::Read(register));
+            self.value(register)
+        }
+        fn write32(&self, offset: usize, value: u32) {
+            let register = u32::try_from(offset / 4).unwrap();
+            self.done.borrow_mut().push(Access::Write(register, value));
+            self.values.borrow_mut().insert(register, value);
+        }
+    }
+
+    #[test]
+    fn a_whole_register_is_written_unread_and_a_part_keeps_the_rest() {
+        let registers = Registers::new(0xaaaa_aaaa);
+        let entries = [
+            Entry::new(1, WHOLE, 0x1234),
+            Entry::new(2, 0x0000_ff00, 0x0000_1100),
+            // Bits set beyond the bits cleared are set all the same.
+            Entry::new(3, 0x0000_0200, 0x0000_02fb),
+        ];
+        apply(&registers, entries.into_iter());
+        assert_eq!(
+            *registers.done.borrow(),
+            [
+                Access::Write(1, 0x1234),
+                Access::Read(2),
+                Access::Write(2, 0xaaaa_11aa),
+                Access::Read(3),
+                Access::Write(3, 0xaaaa_aafb),
+            ]
+        );
+    }
+
+    #[test]
+    fn tahitis_tables_are_written_whole_and_in_order() {
+        assert_eq!(
+            [
+                GENERAL.len(),
+                RUN_LIST.len(),
+                CLOCK_GATING.len(),
+                GENERAL_2.len()
+            ],
+            [36, 7, 126, 1]
+        );
+        // Two of the general table's entries set bits they do not clear.
+        for at in [25, 32] {
+            assert_ne!(GENERAL[at].set & !GENERAL[at].clear, 0, "entry {at}");
+        }
+        let registers = Registers::new(0);
+        apply(&registers, tahiti());
+        let written: Vec<u32> = registers
+            .done
+            .borrow()
+            .iter()
+            .filter_map(|a| match a {
+                Access::Write(r, _) => Some(*r),
+                Access::Read(_) => None,
+            })
+            .collect();
+        assert!(written.iter().copied().eq(tahiti().map(|e| e.register)));
+        // The unit selection is left reaching every unit.
+        assert_eq!(registers.value(UNIT_SELECT), EVERY_UNIT);
+    }
+
+    #[test]
+    fn the_preview_reads_only_the_partial_entries_and_writes_nothing() {
+        let registers = Registers::new(0);
+        let (differences, checked) = preview(&registers, tahiti());
+        let partial: Vec<Access> = tahiti()
+            .filter(|e| e.clear != WHOLE)
+            .map(|e| Access::Read(e.register))
+            .collect();
+        assert_eq!(*registers.done.borrow(), partial);
+        assert_eq!(checked, partial.len());
+        assert!(!differences.is_empty() && differences.len() <= checked);
+        // Once applied, nothing is left to change.
+        apply(&registers, tahiti());
+        assert_eq!(preview(&registers, tahiti()).0, []);
+    }
+}

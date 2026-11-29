@@ -19,6 +19,7 @@ use super::arbitration;
 use super::clocks::{self, ClockRegisters, Clocks, MemorySettings};
 use super::estimation;
 use super::firmware_info::BootDefaults;
+use super::golden;
 use super::memory_registers::{self, MemoryRegisters};
 use super::policy::{self, Displays, Heat, VoltageSteps};
 use super::powerplay::PowerPlay;
@@ -1035,4 +1036,22 @@ fn a_logged_survey_matches_the_machines_first_reads() {
         }
     }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+#[test]
+fn the_one_golden_register_the_machine_read_held_its_setting() {
+    let Ok(dir) = std::env::var("AMDGPU_SI_CAPTURE_DIR") else {
+        return;
+    };
+    for (bus, _) in GPUS {
+        let trace = Trace::read(&dir, bus);
+        // Of the golden tables' registers, the trace touches just one: the
+        // reference had set it before power management read it.
+        let read: Vec<(u32, u32)> = golden::tahiti()
+            .filter_map(|e| trace.first(e.register).map(|v| (e.register, v)))
+            .collect();
+        let entry = golden::tahiti().find(|e| e.register == 0x2698).unwrap();
+        assert_eq!(read, [(0x2698, entry.set)], "bus {bus}");
+        assert_eq!(entry.clear, u32::MAX);
+    }
 }
