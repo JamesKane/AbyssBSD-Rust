@@ -777,17 +777,18 @@ stock 15.1. Open:
   the buffer cache: 0.75, and `fs.ufs` 0.837. Mapped writes (`msync`) are still twice stock's cost in
   `fsx` itself. `p3` is bhyve's (it reads `vtbd1` and `nda0`): not run here.
 - **Exit:** the `x86_64-multiuser` scenario from the framebuffer and a USB keyboard alone; fsx with
-  `fsck_ffs` on the media NVMe and a USB disk; the device tree against FreeBSD's `devinfo`; every
+  `fsck_ffs` on the media NVMe; the device tree against FreeBSD's `devinfo`; every
   suite so far within 2% of FreeBSD on the machine, P7's over its physical NIC.
 - **Exit status (2026-11-29, the kernel of `fd179a0`, `/boot/kernel/kernel` sha256 `aafceeb8…`):**
-  - **Framebuffer and USB keyboard:** the owner reports that it already works on the machine; it had not
-    been recorded. Not yet recorded: whether the `x86_64-multiuser` scenario's steps were run there.
+  - **Framebuffer and USB keyboard: met** (the owner's report, 2026-11-29; it had not been recorded): at the
+    machine's screen and USB keyboard they have logged in as root, rebooted and shut down.
   - **fsx and `fsck_ffs`, NVMe: passed.** A new UFS2 with soft updates on the media disk's scratch partition
     (`nda1p6`), FreeBSD's `fsx`, 12 runs, all `A-OK`: seeds 1-4 in turn, `-N 100000`; seeds 5-8 at once,
     `-N 50000 -l 16777216 -o 131072`; seeds 9-12 at once, `-N 50000 -l 4194304 -c 100 -i 100`. 800,000
     operations, 21 s, no new kernel messages. `fsck_ffs -f -n` then found nothing, under AbyssBSD and again
     under stock 15.1, which also found the root (`abyssroot`, unmounted) clean.
-  - **fsx and `fsck_ffs`, USB disk:** not run; needs a disk whose contents may be destroyed.
+  - **fsx and `fsck_ffs`, USB disk: deferred** and taken out of the exit (the owner, 2026-11-29). Not run
+    on the machine.
   - **`devinfo` against stock** (`tests/corpus/x870e/`; attached devices as plain `devinfo` lists them:
     stock 243, AbyssBSD 220; matched by PCI address and ACPI handle with `devinfo -rv`): every PCI function
     and ACPI node with a handle that stock attaches a driver to is in AbyssBSD's tree, with the same driver
