@@ -137,7 +137,26 @@ impl vfs::devices::Registry for TestDevfs {
     }
 }
 
+/// One test at a time has the mock kernel: its user memory (at fixed
+/// addresses), descriptor tables and timers, and the crate's list of cards
+/// (which a panic walks) are shared. Held until the test's thread ends.
+fn take_turn() {
+    static TURN: Mutex<()> = Mutex::new(());
+    std::thread_local! {
+        static HELD: std::cell::OnceCell<std::sync::MutexGuard<'static, ()>> =
+            const { std::cell::OnceCell::new() };
+    }
+    HELD.with(|held| {
+        held.get_or_init(|| {
+            // A test that failed holding it does not fail the rest.
+            TURN.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+    });
+}
+
 fn setup() {
+    take_turn();
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let arena: &'static Arena = Box::leak(Box::new(Arena(Mutex::new(std::vec![0; 1 << 16]))));
