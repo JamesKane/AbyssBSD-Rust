@@ -20,6 +20,7 @@ use super::firmware_info::BootDefaults;
 use super::policy::{self, Displays, Heat, VoltageSteps};
 use super::powerplay::PowerPlay;
 use super::smc::{indirect, reg};
+use super::state::{self, Board, Builder};
 use super::tables::{self, PowerLimits, StateTable, VoltageTables, layout};
 use super::voltage::{LeakageVoltages, Millivolts};
 use super::voltage_objects::VoltageObjects;
@@ -420,5 +421,118 @@ fn the_engine_clock_table_is_what_the_machine_wrote() {
         let theirs = bytes(&memory, ENGINE_TABLE, ours.len());
         let wrong = ours.iter().zip(&theirs).position(|(a, b)| a != b);
         assert_eq!(wrong, None, "bus {}: first difference", gpu.bus);
+    }
+}
+
+/// The controller's soft registers, as the firmware's header names them.
+const SOFT_REGISTERS: u32 = 0x1_de50;
+
+/// What the running GPU said: its clock and memory registers as first read.
+/// The clock pins are read by code the trace does not cover; the machine's own
+/// sample registers (0x6978, from a 27 MHz clock) say they leave the
+/// reference as it is. Its PCI Express link was at 8 GT/s.
+fn board(gpu: &Gpu, clocks: &Clocks<'_>) -> Board {
+    Board {
+        clocks: ClockRegisters::read(&gpu.trace.window()),
+        memory: MemorySettings::read(&gpu.trace.window()),
+        timer_clock: clocks.reference.core,
+        pcie_speed: 2,
+    }
+}
+
+/// The first place `ours` differs from `theirs`, with both words there.
+fn first_difference(ours: &[u8], theirs: &[u8]) -> Option<(usize, u8, u8)> {
+    assert_eq!(ours.len(), theirs.len());
+    (0..ours.len())
+        .find(|i| ours[*i] != theirs[*i])
+        .map(|i| (i, ours[i], theirs[i]))
+}
+
+#[test]
+fn the_whole_state_table_at_the_start_is_what_the_machine_wrote() {
+    let Some(gpus) = gpus() else {
+        return;
+    };
+    for gpu in gpus {
+        let clocks = Clocks::new(&gpu.image).unwrap();
+        let builder = Builder {
+            power: &gpu.power,
+            voltages: &gpu.voltages,
+            clocks: &clocks,
+            board: board(&gpu, &clocks),
+            boot: BootDefaults::read(&gpu.image).unwrap(),
+        };
+        let ours = builder.initial_table().unwrap();
+        let memory = gpu.trace.memory_at("enable end", 0);
+        let theirs = bytes(&memory, STATE_TABLE, layout::STATE_TABLE);
+        assert_eq!(
+            first_difference(&ours.0, &theirs),
+            None,
+            "bus {}: (offset, ours, theirs)",
+            gpu.bus
+        );
+        // The regulator-hot pin, in its soft register.
+        let pin = bytes(&memory, SOFT_REGISTERS + state::SOFT_REGULATOR_HOT_PIN, 4);
+        assert_eq!(
+            pin,
+            builder.regulator_hot_pin().unwrap().to_be_bytes(),
+            "bus {}",
+            gpu.bus
+        );
+    }
+}
+
+/// The whole of each GPU's first driver state: every byte of its header and
+/// levels.
+#[test]
+fn the_whole_first_driver_state_is_what_the_machine_wrote() {
+    let Some(gpus) = gpus() else {
+        return;
+    };
+    for gpu in gpus {
+        let clocks = Clocks::new(&gpu.image).unwrap();
+        let builder = Builder {
+            power: &gpu.power,
+            voltages: &gpu.voltages,
+            clocks: &clocks,
+            board: board(&gpu, &clocks),
+            boot: BootDefaults::read(&gpu.image).unwrap(),
+        };
+        let displays = if gpu.bus == 6 {
+            Displays::On {
+                count: 1,
+                blank_us: 461,
+            }
+        } else {
+            Displays::Off
+        };
+        let pins = |t: &super::voltage_objects::PinTable| {
+            t.settings.iter().map(|s| s.level).collect::<Vec<_>>()
+        };
+        let (core, interface) = (pins(&gpu.voltages.core), pins(&gpu.voltages.interface));
+        let steps = VoltageSteps {
+            core: &core,
+            interface: &interface,
+        };
+        let plan = policy::plan(&gpu.power, steps, displays, Heat::default()).unwrap();
+        let (ours, threshold) = builder
+            .driver_state(&plan.levels, u32::from(gpu.bus == 6))
+            .unwrap();
+        let memory = gpu.trace.memory_at("set power state end", 0);
+        let at = STATE_TABLE + u32::try_from(layout::DRIVER_STATE).unwrap();
+        let theirs = bytes(&memory, at, ours.len());
+        assert_eq!(
+            first_difference(&ours, &theirs),
+            None,
+            "bus {}: (offset, ours, theirs)",
+            gpu.bus
+        );
+        let watermark = bytes(&memory, SOFT_REGISTERS + state::SOFT_WATERMARK_THRESHOLD, 4);
+        assert_eq!(
+            watermark,
+            (threshold / 512).to_be_bytes(),
+            "bus {}",
+            gpu.bus
+        );
     }
 }

@@ -183,6 +183,24 @@ impl VoltageTables {
         }
     }
 
+    /// The core voltage's first step at or above `voltage`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoStep`].
+    pub fn core_value(&self, voltage: Millivolts) -> Result<VoltageValue, Error> {
+        step(&self.core, Rail::Vddc, voltage)
+    }
+
+    /// The memory voltage's first step at or above `voltage`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoStep`].
+    pub fn memory_value(&self, voltage: Millivolts) -> Result<VoltageValue, Error> {
+        step(&self.memory, Rail::Mvddc, voltage)
+    }
+
     /// A level's voltages.
     ///
     /// # Errors
@@ -219,7 +237,7 @@ impl VoltageTables {
 /// table's, for the row of the core-voltage table that matches it. A voltage
 /// with no row of its own takes the first row above it. So the D700's 881 mV
 /// level, whose rows say 880, takes the 893 mV row's.
-fn standard_voltage(power: &PowerPlay<Millivolts>, core: VoltageValue) -> Millivolts {
+pub fn standard_voltage(power: &PowerPlay<Millivolts>, core: VoltageValue) -> Millivolts {
     let value = Millivolts(core.millivolts);
     let leakage = &power.cac_leakage;
     if leakage.is_empty() {

@@ -1746,3 +1746,25 @@ strobe mode, flags and delay-locked loops; and the 256-entry engine clock table.
 first state switch, and all 2048 bytes of the engine clock table, on both GPUs. Two deliberately
 broken builds failed those tests.
 
+### 18.12 S2c: whole levels and the state table (2026-11-29)
+
+**`si::state`** lays out whole levels (activity thresholds and timers, clocks, voltages,
+throttling, containment) and builds the **initial state table** (flags, voltages, limits, the
+initial, ACPI and ultra-low-voltage states and the initial one again as the driver state) and each
+**driver state** a switch uploads, with the display watermark threshold and the regulator-hot pin
+that go in soft registers.
+
+**Checked against the trace, on both GPUs:** all 3012 bytes of the state table as it stands when
+power management has started, every byte of the first driver state switched to (four levels), and
+both soft registers. Before the activity thresholds' formula was corrected (a missing factor of
+100), the driver state's test failed at the first level.
+
+**What the tests are given, not read:** the activity timers' clock (the clock pins are read by
+code the trace does not cover; the machine's own timer words say the 27 MHz reference is used
+as is) and the PCI Express speed (8 GT/s, as the capture's `pciconf` shows; `drmn` must read it
+on the machine). The registers come from the trace's first reads.
+
+**Left in S2c:** the memory arbitration timing table and memory register table (table 63 and the
+video BIOS's memory register data), and the controller's power estimation tables (leakage, thermal
+estimation, throttling configuration). With S2d, the switch sequence and the fan table question.
+

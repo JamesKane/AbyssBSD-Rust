@@ -25,6 +25,7 @@ pub mod firmware_info;
 pub mod policy;
 pub mod powerplay;
 pub mod smc;
+pub mod state;
 pub mod tables;
 pub mod voltage;
 pub mod voltage_objects;
