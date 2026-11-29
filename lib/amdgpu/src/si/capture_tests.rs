@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::string::String;
 use std::vec::Vec;
 
+use super::clocks::{self, ClockRegisters, Clocks, MemorySettings};
 use super::firmware_info::BootDefaults;
 use super::policy::{self, Displays, Heat, VoltageSteps};
 use super::powerplay::PowerPlay;
@@ -92,6 +93,21 @@ impl Trace {
             .unwrap()
     }
 
+    /// What the register at dword `index` read the first time.
+    fn first(&self, index: u32) -> Option<u32> {
+        self.0.iter().find_map(|a| match a {
+            Access::Read(r, v) if *r == index => Some(*v),
+            _ => None,
+        })
+    }
+
+    /// The registers as a window for [`ClockRegisters::read`] and
+    /// [`MemorySettings::read`]: each register's first value; one never read
+    /// reads zero.
+    fn window(&self) -> FirstValues<'_> {
+        FirstValues(self)
+    }
+
     /// The controller's memory at the `nth` (from 0) mark `mark`: every word
     /// written through the index and data pair by then.
     fn memory_at(&self, mark: &str, nth: usize) -> BTreeMap<u32, u32> {
@@ -121,6 +137,23 @@ impl Trace {
         }
         panic!("no mark {mark} number {nth}");
     }
+}
+
+struct FirstValues<'a>(&'a Trace);
+
+impl crate::regs::Window for FirstValues<'_> {
+    fn read32(&self, offset: usize) -> u32 {
+        let index = u32::try_from(offset / 4).unwrap();
+        self.0.first(index).unwrap_or(0)
+    }
+    fn write32(&self, offset: usize, _: u32) {
+        panic!("a snapshot wrote {offset:#x}");
+    }
+}
+
+/// Big-endian bytes of `words`.
+fn big_endian(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|w| w.to_be_bytes()).collect()
 }
 
 /// `length` bytes of the controller's memory from `at`, as it holds them
@@ -324,5 +357,68 @@ fn the_first_switchs_levels_are_what_this_code_plans_and_writes() {
                 gpu.bus
             );
         }
+    }
+}
+
+/// The engine clock table, as each GPU's controller was given it.
+const ENGINE_TABLE: u32 = 0x1_df94;
+
+#[test]
+fn the_clock_registers_were_all_read_before_anything_changed() {
+    let Some(gpus) = gpus() else {
+        return;
+    };
+    for gpu in gpus {
+        for index in ClockRegisters::INDICES {
+            assert!(gpu.trace.first(*index).is_some(), "{index:#x}");
+        }
+    }
+}
+
+#[test]
+fn every_levels_clocks_and_memory_mode_are_what_the_machine_wrote() {
+    let Some(gpus) = gpus() else {
+        return;
+    };
+    for gpu in gpus {
+        let clocks = Clocks::new(&gpu.image).unwrap();
+        let registers = ClockRegisters::read(&gpu.trace.window());
+        let settings = MemorySettings::read(&gpu.trace.window());
+        let displays = u32::from(gpu.bus == 6);
+        let memory = gpu.trace.memory_at("set power state end", 0);
+        let count = usize::from(bytes(&memory, STATE_TABLE + 641, 1)[0]);
+        for i in 0..count {
+            let at =
+                STATE_TABLE + u32::try_from(layout::DRIVER_LEVELS + layout::LEVEL * i).unwrap();
+            let theirs = bytes(&memory, at, layout::LEVEL);
+            let word = |o: usize| u32::from_be_bytes(theirs[o..o + 4].try_into().unwrap());
+            let (engine_clock, memory_clock) = (word(40), word(80));
+            let what = std::format!("bus {}, level {i}", gpu.bus);
+
+            let engine = clocks.engine(&registers, engine_clock).unwrap();
+            assert_eq!(theirs[16..44], big_endian(&engine.0), "{what} engine");
+            let mode = clocks::memory_mode(&settings, memory_clock, displays);
+            // The strobe byte and the memory flags.
+            assert_eq!(theirs[5..7], [mode.strobe, mode.flags], "{what} mode");
+            let memory_words = clocks.memory(&registers, memory_clock, mode).unwrap();
+            assert_eq!(theirs[44..84], big_endian(&memory_words.0), "{what} memory");
+        }
+    }
+}
+
+#[test]
+fn the_engine_clock_table_is_what_the_machine_wrote() {
+    let Some(gpus) = gpus() else {
+        return;
+    };
+    for gpu in gpus {
+        let clocks = Clocks::new(&gpu.image).unwrap();
+        let registers = ClockRegisters::read(&gpu.trace.window());
+        let ours = clocks.engine_table(&registers).unwrap();
+        assert_eq!(ours.len(), 2048);
+        let memory = gpu.trace.memory_at("enable end", 0);
+        let theirs = bytes(&memory, ENGINE_TABLE, ours.len());
+        let wrong = ours.iter().zip(&theirs).position(|(a, b)| a != b);
+        assert_eq!(wrong, None, "bus {}: first difference", gpu.bus);
     }
 }

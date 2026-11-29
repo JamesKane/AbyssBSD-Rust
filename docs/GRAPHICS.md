@@ -1733,3 +1733,16 @@ nor anything of the power limit, thermal or disable paths. No load was run.
 - Bus 2 was also switched to a three-level 650 MHz state and back, probably for its video decoder
   (bus 6's failed to start, as always).
 
+### 18.11 S2c: the clocks (2026-11-29)
+
+**`si::clocks`.** The engine clock's loop words from `ComputeMemoryEnginePLL` and the memory
+clock's from `ComputeMemoryClockParam` (both only calculate: the code refuses a divider table that
+touches hardware), each starting from the clock registers as they were before power management;
+spread spectrum from `ASIC_InternalSS_Info` (format 3; both clocks are spread on the D700, so the
+Mac Pro thermal specification's "run without spread spectrum" does not apply here); the memory's
+strobe mode, flags and delay-locked loops; and the 256-entry engine clock table.
+
+**Checked against the trace:** the clock words, strobe byte and memory flags of every level of the
+first state switch, and all 2048 bytes of the engine clock table, on both GPUs. Two deliberately
+broken builds failed those tests.
+
