@@ -60,13 +60,24 @@ const JUMP_ON_START: [u8; 4] = [0x0e, 0x00, 0x40, 0x40];
 pub enum Message {
     Halt = 0x10,
     Resume = 0x11,
+    EnableThermalInterrupt = 0x16,
     SwitchToSoftwareState = 0x20,
     SwitchToInitialState = 0x40,
     NoForcedLevel = 0x41,
+    EnableActivityAccounting = 0x53,
+    DisableActivityAccounting = 0x54,
+    PowerClampingActive = 0x59,
+    PowerClampingInactive = 0x5a,
+    StartFanControl = 0x5b,
+    NoDisplay = 0x5d,
+    HasDisplay = 0x5e,
+    EnableLongTermAverage = 0x6e,
+    DisableLongTermAverage = 0x6f,
     FlushDataCache = 0x80,
     SetEnabledLevels = 0x82,
     SetForcedLevels = 0x83,
     EnableThermalEstimation = 0x87,
+    DisableThermalEstimation = 0x88,
 }
 
 /// The answer for done.

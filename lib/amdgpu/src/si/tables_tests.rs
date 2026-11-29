@@ -91,8 +91,8 @@ fn d700(name: &str, fuse: u32) -> Option<(PowerPlay<Millivolts>, VoltageTables)>
 }
 
 const GPUS: [(&str, u32, u16); 2] = [
-    ("vbios-gpu0.rom", 0x2900, 1062),
-    ("vbios-gpu1.rom", 0x2c00, 1043),
+    ("vbios-gpu0.rom", 0x2ad2, 1062),
+    ("vbios-gpu1.rom", 0x2d12, 1043),
 ];
 
 #[test]
@@ -214,7 +214,7 @@ fn the_real_roms_containment_values_are_the_ones_the_machine_computed() {
 /// may be skipped, and each takes the power of the one below.
 #[test]
 fn levels_of_one_clock_skip_nothing() {
-    let Some((power, voltages)) = d700("vbios-gpu0.rom", 0x2900) else {
+    let Some((power, voltages)) = d700("vbios-gpu0.rom", 0x2ad2) else {
         return;
     };
     let level = crate::si::powerplay::Level {

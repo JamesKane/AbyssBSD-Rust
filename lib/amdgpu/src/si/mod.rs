@@ -31,6 +31,8 @@ pub mod voltage_objects;
 use crate::regs::Window;
 
 #[cfg(test)]
+mod capture_tests;
+#[cfg(test)]
 mod rom_tests;
 #[cfg(test)]
 mod smc_tests;

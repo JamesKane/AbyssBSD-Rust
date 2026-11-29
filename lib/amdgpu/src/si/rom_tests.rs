@@ -35,13 +35,12 @@ impl atom::Io for Fused {
     fn delay_us(&self, _: u64) {}
 }
 
-/// Each GPU: its ROM, a value of the leakage register, and the voltages the
-/// machine then ran `0xff01` and `0xff02` at, as the fork measured them. The
-/// register's own value was not captured: these are values in the range that
-/// selects the measured bin, found by running the table.
+/// Each GPU: its ROM, its leakage register as read on the machine
+/// (2026-11-29), and the voltages the machine ran `0xff01` and `0xff02` at, as
+/// the fork measured them.
 const GPUS: [(&str, u32, [u16; 2]); 2] = [
-    ("vbios-gpu0.rom", 0x2900, [893, 1062]),
-    ("vbios-gpu1.rom", 0x2c00, [881, 1043]),
+    ("vbios-gpu0.rom", 0x2ad2, [893, 1062]),
+    ("vbios-gpu1.rom", 0x2d12, [881, 1043]),
 ];
 
 fn rom(name: &str) -> Option<Image> {

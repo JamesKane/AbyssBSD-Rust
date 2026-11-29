@@ -46,7 +46,7 @@ fn table() -> PowerPlay<Millivolts> {
     let low = level(30_000, 15_000, 825, 800);
     PowerPlay {
         platform_caps: 0,
-        backbias_time_us: 0,
+        backbias_time_or_hot_pin: 0,
         voltage_time_us: 0,
         thermal_controller: 0,
         limits: None,
@@ -177,12 +177,12 @@ fn a_short_blank_two_displays_or_not_knowing_fixes_the_memory_clock() {
             "{displays:?}"
         );
     }
-    let one = Displays::On {
-        count: 1,
-        blank_us: 450,
-    };
-    let p = plan(&table(), steps(), one, Heat::default()).unwrap();
-    assert_eq!(p.levels[0].memory.0, 15_000);
+    // The Mac Pro's monitor, at 461, is long enough too.
+    for blank_us in [450, 461] {
+        let one = Displays::On { count: 1, blank_us };
+        let p = plan(&table(), steps(), one, Heat::default()).unwrap();
+        assert_eq!(p.levels[0].memory.0, 15_000);
+    }
 }
 
 #[test]
@@ -285,8 +285,8 @@ fn the_real_roms_plan_what_the_machine_ran_when_they_are_here() {
         return;
     };
     for (name, fuse, third, fourth) in [
-        ("vbios-gpu0.rom", 0x2900, 893, 1062),
-        ("vbios-gpu1.rom", 0x2c00, 881, 1043),
+        ("vbios-gpu0.rom", 0x2ad2, 893, 1062),
+        ("vbios-gpu1.rom", 0x2d12, 881, 1043),
     ] {
         let bytes = std::fs::read(std::format!("{dir}/{name}")).unwrap();
         let image = Image::parse(bytes).unwrap();

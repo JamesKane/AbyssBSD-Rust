@@ -150,8 +150,12 @@ pub struct Fan {
 pub struct PowerPlay<V> {
     /// The platform capability bits.
     pub platform_caps: u32,
-    /// Microseconds a change of back bias, and of voltage, takes.
-    pub backbias_time_us: u16,
+    /// Microseconds a change of back bias takes; but on a board whose
+    /// regulator-hot signal's pin is configurable (the D700's capability
+    /// word says so) it is that pin's number: the Mac Pro's 6, which the
+    /// reference writes to the controller as the pin.
+    pub backbias_time_or_hot_pin: u16,
+    /// Microseconds a change of voltage takes.
     pub voltage_time_us: u16,
     /// The thermal controller's type; 0 is none.
     pub thermal_controller: u8,
@@ -330,7 +334,7 @@ impl PowerPlay<Voltage> {
         }
         let mut out = Self {
             platform_caps,
-            backbias_time_us: t.u16(15)?,
+            backbias_time_or_hot_pin: t.u16(15)?,
             voltage_time_us: t.u16(17)?,
             thermal_controller: t.u8(25)?,
             limits: None,
@@ -454,7 +458,7 @@ impl PowerPlay<Voltage> {
             .collect::<Result<Vec<_>, Error>>()?;
         Ok(PowerPlay {
             platform_caps: self.platform_caps,
-            backbias_time_us: self.backbias_time_us,
+            backbias_time_or_hot_pin: self.backbias_time_or_hot_pin,
             voltage_time_us: self.voltage_time_us,
             thermal_controller: self.thermal_controller,
             limits: self.limits,

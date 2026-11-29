@@ -1555,7 +1555,7 @@ the machine would load the GPUs: both share the CPU's one fan.
   byte-identical, GPU 0's at bus 2 and GPU 1's at bus 6. Each performance state reads 300/150 MHz,
   450/1370, then 650 and 850 at the virtual IDs. With a leakage register value of `0x29xx` they
   resolve to 893/1062 mV on GPU 0, and with `0x2cxx` to 881/1043 mV on GPU 1: the voltages the
-  fork measured. Those register values were first found by trying values. S1's leakage cross-check
+  fork measured. (The machine's own values, read later, are in §18.10.) Those register values were first found by trying values. S1's leakage cross-check
   (below) shows the lookup agrees with the ROM's own tables; the register values themselves are
   still not read from the machine.
 - The `ASIC_Init` table (command table 0) does not end with every register reading zero: it polls.
@@ -1689,4 +1689,47 @@ project's own reading of the reference would only repeat that reading. Two bette
 trace from the machine (the fork's module printing every copy to the controller and every message,
 which gives every table byte for byte and S2d's order; it needs a boot of the fork's FreeBSD), or
 the reference's pure functions compiled on the host against given inputs.
+
+### 18.10 The machine's trace (2026-11-29)
+
+The fork's session booted the Mac Pro from a FreeBSD stick and loaded its `amdgpu`
+(`e90c912900`) with a logging patch of this project's: every register access of `si_dpm.c` and
+`si_smc.c` for both GPUs, with a read-only snapshot before power management started (22,769
+lines, none missing), and the machine's ACPI tables with `VFCT`. It is kept outside the
+repository (`../AbyssBSD-Rust-notes/macpro-capture-2026-11-29/`), since its bytes come from the
+video BIOSes; `si::capture_tests` reads it when `AMDGPU_SI_CAPTURE_DIR` names its `freebsd/`
+directory. Only those two files are traced: what AtomBIOS tables write themselves is not in it,
+nor anything of the power limit, thermal or disable paths. No load was run.
+
+**It confirms:**
+
+- `VFCT` gives each bus the same bytes as that GPU's ROM dump.
+- **The leakage registers** read `0x2ad2` (value 685, bus 2) and `0x2d12` (721, bus 6). They give
+  893/1062 and 881/1043 mV: the voltages the fork measured, now from the machine's own value.
+  The ROM tests use these; the earlier values found by trial are gone.
+- Both GPUs read 6144 MiB (initialised by firmware), and memory module index 2.
+- **The state table** at the address the firmware names: the pin rows (the first
+  `0x312000`), masks, highest-voltage step (11 and 10) and the three power limits are byte for
+  byte what `si::tables` writes.
+- **The first state switch** on both GPUs: the level count, each level's clocks, four voltages and
+  containment bytes are byte for byte what `si::policy` and `si::tables` give. On bus 6 that is
+  with its monitor taken into account: its sixth display controller was on, 2720 by 1481 with 41
+  blank lines, 461 µs at macOS's 241.5 MHz, so the memory clock could change. With the displays
+  unknown the test would not pass. **S2d's probe of the displays needs the pixel clock** as well
+  as the controllers' totals.
+- A halt stops the controller's executing at once, all ten times.
+
+**It adds, for S2c and S2d:**
+
+- State table bytes 0 to 3 are `00 55 0b 02` (`0a` on bus 6): internal thermal protection; system
+  flags `0x55` (battery-power pin, `GDDR5`, regulator-hot, regulator-hot on a configurable pin);
+  the highest-voltage step; extra flags `0x02`.
+- The regulator-hot pin is 6, from the `PowerPlay` field that otherwise is a back-bias time.
+- The ultra-low-voltage state is a copy of the initial state, not zeros. The ACPI state's level has
+  800 mV and no clocks.
+- The enable halts, uploads and resumes once more and sends `StartFanControl` before it ends:
+  probably the fan table, which this project has not planned. To settle in S2d.
+- The display messages are `NoDisplay` on bus 2 and `HasDisplay` on bus 6, repeated.
+- Bus 2 was also switched to a three-level 650 MHz state and back, probably for its video decoder
+  (bus 6's failed to start, as always).
 
