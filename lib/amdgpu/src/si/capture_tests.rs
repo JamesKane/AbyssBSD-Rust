@@ -17,6 +17,7 @@ use std::vec::Vec;
 
 use super::arbitration;
 use super::clocks::{self, ClockRegisters, Clocks, MemorySettings};
+use super::estimation;
 use super::firmware_info::BootDefaults;
 use super::memory_registers::{self, MemoryRegisters};
 use super::policy::{self, Displays, Heat, VoltageSteps};
@@ -882,5 +883,71 @@ fn the_memory_register_table_is_what_the_machine_wrote() {
             "bus {}: first switch (offset, ours, theirs)",
             gpu.bus
         );
+    }
+}
+
+/// The thermal estimation and power estimate tables, as the firmware's header
+/// names them.
+const THERMAL_TABLE: u32 = 0x1_dab8;
+const ESTIMATE_TABLE: u32 = 0x1_d178;
+
+#[test]
+fn the_thermal_estimation_table_is_what_the_machine_wrote() {
+    let Some(gpus) = gpus() else {
+        return;
+    };
+    for gpu in gpus {
+        let ours = estimation::thermal_table();
+        let memory = gpu.trace.memory_at("enable end", 0);
+        let theirs = bytes(&memory, THERMAL_TABLE, ours.len());
+        assert_eq!(
+            first_difference(&ours, &theirs),
+            None,
+            "bus {}: (offset, ours, theirs)",
+            gpu.bus
+        );
+    }
+}
+
+/// A window whose one register keeps what is written to it.
+struct Kept(core::cell::Cell<u32>, usize);
+
+impl crate::regs::Window for Kept {
+    fn read32(&self, offset: usize) -> u32 {
+        assert_eq!(offset, self.1);
+        self.0.get()
+    }
+    fn write32(&self, offset: usize, value: u32) {
+        assert_eq!(offset, self.1);
+        self.0.set(value);
+    }
+}
+
+#[test]
+fn the_power_estimates_table_and_leakage_lookup_are_what_the_machine_wrote() {
+    let Some(gpus) = gpus() else {
+        return;
+    };
+    for gpu in gpus {
+        let clocks = Clocks::new(&gpu.image).unwrap();
+        let before = gpu.trace.first(0x22e).unwrap();
+        let window = Kept(core::cell::Cell::new(before), 0x22e * 4);
+        let window_us = estimation::set_window(&window, clocks.reference.core).unwrap();
+        // The value the trace writes to the window register.
+        assert!(gpu.trace.0.iter().any(|a| matches!(
+            a,
+            Access::Write(0x22e, v) if *v == window.0.get()
+        )));
+        let ours = estimation::configuration_table(&gpu.power, window_us).unwrap();
+        let memory = gpu.trace.memory_at("enable end", 0);
+        let theirs = bytes(&memory, ESTIMATE_TABLE, ours.len());
+        assert_eq!(
+            first_difference(&ours, &theirs),
+            None,
+            "bus {}: (offset, ours, theirs)",
+            gpu.bus
+        );
+        let ticks = bytes(&memory, SOFT_REGISTERS + estimation::SOFT_TICKS_PER_US, 4);
+        assert_eq!(ticks, (clocks.reference.core / 100).to_be_bytes());
     }
 }

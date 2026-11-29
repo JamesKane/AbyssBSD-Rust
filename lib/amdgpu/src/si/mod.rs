@@ -21,8 +21,10 @@
 
 pub mod arbitration;
 pub mod clocks;
+pub mod estimation;
 pub mod firmware;
 pub mod firmware_info;
+pub mod fixed;
 pub mod memory_registers;
 pub mod policy;
 pub mod powerplay;

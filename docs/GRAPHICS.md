@@ -1531,7 +1531,7 @@ the machine would load the GPUs: both share the CPU's one fan.
 | **S1** | The rest of the power data: voltage regulator objects, limits, leakage and phase-shedding rows, the fan table; firmware files (`tahiti_*`) and their headers; attach under `vgapci` with registers in BAR 2, writing nothing | The ROMs and the firmware files decode; a register model accepts the attach |
 | **S2a** | Power management's transport: the GPU's system management controller: its memory, start and stop, firmware load, messages, firmware header | A model controller loaded with the real firmware |
 | **S2b** | Its decisions: which power state, the adjustment rules, the §18.3 behaviours | The D700 ROMs plan what the machine's fixed kernel logged |
-| **S2c** | The tables the controller runs from: voltage, initial, ACPI and driver states, engine clock, memory registers and timings, power containment | The tables built for each D700, field by field against the reference's layouts and the fork's logs |
+| **S2c** (done) | The tables the controller runs from: voltage, initial, ACPI and driver states, engine clock, memory registers and timings, power containment | The tables built for each D700, field by field against the reference's layouts and the fork's logs |
 | **S2d** | The enable, switch and disable sequences; heat polling; `asmc`'s limit; the first machine run behind a trigger | Each sequence as an ordered trace against the model |
 | **S3** | Display (display engine DCE 6.0): the firmware's picture adopted, then mode setting through AtomBIOS; the kernel mode setting card | A register model of the display controller and link sequences; the machine's connector table decoded |
 | **S4** | Memory controller and its address remapping table, interrupt ring, graphics, compute and DMA rings, the render node for `radeonsi` | Register and ring models |
@@ -1801,4 +1801,29 @@ first switch's four sets match byte for byte.
 
 **Left in S2c:** the thermal estimation table, the throttling configuration and the 1,024-byte
 leakage lookup.
+
+### 18.15 S2c finished: the estimation tables (2026-11-29)
+
+**`si::estimation`** (and `si::fixed`, the 32.32 arithmetic of `drm_fixed.h`, MIT, ported with its
+rounding and operand shifting): the thermal estimation filter's constants for Tahiti XT, and the
+power estimate's configuration with the 16 by 32 leakage lookup, computed from the video BIOS's
+leakage current and leakage voltage rows. The averaging window register is set first, as the
+reference does, and its length read back.
+
+**Checked against the trace, on both GPUs:** all 204 bytes of the thermal table, all 1,064 bytes of
+the configuration table with its 512 leakage values (so the arithmetic is bit for bit), the window
+register write and the ticks-per-microsecond soft register. Changing one leakage coefficient fails
+the test.
+
+**So every table the controller is given at power management's start and first switch is built and
+matches the machine** (state table, engine clock table, memory timing sets, memory register table,
+thermal and power estimate tables, soft registers named above). The fan table, if the extra upload
+at the end of the enable is one (§18.10), is S2d's question.
+
+**S2d** is the order everything happens in: the register programming around the tables (voltage
+control, spread spectrum, thermal protection, timing and deep-sleep registers, the hardware
+activity-counter configuration, whose constant lists are not yet ported), the controller's start,
+the messages, the switch sequence, the read-only probe of the displays (with the pixel clock),
+heat polling and `asmc`'s power limit. The trace holds every one of those writes and messages in
+order.
 
