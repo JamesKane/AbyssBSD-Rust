@@ -108,7 +108,7 @@ pub enum Forced {
 }
 
 /// Where the firmware keeps the tables the driver fills, from its header.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tables {
     pub soft_registers: u32,
     pub state: u32,
@@ -248,8 +248,10 @@ impl<'a> Controller<'a> {
 
     /// Whether it is out of reset and clocked.
     pub fn is_running(&mut self) -> bool {
-        self.indirect_read(indirect::RESET_CNTL) & IN_RESET == 0
-            && self.indirect_read(indirect::CLOCK_CNTL) & CLOCK_DISABLE == 0
+        // Both are read either way, as the reference reads them.
+        let reset = self.indirect_read(indirect::RESET_CNTL);
+        let clock = self.indirect_read(indirect::CLOCK_CNTL);
+        reset & IN_RESET == 0 && clock & CLOCK_DISABLE == 0
     }
 
     /// Stops it and loads its firmware.
@@ -325,6 +327,9 @@ impl<'a> Controller<'a> {
     /// As [`Controller::send`].
     pub fn halt(&mut self) -> Result<bool, Error> {
         self.send(Message::Halt)?;
+        if !self.is_running() {
+            return Ok(true);
+        }
         for _ in 0..TIMEOUT_US {
             if self.indirect_read(indirect::CLOCK_CNTL) & EXECUTING == 0 {
                 return Ok(true);
@@ -381,16 +386,26 @@ impl<'a> Controller<'a> {
             check(table).map_err(|_| Error::Header(table))?;
             Ok(table)
         };
+        // In the reference's order.
+        let state = at(0x10)?;
+        let soft_registers = at(0x0c)?;
+        let memory_registers = at(0x24)?;
+        let fan = at(0x14)?;
+        let memory_arbitration = at(0x30)?;
+        let cac = at(0x18)?;
+        let thermal_estimation = at(0x40)?;
+        let engine_pll = at(0x38)?;
+        let platform_power = at(0x48)?;
         Ok(Tables {
-            soft_registers: at(0x0c)?,
-            state: at(0x10)?,
-            fan: at(0x14)?,
-            cac: at(0x18)?,
-            memory_registers: at(0x24)?,
-            memory_arbitration: at(0x30)?,
-            engine_pll: at(0x38)?,
-            thermal_estimation: at(0x40)?,
-            platform_power: at(0x48)?,
+            soft_registers,
+            state,
+            fan,
+            cac,
+            memory_registers,
+            memory_arbitration,
+            engine_pll,
+            thermal_estimation,
+            platform_power,
         })
     }
 }

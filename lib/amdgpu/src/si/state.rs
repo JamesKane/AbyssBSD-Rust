@@ -20,11 +20,11 @@
 
 use alloc::vec::Vec;
 
-use super::clocks::{self, ClockRegisters, Clocks, EngineClock, MemoryClock, MemorySettings};
+use super::clocks::{self, ClockRegisters, Clocks, EngineClock, MemoryClock};
 use super::firmware_info::BootDefaults;
 use super::powerplay::{CLASS_ACPI, CLASS_BOOT, Level, PowerPlay};
 use super::tables::{
-    self, Containment, LevelVoltages, PowerLimits, StateTable, VoltageTables, VoltageValue, layout,
+    self, Containment, LevelVoltages, StateTable, VoltageTables, VoltageValue, layout,
 };
 use super::voltage::Millivolts;
 use crate::regs::Window;
@@ -126,8 +126,8 @@ impl From<tables::Error> for Error {
 }
 
 /// What the running GPU said before power management changed it, read once.
-/// (The memory's sequencer and stutter settings, [`MemorySettings`], are read
-/// again at every state: setting a display mode changes the stutter.)
+/// (The memory's sequencer and stutter settings are read again at every state:
+/// setting a display mode changes the stutter.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Board {
     pub clocks: ClockRegisters,
@@ -160,6 +160,17 @@ fn timer(activity: u32, clock: u32) -> (u32, u32) {
     let period = ticks >> (2 * unit);
     // The period is within 16 bits by the unit's choice.
     (u32::try_from(period).unwrap_or(FIELD_MAX), unit)
+}
+
+/// The sample registers of the two activity timers, for a timer clock: the
+/// ordinary levels' and the top level's.
+#[must_use]
+pub fn activity_samples(clock: u32) -> (u32, u32) {
+    let sample = |(period, unit): (u32, u32)| period | (unit << 16);
+    (
+        sample(timer(ACTIVITY, clock)),
+        sample(timer(ACTIVITY_TOP, clock)),
+    )
 }
 
 /// The two thresholds about `middle`, for a step from `low` to `high` clock.
@@ -272,20 +283,19 @@ impl Builder<'_> {
 
     /// The initial state's level: the boot state's clocks and voltages, with
     /// the clock registers as they are.
-    fn initial(&self, memory: &MemorySettings) -> Result<Fields, Error> {
+    fn initial(&self) -> Result<Fields, Error> {
         let level = self.boot_level()?;
         let r = &self.board.clocks;
         // The memory's voltage at boot is the one `FirmwareInfo` gives.
         let mut voltages = self.voltages.level(self.power, &level)?;
         voltages.memory = self.voltages.memory_value(self.boot.mvdd)?;
-        let mode = clocks::memory_mode(memory, level.memory.0, 0);
         Ok(Fields {
             memory_slot: 0,
             watermark: 0,
             pcie_speed: self.board.pcie_speed,
-            mode_strobe: mode.strobe,
+            mode_strobe: clocks::strobe(level.memory.0),
             // No stutter at the start: only the error detection.
-            mode_flags: mode.flags & !clocks::MC_STUTTER,
+            mode_flags: clocks::error_detection(level.memory.0),
             activity: FIELD_MAX,
             sample: Self::sample(self.timers().0),
             engine: EngineClock([
@@ -357,7 +367,7 @@ impl Builder<'_> {
     /// [`Error`].
     pub fn driver_state(
         &self,
-        memory: &MemorySettings,
+        registers: &dyn Window,
         levels: &[Level<Millivolts>],
         displays: u32,
     ) -> Result<(Vec<u8>, u32), Error> {
@@ -379,7 +389,8 @@ impl Builder<'_> {
         let mut out = Vec::new();
         for (i, level) in levels.iter().enumerate() {
             let step = u8::try_from(i).map_err(|_| Error::Levels)?;
-            let mode = clocks::memory_mode(memory, level.memory.0, displays);
+            let engine = self.clocks.engine(&self.board.clocks, level.engine.0)?;
+            let mode = clocks::read_memory_mode(registers, level.memory.0, displays);
             let fields = Fields {
                 memory_slot: DRIVER_MEMORY_SLOT + step,
                 watermark: u8::from(level.engine.0 >= top),
@@ -393,7 +404,7 @@ impl Builder<'_> {
                 } else {
                     sample
                 }),
-                engine: self.clocks.engine(&self.board.clocks, level.engine.0)?,
+                engine,
                 memory: self
                     .clocks
                     .memory(&self.board.clocks, level.memory.0, mode)?,
@@ -451,22 +462,21 @@ impl Builder<'_> {
             .then(|| u32::from(self.power.backbias_time_or_hot_pin))
     }
 
-    /// The whole state table as the controller holds it when power management
-    /// has started: the voltages, the power limits, the initial, ACPI and
-    /// ultra-low-voltage states, and the initial one again as the driver
-    /// state.
+    /// The whole state table as it is first uploaded: the voltages, the
+    /// initial, ACPI and ultra-low-voltage states, and the initial one again
+    /// as the driver state. The power limits are zero: they follow, on their
+    /// own ([`PowerLimits`]).
     ///
     /// # Errors
     ///
     /// [`Error`].
-    pub fn initial_table(&self, memory: &MemorySettings) -> Result<StateTable, Error> {
+    pub fn initial_table(&self) -> Result<StateTable, Error> {
         let mut table = StateTable::default();
         table.0[..4].copy_from_slice(&self.flags());
         let highest = self.power.max_level_vddc.ok_or(Error::Levels)?;
         self.voltages.write(&mut table, highest);
-        PowerLimits::read(self.power)?.write(&mut table);
 
-        let initial = self.initial(memory)?;
+        let initial = self.initial()?;
         let acpi = self.acpi(&initial)?;
         let initial_state = state(STATE_ON_BATTERY, &[initial.bytes()]);
         for (at, bytes) in [

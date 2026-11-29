@@ -17,6 +17,7 @@
 //! second set before any set is built, as the reference does.
 
 use crate::atom;
+use crate::regs::Window;
 use crate::vbios::Image;
 
 /// `DynamicMemorySettings`.
@@ -83,24 +84,23 @@ fn refresh_rate(configuration: u32, misc0: u32, engine: u32) -> u8 {
 /// [`Error`].
 pub fn timing_set<I: atom::Io>(
     image: &Image,
-    io: &I,
+    registers: &dyn Window,
+    bios: &I,
     engine: u32,
     memory: u32,
 ) -> Result<[u8; SET], Error> {
-    let rate = refresh_rate(
-        io.read(reg::RAM_CONFIGURATION),
-        io.read(reg::SEQUENCER_MISC0),
-        engine,
-    );
+    let read = |index: u32| registers.read32(index as usize * 4);
+    let configuration = read(reg::RAM_CONFIGURATION);
+    let rate = refresh_rate(configuration, read(reg::SEQUENCER_MISC0), engine);
     let mut parameters = [0u32; 16];
     parameters[0] = (ENGINE_CLOCK << 24) | (engine & 0x00ff_ffff);
     parameters[1] = memory & 0x00ff_ffff;
-    atom::Interpreter::new(image, io)
+    atom::Interpreter::new(image, bios)
         .run(MEMORY_SETTINGS, &mut parameters)
         .map_err(Error::Atom)?;
-    let timing = io.read(reg::TIMING);
-    let timing_2 = io.read(reg::TIMING_2);
-    let burst = io.read(reg::BURST_TIME) & FIRST_BURST;
+    let timing = read(reg::TIMING);
+    let timing_2 = read(reg::TIMING_2);
+    let burst = read(reg::BURST_TIME) & FIRST_BURST;
 
     let mut set = [0; SET];
     set[..4].copy_from_slice(&timing.to_be_bytes());

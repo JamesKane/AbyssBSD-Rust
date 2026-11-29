@@ -159,6 +159,8 @@ pub struct PowerPlay<V> {
     pub voltage_time_us: u16,
     /// The thermal controller's type; 0 is none.
     pub thermal_controller: u8,
+    /// Its fan's tachometer pulses per turn; 0 if not said.
+    pub fan_pulses_per_turn: u8,
     pub limits: Option<Limits>,
     pub cac_leakage: Vec<CacLeakage<V>>,
     pub phase_limits: Vec<PhaseLimit<V>>,
@@ -337,6 +339,8 @@ impl PowerPlay<Voltage> {
             backbias_time_or_hot_pin: t.u16(15)?,
             voltage_time_us: t.u16(17)?,
             thermal_controller: t.u8(25)?,
+            // The fan parameters' low four bits, three bytes further.
+            fan_pulses_per_turn: t.u8(28)? & 0x0f,
             limits: None,
             cac_leakage: Vec::new(),
             phase_limits: Vec::new(),
@@ -461,6 +465,7 @@ impl PowerPlay<Voltage> {
             backbias_time_or_hot_pin: self.backbias_time_or_hot_pin,
             voltage_time_us: self.voltage_time_us,
             thermal_controller: self.thermal_controller,
+            fan_pulses_per_turn: self.fan_pulses_per_turn,
             limits: self.limits,
             cac_leakage,
             phase_limits,

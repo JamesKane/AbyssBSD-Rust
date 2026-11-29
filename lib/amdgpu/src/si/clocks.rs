@@ -223,6 +223,43 @@ fn frequency_ratio(memory: u32, strobe: bool) -> u8 {
     }
 }
 
+/// The strobe byte for a memory clock.
+#[must_use]
+pub fn strobe(memory: u32) -> u8 {
+    let strobing = memory <= STROBE_BELOW;
+    frequency_ratio(memory, strobing) | if strobing { STROBE_ENABLE } else { 0 }
+}
+
+/// The error detection flags for a memory clock.
+#[must_use]
+pub fn error_detection(memory: u32) -> u8 {
+    if memory > ERROR_DETECTION_ABOVE {
+        MC_ERROR_DETECT_READ | MC_ERROR_DETECT_WRITE
+    } else {
+        0
+    }
+}
+
+/// The memory's mode at `memory` as [`memory_mode`] gives it, reading only
+/// the registers each case needs, in the reference's order.
+pub fn read_memory_mode(registers: &dyn Window, memory: u32, displays: u32) -> MemoryMode {
+    let read = |index: u32| registers.read32(index as usize * 4);
+    let mut settings = MemorySettings::default();
+    if memory <= STUTTER_BELOW {
+        settings.stutter_control = read(0x1b35);
+    }
+    if memory <= STROBE_BELOW {
+        settings.sequencer_misc7 = read(0xa99);
+        let threshold = (settings.sequencer_misc7 >> 16) & 0xf;
+        if u32::from(frequency_ratio(memory, true)) >= threshold {
+            settings.sequencer_misc5 = read(0xa95);
+        } else {
+            settings.sequencer_misc6 = read(0xa96);
+        }
+    }
+    memory_mode(&settings, memory, displays)
+}
+
 /// The memory's settings at `memory`, with `displays` scanning out.
 #[must_use]
 pub fn memory_mode(settings: &MemorySettings, memory: u32, displays: u32) -> MemoryMode {

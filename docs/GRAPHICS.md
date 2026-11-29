@@ -1850,3 +1850,32 @@ order.
 - The display probe needs the pixel clock, which the display controllers' registers do not hold:
   to settle, with the method's error stated, since the monitor's blank is 11 µs over the limit.
 
+### 18.16 S2d: starting and switching, replayed (2026-11-29)
+
+**`si::dpm`** is the sequence: `set_up`; `Design::prepare` (everything that can fail without the
+hardware); `enable` (voltage control, the memory register table, timers and gaps, the controller's
+firmware, every table, the counters, the delays, the controller's start, throttling and the thermal
+controller with the GPU's fan table); `tell_displays`; `switch` to a planned state; `allow` its
+levels; `renew_thermal_range`. `si::activity`, the counter configuration, is generated from the
+reference.
+
+**Checked in lockstep (`si::replay_tests`), both GPUs:** every register access of the start, the
+first switch and the level setting is the machine's next one; reads are served what the machine
+read, writes must match. So is bus 6's re-arm of the thermal range and the display updates after
+it, up to the one that told the controller of its monitor. The exceptions: the reference's probe of
+the memory before power management (five lines), the logging patch's own snapshot, the muted
+firmware words (checked against the file), the video BIOS timing table's own accesses (a register
+file, its read-backs checked), and two reads by another thread's sensor query (registers `0x1e6`
+and `0x1c5`, read nowhere else in the trace). No write is passed over.
+
+**What the replay showed that the table tests did not:** the state table goes up with its power
+limits zero, which follow on their own; the controller's header words are read in another order;
+a halt first checks the controller runs; the memory's sequencer and stutter registers are read
+only for the levels that need them; the display driver moved the monitor from the firmware's
+display controller 5 to 0.
+
+**Left in S2d:** shutdown (disable), heat (the platform limit and the GPU's temperature) and the
+second capture of both, the display probe and its pixel clock, and `drmn`: the read-only log to
+compare first, the trigger, and the sleepable lock that gives each GPU's controller one owner.
+Nothing has run on a GPU.
+

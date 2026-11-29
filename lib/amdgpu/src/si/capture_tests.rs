@@ -492,8 +492,9 @@ fn the_whole_state_table_at_the_start_is_what_the_machine_wrote() {
             boot: BootDefaults::read(&gpu.image).unwrap(),
             memory_tables: false,
         };
-        let settings = MemorySettings::read(&gpu.trace.window());
-        let ours = builder.initial_table(&settings).unwrap();
+        // As it stands at the end of the start: the upload, then the limits.
+        let mut ours = builder.initial_table().unwrap();
+        PowerLimits::read(&gpu.power).unwrap().write(&mut ours);
         let memory = gpu.trace.memory_at("enable end", 0);
         let theirs = bytes(&memory, STATE_TABLE, layout::STATE_TABLE);
         assert_eq!(
@@ -547,11 +548,11 @@ fn the_whole_first_driver_state_is_what_the_machine_wrote() {
             interface: &interface,
         };
         let plan = policy::plan(&gpu.power, steps, displays, Heat::default()).unwrap();
-        let settings = MemorySettings::read(&gpu.trace.window());
+        let window = gpu.trace.window();
         let on = u32::from(gpu.bus == 6);
         // Not until the memory tables are declared to be in place.
         assert_eq!(
-            builder.driver_state(&settings, &plan.levels, on),
+            builder.driver_state(&window, &plan.levels, on),
             Err(state::Error::NoMemoryTables)
         );
         // The machine's were (this code does not build them yet).
@@ -559,7 +560,7 @@ fn the_whole_first_driver_state_is_what_the_machine_wrote() {
             memory_tables: true,
             ..builder
         };
-        let (ours, threshold) = builder.driver_state(&settings, &plan.levels, on).unwrap();
+        let (ours, threshold) = builder.driver_state(&window, &plan.levels, on).unwrap();
         let memory = gpu.trace.memory_at("set power state end", 0);
         let at = STATE_TABLE + u32::try_from(layout::DRIVER_STATE).unwrap();
         let theirs = bytes(&memory, at, ours.len());
@@ -604,6 +605,18 @@ impl atom::Io for Registers {
         self.writes.borrow_mut().push((index, value));
     }
     fn delay_us(&self, _: u64) {}
+}
+
+/// The same register file as the driver's window.
+struct Mirror<'a>(&'a Registers);
+
+impl crate::regs::Window for Mirror<'_> {
+    fn read32(&self, offset: usize) -> u32 {
+        atom::Io::read(self.0, u32::try_from(offset / 4).unwrap())
+    }
+    fn write32(&self, offset: usize, value: u32) {
+        atom::Io::write(self.0, u32::try_from(offset / 4).unwrap(), value);
+    }
 }
 
 #[test]
@@ -713,6 +726,7 @@ fn the_memory_timing_sets_are_what_the_machine_wrote() {
                     };
                     let bytes = arbitration::timing_set(
                         &gpu.image,
+                        &Mirror(&registers),
                         &registers,
                         level.engine.0,
                         level.memory.0,

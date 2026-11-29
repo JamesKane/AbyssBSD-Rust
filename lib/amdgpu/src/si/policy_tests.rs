@@ -49,6 +49,7 @@ fn table() -> PowerPlay<Millivolts> {
         backbias_time_or_hot_pin: 0,
         voltage_time_us: 0,
         thermal_controller: 0,
+        fan_pulses_per_turn: 0,
         limits: None,
         cac_leakage: Vec::new(),
         phase_limits: Vec::new(),

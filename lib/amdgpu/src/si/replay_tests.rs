@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The AbyssBSD Project
+//! Power management's start and first switch run against the machine's trace
+//! in lockstep (needs `AMDGPU_SI_CAPTURE_DIR`, `AMDGPU_SI_VBIOS_DIR` and
+//! `AMDGPU_SI_FIRMWARE_DIR`): every register access must be the trace's next
+//! line. A read is answered with what the machine read; a write must be what
+//! the machine wrote.
+//!
+//! The exceptions, all of them:
+//! - the trace's first five lines, the reference's probe of the memory before
+//!   power management (its memory type and sizes), which this code takes from
+//!   elsewhere;
+//! - the logging patch's own snapshot;
+//! - the firmware's words, which the trace left out: they must be the file's;
+//! - two reads by another thread, of sensors (see []);
+//! - the video BIOS timing table's own accesses, which are not in the trace:
+//!   they run on a register file seeded with the GPU's values and changed by
+//!   every traced write, and what is then read back must be what the machine
+//!   read.
+
+use core::cell::{Cell, RefCell};
+
+use std::collections::BTreeMap;
+use std::string::String;
+use std::vec::Vec;
+
+use super::clocks::Clocks;
+use super::dpm::{self, Design, Hardware, Heads};
+use super::firmware;
+use super::firmware_info::BootDefaults;
+use super::policy::{self, Displays, Heat, VoltageSteps};
+use super::powerplay::PowerPlay;
+use super::smc::reg;
+use super::state::Board;
+use super::tables::VoltageTables;
+use super::voltage::LeakageVoltages;
+use super::voltage_objects::{PinTable, VoltageObjects};
+use crate::atom;
+use crate::regs::Window;
+use crate::vbios::Image;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Line {
+    Mark(String),
+    /// A register window read or write: dword index, value.
+    Read(u32, u32),
+    Write(u32, u32),
+    /// A controller-indirect read or write.
+    IndirectRead(u32, u32),
+    IndirectWrite(u32, u32),
+    Port(u32, u32),
+}
+
+/// The current power level and temperature, which the trace's other thread
+/// (a sensor query) read: the whole trace reads each only there. No write is
+/// ever passed over.
+const SENSOR_READS: [u32; 2] = [0x1e6, 0x1c5];
+
+/// The registers the BIOS timing table uses.
+const TABLE_REGISTERS: [u32; 4] = [0x5cd, 0x9dd, 0x9de, 0xa02];
+
+/// One GPU's trace, consumed in order.
+struct Replay {
+    lines: Vec<(u32, Line)>,
+    at: Cell<usize>,
+    indirect: Cell<Option<u32>>,
+    uploading: Cell<bool>,
+    firmware_words: RefCell<Vec<u32>>,
+    table_registers: RefCell<BTreeMap<u32, u32>>,
+}
+
+impl Replay {
+    fn read_file(dir: &str, bus: u8) -> Self {
+        let text = std::fs::read_to_string(std::format!("{dir}/si-smclog-load.txt")).unwrap();
+        let mut all: Vec<(u32, Vec<&str>)> = text
+            .lines()
+            .filter_map(|l| {
+                let words: Vec<&str> = l[l.find("SMCLOG ")?..].split_whitespace().collect();
+                Some((words[1].parse().unwrap(), words))
+            })
+            .collect();
+        all.sort_by_key(|l| l.0);
+        let mut lines: Vec<(u32, Line)> = Vec::new();
+        for (seq, words) in all {
+            if words[2].parse::<u8>() != Ok(bus) {
+                continue;
+            }
+            let hex = |i: usize| u32::from_str_radix(words[i], 16).unwrap();
+            let line = match words[3] {
+                "mark" => Line::Mark(words[4..].join(" ")),
+                "r" => Line::Read(hex(4), hex(5)),
+                "w" => Line::Write(hex(4), hex(5)),
+                "s" => Line::IndirectRead(hex(4), hex(5)),
+                "S" => Line::IndirectWrite(hex(4), hex(5)),
+                "p" => Line::Port(hex(4), hex(5)),
+                "x" => {
+                    let repeats: usize = words[4].parse().unwrap();
+                    // A marker may have come between the access and its
+                    // count of repeats.
+                    let last = lines
+                        .iter()
+                        .rev()
+                        .find(|(_, l)| !matches!(l, Line::Mark(_)))
+                        .unwrap()
+                        .1
+                        .clone();
+                    lines.extend(core::iter::repeat_n((seq, last), repeats));
+                    continue;
+                }
+                other => panic!("kind {other}"),
+            };
+            lines.push((seq, line));
+        }
+        let table = TABLE_REGISTERS.map(|r| {
+            let value = lines.iter().find_map(|(_, l)| match l {
+                Line::Read(at, v) if *at == r => Some(*v),
+                _ => None,
+            });
+            (r, value.unwrap())
+        });
+        Self {
+            lines,
+            at: Cell::new(0),
+            indirect: Cell::new(None),
+            uploading: Cell::new(false),
+            firmware_words: RefCell::default(),
+            table_registers: RefCell::new(table.into_iter().collect()),
+        }
+    }
+
+    fn port(&self, register: u32) -> u32 {
+        self.lines
+            .iter()
+            .find_map(|(_, l)| match l {
+                Line::Port(r, v) if *r == register => Some(*v),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    /// Passes the lines the exceptions cover and the marks, and gives the
+    /// next access.
+    fn next(&self, doing: &str) -> (u32, Line) {
+        loop {
+            let at = self.at.get();
+            let Some((seq, line)) = self.lines.get(at) else {
+                panic!("the trace ended while {doing}");
+            };
+            self.at.set(at + 1);
+            if let Line::Mark(m) = line {
+                match m.as_str() {
+                    "firmware upload begin" => self.uploading.set(true),
+                    "firmware upload end" => self.uploading.set(false),
+                    "snapshot" => {
+                        while !matches!(&self.lines[self.at.get()].1,
+                                        Line::Mark(m) if m == "enable begin")
+                        {
+                            self.at.set(self.at.get() + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            // Another thread's sensor read, which came between this one's
+            // accesses.
+            if let Line::Read(register, _) = line
+                && SENSOR_READS.contains(register)
+            {
+                continue;
+            }
+            return (*seq, line.clone());
+        }
+    }
+
+    fn expect(&self, ours: Line, doing: &str) {
+        let (seq, theirs) = self.next(doing);
+        assert_eq!(ours, theirs, "at trace line {seq}: {doing}");
+    }
+
+    /// The next access's sequence number and the line itself, not consumed.
+    fn peek(&self) -> Option<&(u32, Line)> {
+        self.lines[self.at.get()..]
+            .iter()
+            .find(|(_, l)| !matches!(l, Line::Mark(_)))
+    }
+
+    fn is_indirect(value: u32) -> bool {
+        (0x8000_0000..0x8000_0100).contains(&value) || (0xc003_0000..0xc004_0000).contains(&value)
+    }
+}
+
+impl Window for Replay {
+    fn read32(&self, offset: usize) -> u32 {
+        let index = u32::try_from(offset / 4).unwrap();
+        if offset == reg::DATA
+            && let Some(at) = self.indirect.get()
+        {
+            let (seq, line) = self.next("an indirect read");
+            match line {
+                Line::IndirectRead(r, v) if r == at => return v,
+                other => panic!("at trace line {seq}: read indirect {at:#x}, not {other:x?}"),
+            }
+        }
+        let (seq, line) = self.next("a read");
+        match line {
+            Line::Read(r, v) if r == index => {
+                if let Some(table) = self.table_registers.borrow().get(&r) {
+                    assert_eq!(*table, v, "the BIOS table's {r:#x} before line {seq}");
+                }
+                v
+            }
+            other => panic!("at trace line {seq}: read {index:#x}, not {other:x?}"),
+        }
+    }
+
+    fn write32(&self, offset: usize, value: u32) {
+        let index = u32::try_from(offset / 4).unwrap();
+        if offset == reg::INDEX {
+            let indirect = Self::is_indirect(value);
+            self.indirect.set(indirect.then_some(value));
+            if indirect {
+                return;
+            }
+        }
+        if offset == reg::DATA {
+            if let Some(at) = self.indirect.get() {
+                self.expect(Line::IndirectWrite(at, value), "an indirect write");
+                return;
+            }
+            if self.uploading.get() {
+                self.firmware_words.borrow_mut().push(value);
+                return;
+            }
+        }
+        self.expect(Line::Write(index, value), "a write");
+        if let Some(slot) = self.table_registers.borrow_mut().get_mut(&index) {
+            *slot = value;
+        }
+    }
+}
+
+/// The registers as the BIOS timing table sees them.
+struct Table<'a>(&'a Replay);
+
+impl atom::Io for Table<'_> {
+    fn read(&self, index: u32) -> u32 {
+        *self
+            .0
+            .table_registers
+            .borrow()
+            .get(&index)
+            .unwrap_or_else(|| panic!("the timing table read {index:#x}"))
+    }
+    fn write(&self, index: u32, value: u32) {
+        let mut registers = self.0.table_registers.borrow_mut();
+        let slot = registers
+            .get_mut(&index)
+            .unwrap_or_else(|| panic!("the timing table wrote {index:#x}"));
+        *slot = value;
+    }
+    fn delay_us(&self, _: u64) {}
+}
+
+struct Leakage(u32);
+
+impl atom::Io for Leakage {
+    fn read(&self, _: u32) -> u32 {
+        self.0
+    }
+    fn write(&self, _: u32, _: u32) {}
+    fn delay_us(&self, _: u64) {}
+}
+
+#[test]
+fn starting_power_management_and_the_first_switch_replay_the_machine() {
+    let (Ok(capture), Ok(roms), Ok(files)) = (
+        std::env::var("AMDGPU_SI_CAPTURE_DIR"),
+        std::env::var("AMDGPU_SI_VBIOS_DIR"),
+        std::env::var("AMDGPU_SI_FIRMWARE_DIR"),
+    ) else {
+        return;
+    };
+    let file = std::fs::read(std::format!("{files}/{}", firmware::file::SMC)).unwrap();
+    // Each GPU: bus, ROM, leakage register.
+    for (bus, rom, fuse) in [
+        (2u8, "vbios-gpu0.rom", 0x2ad2),
+        (6, "vbios-gpu1.rom", 0x2d12),
+    ] {
+        let replay = Replay::read_file(&capture, bus);
+        let image = Image::parse(std::fs::read(std::format!("{roms}/{rom}")).unwrap()).unwrap();
+        let bins = LeakageVoltages::read(&image, &Leakage(fuse)).unwrap();
+        let boot = BootDefaults::read(&image).unwrap();
+        let power = PowerPlay::parse(&image)
+            .unwrap()
+            .resolve(&bins, &boot)
+            .unwrap();
+        let voltages = VoltageTables::read(&VoltageObjects::new(&image).unwrap()).unwrap();
+        let clocks = Clocks::new(&image).unwrap();
+        let table = Table(&replay);
+        let delay = |_| {};
+        let hardware = Hardware {
+            registers: &replay,
+            bios: &table,
+            delay_us: &delay,
+        };
+
+        // Past the reference's probe of the memory (an exception): this
+        // GPU's first five lines, after which it reads the clock registers.
+        assert!(matches!(replay.lines[5].1, Line::Read(0x180, _)));
+        replay.at.set(5);
+        let clock_registers = dpm::set_up(&hardware);
+        let design = Design {
+            image: &image,
+            power: &power,
+            voltages: &voltages,
+            clocks: &clocks,
+            board: Board {
+                clocks: clock_registers,
+                timer_clock: clocks.reference.core,
+                pcie_speed: super::pcie_speed(replay.port(super::PCIE_SPEED_CONTROL)),
+            },
+            boot,
+            memory_module: 2,
+            // Not the first revision: the machine's deep sleep divider says so.
+            revision: 1,
+        };
+        let prepared = design.prepare(&file).unwrap();
+        let mut running = design.enable(&hardware, &prepared).unwrap();
+
+        // The firmware's words, which the trace left out.
+        let words: Vec<u32> = firmware::Smc::parse(&file).unwrap().words().collect();
+        assert_eq!(*replay.firmware_words.borrow(), words, "bus {bus}");
+
+        // The first switch: no display had been set up yet.
+        design.tell_displays(&hardware, Heads::default()).unwrap();
+        let pins = |t: &PinTable| t.settings.iter().map(|s| s.level).collect::<Vec<_>>();
+        let (core, interface) = (pins(&voltages.core), pins(&voltages.interface));
+        let steps = VoltageSteps {
+            core: &core,
+            interface: &interface,
+        };
+        let plan = policy::plan(&power, steps, Displays::Off, Heat::default()).unwrap();
+        design.switch(&hardware, &mut running, &plan, 0).unwrap();
+        design.allow(&hardware, &running, plan.low_only).unwrap();
+
+        // The GPU at bus 6 next re-armed its thermal range, once; the one at
+        // bus 2 did that after a later switch. Then both told the controller
+        // of the displays again, reading the display gap.
+        if bus == 6 {
+            design.renew_thermal_range(&hardware).unwrap();
+        }
+        let next = replay.peek().unwrap();
+        assert!(
+            matches!(next.1, Line::Read(0x20a, _)),
+            "bus {bus}: after the switch, line {} {:x?}",
+            next.0,
+            next.1
+        );
+        // The display updates that followed, none of which changed the state.
+        // Bus 2's next one still had no display. Bus 6 had eight with none,
+        // then its monitor, on controller 0: the display driver had moved the
+        // picture there from the firmware's controller 5.
+        let updates: &[Heads] = if bus == 6 {
+            &[Heads {
+                count: 0,
+                controllers: 0,
+            }; 8]
+        } else {
+            &[Heads {
+                count: 0,
+                controllers: 0,
+            }]
+        };
+        for heads in updates {
+            design.tell_displays(&hardware, *heads).unwrap();
+        }
+        if bus == 6 {
+            let monitor = Heads {
+                count: 1,
+                controllers: 1,
+            };
+            design.tell_displays(&hardware, monitor).unwrap();
+        }
+    }
+}

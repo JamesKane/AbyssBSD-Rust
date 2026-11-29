@@ -292,6 +292,16 @@ impl MemoryRegisters {
         })
     }
 
+    /// Whether the video BIOS has a sound table for `module`, reading no
+    /// hardware: what [`MemoryRegisters::read`] would refuse of the BIOS.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`].
+    pub fn check(image: &Image, module: u8) -> Result<(), Error> {
+        bios_table(image, module).map(|_| ())
+    }
+
     /// The columns sent, in order.
     fn columns(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.addresses.len()).filter(|c| self.sent & (1 << c) != 0)
