@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+// Copyright 2008 Advanced Micro Devices, Inc.
+// Copyright 2008 Red Hat Inc.
+// Copyright 2009 Jerome Glisse.
 // Copyright 2015 Advanced Micro Devices, Inc.
 // Copyright (c) 2026 The AbyssBSD Project
 //! The "golden" register settings: the fixed values AMD sets in a GPU before
@@ -23,6 +26,11 @@ pub struct Entry {
     pub clear: u32,
     pub set: u32,
 }
+
+/// The data register of the PCI Express index pair (`AMDGPU_PCIE_DATA`): what
+/// it reads is whatever the index register (`0xc`) points at. Two entries of
+/// the tables set an index and then change part of what is there.
+const PCIE_DATA: u32 = 0xd;
 
 /// An entry that clears every bit writes the whole register.
 const WHOLE: u32 = u32::MAX;
@@ -57,7 +65,8 @@ pub fn tahiti() -> impl Iterator<Item = Entry> {
         .chain(GENERAL_2)
 }
 
-/// Writes `entries`, in order. A register written whole is not read first.
+/// Writes `entries`, in order, which the index pairs and the unit selection
+/// among them depend on. A register written whole is not read first.
 pub fn apply(registers: &dyn Window, entries: impl Iterator<Item = Entry>) {
     for entry in entries {
         let now = if entry.clear == WHOLE {
@@ -78,9 +87,12 @@ pub struct Difference {
 }
 
 /// What [`apply`] would change, writing nothing, for the log: only of the
-/// entries that change part of a register. The reference reads exactly those
-/// registers, as the firmware left them; it never reads the others, and
-/// nothing shows that reading them is safe. Also how many entries that is.
+/// entries that change part of a register. The reference reads those
+/// registers, early, with the GPU as the firmware left it but for the
+/// entries before them; it never reads the others, and nothing shows that
+/// reading them is safe. The entries on [`PCIE_DATA`] are left out too:
+/// without the index written first, a read says nothing about them. Also how
+/// many entries were previewed.
 #[must_use]
 pub fn preview(
     registers: &dyn Window,
@@ -88,7 +100,7 @@ pub fn preview(
 ) -> (Vec<Difference>, usize) {
     let mut checked = 0;
     let differences = entries
-        .filter(|e| e.clear != WHOLE)
+        .filter(|e| previewed(*e))
         .filter_map(|entry| {
             checked += 1;
             let now = registers.read32(entry.offset());
@@ -101,6 +113,10 @@ pub fn preview(
         })
         .collect();
     (differences, checked)
+}
+
+fn previewed(entry: Entry) -> bool {
+    entry.clear != WHOLE && entry.register != PCIE_DATA
 }
 
 #[cfg(test)]
@@ -209,15 +225,30 @@ mod tests {
     }
 
     #[test]
+    fn each_change_to_the_pcie_data_follows_its_index() {
+        const PCIE_INDEX: u32 = 0xc;
+        let entries: Vec<Entry> = tahiti().collect();
+        let data: Vec<usize> = (0..entries.len())
+            .filter(|i| entries[*i].register == PCIE_DATA)
+            .collect();
+        assert_eq!(data.len(), 2);
+        for at in data {
+            let index = entries[at - 1];
+            assert_eq!((index.register, index.clear), (PCIE_INDEX, WHOLE));
+        }
+    }
+
+    #[test]
     fn the_preview_reads_only_the_partial_entries_and_writes_nothing() {
         let registers = Registers::new(0);
         let (differences, checked) = preview(&registers, tahiti());
         let partial: Vec<Access> = tahiti()
-            .filter(|e| e.clear != WHOLE)
+            .filter(|e| e.clear != WHOLE && e.register != PCIE_DATA)
             .map(|e| Access::Read(e.register))
             .collect();
         assert_eq!(*registers.done.borrow(), partial);
-        assert_eq!(checked, partial.len());
+        assert_eq!((checked, partial.len()), (41, 41));
+        assert!(!partial.contains(&Access::Read(PCIE_DATA)));
         assert!(!differences.is_empty() && differences.len() <= checked);
         // Once applied, nothing is left to change.
         apply(&registers, tahiti());

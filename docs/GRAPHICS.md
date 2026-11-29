@@ -2117,8 +2117,19 @@ the machine. A capture logging every register access from the common block's har
 initialisation would cover them, and would show the memory engine as the firmware left it. It needs
 another cold boot with an extended logging patch.
 
-**At attach,** `drmn` logs which of the settings the firmware has not made. It previews only the
-entries that change part of a register. The reference reads exactly those, as the firmware left
-them. It never reads the others, most of the clock gating table, and nothing shows that reading
-them is safe.
+**Order within a table** matters for the unit selection and for two PCI Express index pairs: in
+the general table (entries 18 and 19) and in the clock gating table (111 and 112), the index
+(`0xc`) is written, then part of the data register (`0xd`) is changed.
+
+**At attach,** `drmn` logs which of the settings the firmware has not made, for 41 entries: those
+that change part of a register, less the two on the PCI Express data register. The reference reads
+those registers early, with the GPU as the firmware left it but for the entries before them. It
+never reads the registers it writes whole, most of the clock gating table, and nothing shows that
+reading them is safe. A read of the data register without its index would report on whatever the
+firmware left the index at. (The first version previewed those two as well, and said the reference
+read all of them as the firmware left them.)
+
+**For the trigger:** the read-only checks (18.22) come before `golden::apply`'s first write, as
+`prepare` comes before `enable`'s. Golden values set with the run list controller not loaded is a
+state only `radeon`'s order vouches for: both captures were made with the controller running.
 
