@@ -81,7 +81,7 @@ const BURST_TIME: u32 = 0xa02;
 const TABLE_REGISTERS: [u32; 4] = [0x5cd, 0x9dd, 0x9de, 0xa02];
 
 /// One GPU's trace, consumed in order.
-struct Replay {
+pub(super) struct Replay {
     lines: Vec<(u32, Line)>,
     at: Cell<usize>,
     indirect: Cell<Option<u32>>,
@@ -93,7 +93,7 @@ struct Replay {
 }
 
 impl Replay {
-    fn read_file(path: &str, bus: u8) -> Self {
+    pub(super) fn read_file(path: &str, bus: u8) -> Self {
         let text = std::fs::read_to_string(path).unwrap();
         let mut all: Vec<(u32, Vec<&str>)> = text
             .lines()
@@ -150,6 +150,29 @@ impl Replay {
             firmware_words: RefCell::default(),
             table_registers: RefCell::new(table.into_iter().collect()),
         }
+    }
+
+    /// Past the reference's probe of the memory: this GPU's first five
+    /// lines, after which it reads the clock registers.
+    pub(super) fn start_after_the_probe(&self) {
+        assert!(matches!(self.lines[5].1, Line::Read(0x180, _)));
+        self.at.set(5);
+    }
+
+    /// Each register's first read.
+    pub(super) fn first_values(&self) -> BTreeMap<u32, u32> {
+        let mut first = BTreeMap::new();
+        for (_, line) in &self.lines {
+            if let Line::Read(register, value) = line {
+                first.entry(*register).or_insert(*value);
+            }
+        }
+        first
+    }
+
+    /// Whether the next access is a read of `register`.
+    pub(super) fn next_reads(&self, register: u32) -> bool {
+        matches!(self.peek(), Some((_, Line::Read(r, _))) if *r == register)
     }
 
     fn port(&self, register: u32) -> u32 {
@@ -328,7 +351,7 @@ impl Window for Replay {
 }
 
 /// The registers as the BIOS timing table sees them.
-struct Table<'a>(&'a Replay);
+pub(super) struct Table<'a>(pub(super) &'a Replay);
 
 impl atom::Io for Table<'_> {
     fn read(&self, index: u32) -> u32 {
@@ -472,8 +495,7 @@ fn power_management_replays_the_machines_trace() {
 
         // Past the reference's probe of the memory (an exception): this
         // GPU's first five lines, after which it reads the clock registers.
-        assert!(matches!(replay.lines[5].1, Line::Read(0x180, _)));
-        replay.at.set(5);
+        replay.start_after_the_probe();
         let clock_registers = dpm::set_up(&hardware);
         let design = Design {
             image: &image,

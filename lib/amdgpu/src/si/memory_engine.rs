@@ -69,6 +69,44 @@ fn trained(training: u32) -> bool {
     TRAINED.iter().all(|bit| training & bit != 0)
 }
 
+/// What [`load`] would find the engine doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    /// It runs, its training done: nothing to load.
+    Running,
+    /// To be loaded.
+    Stopped,
+}
+
+/// Everything [`load`] refuses before it writes. Reads only.
+///
+/// # Errors
+///
+/// [`Error::Silent`], [`Error::OtherMemory`] or [`Error::RunningUntrained`].
+pub fn check(registers: &dyn Window) -> Result<Engine, Error> {
+    let read = |r: u32| registers.read32(r as usize * 4);
+    let kind = read(reg::MEMORY_MISC);
+    if kind == u32::MAX {
+        return Err(Error::Silent);
+    }
+    if kind >> 24 == OTHER_MEMORY {
+        return Err(Error::OtherMemory);
+    }
+    let engine = read(MEMORY_ENGINE);
+    if engine == u32::MAX {
+        return Err(Error::Silent);
+    }
+    if engine & RUNNING == 0 {
+        return Ok(Engine::Stopped);
+    }
+    let training = read(MEMORY_TRAINING);
+    if training != u32::MAX && trained(training) {
+        Ok(Engine::Running)
+    } else {
+        Err(Error::RunningUntrained(training))
+    }
+}
+
 /// Loads `firmware` into the engine unless it runs already, and waits for
 /// the memory to be trained.
 ///
@@ -83,24 +121,8 @@ pub fn load(
     let read = |r: u32| registers.read32(r as usize * 4);
     let write = |r: u32, v: u32| registers.write32(r as usize * 4, v);
 
-    let kind = read(reg::MEMORY_MISC);
-    if kind == u32::MAX {
-        return Err(Error::Silent);
-    }
-    if kind >> 24 == OTHER_MEMORY {
-        return Err(Error::OtherMemory);
-    }
-    let engine = read(MEMORY_ENGINE);
-    if engine == u32::MAX {
-        return Err(Error::Silent);
-    }
-    if engine & RUNNING != 0 {
-        let training = read(MEMORY_TRAINING);
-        return if training != u32::MAX && trained(training) {
-            Ok(Outcome::AlreadyRunning)
-        } else {
-            Err(Error::RunningUntrained(training))
-        };
+    if check(registers)? == Engine::Running {
+        return Ok(Outcome::AlreadyRunning);
     }
 
     for value in RESET_THEN_WRITABLE {

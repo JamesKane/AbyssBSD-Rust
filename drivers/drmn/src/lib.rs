@@ -39,6 +39,7 @@ mod kms;
 mod psp;
 mod render;
 mod si;
+mod si_power;
 mod sink;
 mod vram;
 
@@ -200,7 +201,9 @@ enum Backend {
     },
     Amd(Arc<amd::Amd>),
     /// A Southern Islands part: identified, nothing more yet.
-    SouthernIslands,
+    SouthernIslands {
+        power: Arc<si_power::SiPower>,
+    },
 }
 
 /// `drmnN`.
@@ -279,8 +282,11 @@ impl Driver for Drmn {
                 ) =>
             {
                 si::identify(&aperture, chip, &log)?;
+                let power = si_power::SiPower::new(name, registers.0.clone());
                 Ok(Self {
-                    backend: Backend::SouthernIslands,
+                    backend: Backend::SouthernIslands {
+                        power: Arc::new(power),
+                    },
                 })
             }
             VENDOR_AMD => match amd::identify(&aperture) {
@@ -322,13 +328,17 @@ impl Driver for Drmn {
             match &self.backend {
                 Backend::Nvidia { control, .. } => control::publish(t, node, control),
                 Backend::Amd(a) => amd::publish(t, node, a),
-                Backend::SouthernIslands => {}
+                Backend::SouthernIslands { power } => si_power::publish(t, node, power),
             }
         });
         Ok(())
     }
 
     fn stop(&self, cx: &mut StopCx<'_>, why: StopReason) {
+        if let Backend::SouthernIslands { power } = &self.backend {
+            // Whatever the reason: it acts only on what a trigger started.
+            power.stop();
+        }
         if let Backend::Amd(a) = &self.backend {
             a.stop_interrupts();
             a.unregister_kms(

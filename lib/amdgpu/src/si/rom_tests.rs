@@ -190,3 +190,35 @@ fn each_d700s_limits_boot_values_and_voltage_control() {
         assert_eq!(objects.is_svid2(Rail::Vddc), Ok(false), "{name}");
     }
 }
+
+/// On a live GPU the leakage table runs before anything is checked, so it
+/// may touch nothing but the leakage register: both ROMs' tables stay within
+/// that.
+#[test]
+fn the_leakage_table_reads_only_the_leakage_register() {
+    let Ok(dir) = std::env::var("AMDGPU_SI_VBIOS_DIR") else {
+        return;
+    };
+    for (rom, fuse) in [("vbios-gpu0.rom", 0x2ad2), ("vbios-gpu1.rom", 0x2d12)] {
+        let image = crate::vbios::Image::parse(std::fs::read(std::format!("{dir}/{rom}")).unwrap())
+            .unwrap();
+        struct Fuse(u32);
+        impl crate::regs::Window for Fuse {
+            fn read32(&self, offset: usize) -> u32 {
+                assert_eq!(offset, super::LEAKAGE);
+                self.0
+            }
+            fn write32(&self, offset: usize, _: u32) {
+                panic!("a write to {offset:#x}");
+            }
+        }
+        let fuse = Fuse(fuse);
+        let io = super::leakage_access::LeakageOnly::new(&fuse);
+        let bins = super::voltage::LeakageVoltages::read(&image, &io).unwrap();
+        assert_eq!(io.refused(), None, "{rom}");
+        // And it gives what the answers-anything stub gave.
+        let power = super::powerplay::PowerPlay::parse(&image).unwrap();
+        let boot = super::firmware_info::BootDefaults::read(&image).unwrap();
+        assert!(power.resolve(&bins, &boot).is_ok(), "{rom}");
+    }
+}

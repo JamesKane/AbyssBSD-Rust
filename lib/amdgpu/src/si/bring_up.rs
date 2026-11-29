@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The AbyssBSD Project
+//! Starting power management on a GPU, on request: the checks, then each
+//! step in order, in one place, so a caller cannot misplace one
+//! (docs/GRAPHICS.md section 18.27).
+//!
+//! [`Power`] is the GPU's lifecycle. Its checks refuse before anything is
+//! written (but for the controller's index register, which asking whether the
+//! controller runs takes). One run that writes is allowed per boot: after a
+//! failure, a stop partway or a shutdown, only a power cycle starts again.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+use super::clocks::{ClockRegisters, Clocks};
+use super::dpm::{self, Design, Hardware, Heads, RegisterIo, Running};
+use super::firmware;
+use super::firmware_info::BootDefaults;
+use super::golden;
+use super::leakage_access::{self, LeakageOnly};
+use super::memory_engine;
+use super::powerplay::PowerPlay;
+use super::smc::Controller;
+use super::state::{self, Board};
+use super::survey::{self, Engines};
+use super::tables::VoltageTables;
+use super::voltage::{LeakageVoltages, Millivolts};
+use super::voltage_objects::VoltageObjects;
+use super::{Presence, is_gddr5, pcie_speed_from_status};
+use crate::atom;
+use crate::regs::Window;
+use crate::vbios::Image;
+
+/// Dword indices the checks read.
+mod reg {
+    pub(super) const MEMORY_MISC: u32 = 0xa80;
+    /// `IH_CNTL`, whose bit 0 lets the GPU raise interrupts.
+    pub(super) const INTERRUPT_CONTROL: u32 = 0xf86;
+    /// The first display controller's `CRTC_CONTROL`.
+    pub(super) const DISPLAY_CONTROL: u32 = 0x1b9c;
+}
+
+/// The master enable, and what the controller says it is doing.
+const DISPLAY_ON: u32 = (1 << 0) | (1 << 16);
+/// The link speed the machine's tables were made at: 8 GT/s.
+const LINK_8_GT: u8 = 2;
+
+/// A step that writes, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Step {
+    /// The golden settings.
+    Golden,
+    /// The memory engine's firmware and training.
+    MemoryEngine,
+    /// The clock registers read, static power management on.
+    SetUp,
+    /// Power management started.
+    Enable,
+    /// The first switch, with no display, and the thermal range again.
+    FirstSwitch,
+}
+
+impl Step {
+    /// In order.
+    pub const ALL: [Self; 5] = [
+        Self::Golden,
+        Self::MemoryEngine,
+        Self::SetUp,
+        Self::Enable,
+        Self::FirstSwitch,
+    ];
+
+    /// Counting from 1.
+    #[must_use]
+    pub fn from_number(n: i32) -> Option<Self> {
+        let at = usize::try_from(n).ok()?.checked_sub(1)?;
+        Self::ALL.get(at).copied()
+    }
+}
+
+/// Why a GPU was left alone. Nothing but the controller's index register was
+/// written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// A run that wrote has been made since power on.
+    AlreadyRun,
+    /// A register the checks need reads all ones.
+    Silent,
+    /// The firmware did not initialise it.
+    NotPosted,
+    /// The link's speed, as the power tables number it: not 8 GT/s.
+    Link(Option<u8>),
+    NotGddr5,
+    /// The interrupt ring or the GPU's interrupts are on, and nothing here
+    /// handles one.
+    InterruptsOn,
+    /// Display controllers are on, a bit each: what they show is not read
+    /// yet, and training the memory might disturb it.
+    DisplaysOn(u32),
+    MemoryEngine(memory_engine::Error),
+    /// Someone else's power management runs.
+    ControllerRunning,
+    /// The leakage table tried an access it may not make.
+    LeakageAccess(leakage_access::Refused),
+    /// A part of the video BIOS could not be read: which.
+    VideoBios(&'static str),
+    /// A firmware file could not be read: which.
+    Firmware(&'static str),
+    /// What is prepared before the first write could not be.
+    Prepare(dpm::Error),
+}
+
+/// The files a run needs: the GPU's video BIOS image, and the controller's
+/// and memory engine's firmware.
+#[derive(Debug)]
+pub struct Files {
+    pub rom: Vec<u8>,
+    pub controller: Vec<u8>,
+    pub memory: Vec<u8>,
+}
+
+/// What a run goes through, for the caller's log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// Every check passed.
+    Checked,
+    /// A step is about to be made.
+    Before(Step),
+    /// The clock registers read at [`Step::SetUp`] are not those the checks
+    /// read; the later ones are used.
+    ClocksChanged,
+}
+
+/// The GPU as a run reaches it.
+pub struct Machine<'a, B: atom::Io> {
+    /// The register window.
+    pub registers: &'a dyn Window,
+    /// The registers as the video BIOS's tables see them: on a GPU,
+    /// [`RegisterIo`] over the same window.
+    pub bios: &'a B,
+    /// The PCI Express capability's link status register.
+    pub link_status: Option<u16>,
+    pub delay_us: &'a dyn Fn(u64),
+    pub report: &'a dyn Fn(Event),
+}
+
+impl<B: atom::Io> core::fmt::Debug for Machine<'_, B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Machine").finish_non_exhaustive()
+    }
+}
+
+impl<'a, B: atom::Io> Machine<'a, B> {
+    fn hardware(&self) -> Hardware<'a, B> {
+        Hardware {
+            registers: self.registers,
+            bios: self.bios,
+            delay_us: self.delay_us,
+        }
+    }
+
+    fn read(&self, register: u32) -> u32 {
+        self.registers.read32(register as usize * 4)
+    }
+
+    /// A register a check needs: all ones is no answer.
+    fn answer(&self, register: u32) -> Result<u32, Refusal> {
+        match self.read(register) {
+            u32::MAX => Err(Refusal::Silent),
+            value => Ok(value),
+        }
+    }
+}
+
+/// What the video BIOS and the GPU said, kept for as long as power
+/// management runs.
+#[derive(Debug)]
+struct Facts {
+    image: Image,
+    power: PowerPlay<Millivolts>,
+    voltages: VoltageTables,
+    boot: BootDefaults,
+    board: Board,
+    memory_module: u8,
+    revision: u8,
+}
+
+impl Facts {
+    fn design<'a>(&'a self, clocks: &'a Clocks<'a>) -> Design<'a> {
+        Design {
+            image: &self.image,
+            power: &self.power,
+            voltages: &self.voltages,
+            clocks,
+            board: self.board,
+            boot: self.boot,
+            memory_module: self.memory_module,
+            revision: self.revision,
+        }
+    }
+}
+
+/// Where a run that did not finish stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub step: Step,
+    pub error: StepError,
+    /// How shutting the controller down again went, for a failure after
+    /// power management had begun to start.
+    pub shutdown: Result<(), Vec<dpm::Error>>,
+}
+
+/// What a step failed with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StepError {
+    MemoryEngine(memory_engine::Error),
+    PowerManagement(dpm::Error),
+    VideoBios,
+}
+
+/// Running power management and what it runs on.
+#[derive(Debug)]
+pub struct Controlled {
+    facts: Facts,
+    running: Running,
+}
+
+/// One GPU's power management since power on.
+#[derive(Debug, Default)]
+pub enum Power {
+    /// Nothing has been written.
+    #[default]
+    Untouched,
+    /// Stopped after a step short of the end, as asked. Power management
+    /// does not run.
+    Stopped(Step),
+    Running(Box<Controlled>),
+    Failed(Failure),
+    /// Shut down: how it went.
+    ShutDown(Result<(), Vec<dpm::Error>>),
+}
+
+impl Power {
+    /// Checks the GPU and, if `last` names a step, makes the steps up to it.
+    /// With `None` only the checks are made, which may be done again.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal`]: nothing was written. A step that fails is not one: it is
+    /// [`Power::Failed`], with the controller shut down again if it had
+    /// been started.
+    pub fn start<B: atom::Io>(
+        &mut self,
+        machine: &Machine<'_, B>,
+        files: Files,
+        last: Option<Step>,
+    ) -> Result<(), Refusal> {
+        if !matches!(self, Self::Untouched) {
+            return Err(Refusal::AlreadyRun);
+        }
+        let (facts, smc, mc) = check(machine, files)?;
+        (machine.report)(Event::Checked);
+        if let Some(last) = last {
+            *self = run(machine, facts, &smc, &mc, last);
+        }
+        Ok(())
+    }
+
+    /// Shuts power management down if it runs; any other state is left as
+    /// it is. This never touches a controller a run here did not start.
+    pub fn shut_down<B: atom::Io>(&mut self, machine: &Machine<'_, B>) {
+        if let Self::Running(_) = self
+            && let Self::Running(controlled) = core::mem::take(self)
+        {
+            let Controlled { facts, running } = *controlled;
+            let outcome = match Clocks::new(&facts.image) {
+                Ok(clocks) => facts
+                    .design(&clocks)
+                    .disable(&machine.hardware(), Some(running)),
+                Err(e) => Err(alloc::vec![dpm::Error::Clocks(e)]),
+            };
+            *self = Self::ShutDown(outcome);
+        }
+    }
+}
+
+/// Everything that can refuse, before the first write.
+fn check<B: atom::Io>(
+    machine: &Machine<'_, B>,
+    files: Files,
+) -> Result<(Facts, Vec<u8>, Vec<u8>), Refusal> {
+    match super::presence(machine.registers) {
+        Presence::Silent => return Err(Refusal::Silent),
+        Presence::NotPosted => return Err(Refusal::NotPosted),
+        Presence::Posted { .. } => {}
+    }
+    let speed = machine.link_status.and_then(pcie_speed_from_status);
+    if speed != Some(LINK_8_GT) {
+        return Err(Refusal::Link(speed));
+    }
+    if !is_gddr5(machine.answer(reg::MEMORY_MISC)?) {
+        return Err(Refusal::NotGddr5);
+    }
+    let engines = Engines::from_registers(
+        machine.read(survey::MEMORY_ENGINE),
+        machine.read(survey::MEMORY_TRAINING),
+        machine.read(survey::RUN_LIST_CONTROL),
+        machine.read(survey::INTERRUPT_RING_CONTROL),
+    )
+    .ok_or(Refusal::Silent)?;
+    if engines.interrupt_ring || machine.answer(reg::INTERRUPT_CONTROL)? & 1 != 0 {
+        return Err(Refusal::InterruptsOn);
+    }
+    let mut displays = 0;
+    for (i, offset) in survey::DISPLAY_OFFSETS.into_iter().enumerate() {
+        if machine.answer(reg::DISPLAY_CONTROL + offset)? & DISPLAY_ON != 0 {
+            displays |= 1 << i;
+        }
+    }
+    if displays != 0 {
+        return Err(Refusal::DisplaysOn(displays));
+    }
+    memory_engine::check(machine.registers).map_err(Refusal::MemoryEngine)?;
+    if Controller::new(machine.registers, machine.delay_us).is_running() {
+        return Err(Refusal::ControllerRunning);
+    }
+
+    let bios = |what| move |_| Refusal::VideoBios(what);
+    let image = Image::parse(files.rom).map_err(bios("image"))?;
+    let leakage = LeakageOnly::new(machine.registers);
+    let bins = LeakageVoltages::read(&image, &leakage);
+    if let Some(refused) = leakage.refused() {
+        return Err(Refusal::LeakageAccess(refused));
+    }
+    let bins = bins.map_err(|_| Refusal::VideoBios("leakage voltages"))?;
+    let boot = BootDefaults::read(&image).map_err(|_| Refusal::VideoBios("boot clocks"))?;
+    let power = PowerPlay::parse(&image)
+        .map_err(|_| Refusal::VideoBios("power tables"))?
+        .resolve(&bins, &boot)
+        .map_err(|_| Refusal::VideoBios("power tables' voltages"))?;
+    let tables = |()| Refusal::VideoBios("voltage tables");
+    let objects = VoltageObjects::new(&image).map_err(|_| tables(()))?;
+    let voltages = VoltageTables::read(&objects).map_err(|_| tables(()))?;
+    let revision = survey::revision(machine.answer(survey::REVISION_STRAP)?);
+    let memory_module = survey::memory_module(machine.answer(survey::BIOS_SCRATCH_4)?);
+
+    firmware::Smc::parse(&files.controller).map_err(|_| Refusal::Firmware(firmware::file::SMC))?;
+    firmware::MemoryController::parse(&files.memory)
+        .map_err(|_| Refusal::Firmware(firmware::file::MC))?;
+
+    // A first reading of the clocks, so that everything can be prepared
+    // once before anything is written. Nothing before `set_up` changes
+    // them; it reads them again.
+    let facts = {
+        let clocks = Clocks::new(&image).map_err(|_| Refusal::VideoBios("clock tables"))?;
+        let board = Board {
+            clocks: ClockRegisters::read(machine.registers),
+            timer_clock: state::timer_clock(machine.registers, clocks.reference.core),
+            pcie_speed: LINK_8_GT,
+        };
+        Facts {
+            image,
+            power,
+            voltages,
+            boot,
+            board,
+            memory_module,
+            revision,
+        }
+    };
+    let clocks = Clocks::new(&facts.image).map_err(|_| Refusal::VideoBios("clock tables"))?;
+    facts
+        .design(&clocks)
+        .prepare(&files.controller)
+        .map_err(Refusal::Prepare)?;
+    Ok((facts, files.controller, files.memory))
+}
+
+/// The steps, up to `last`.
+fn run<B: atom::Io>(
+    machine: &Machine<'_, B>,
+    mut facts: Facts,
+    controller: &[u8],
+    memory: &[u8],
+    last: Step,
+) -> Power {
+    let failed = |step, error| {
+        Power::Failed(Failure {
+            step,
+            error,
+            shutdown: Ok(()),
+        })
+    };
+    let before = |step| (machine.report)(Event::Before(step));
+    let hw = machine.hardware();
+
+    before(Step::Golden);
+    golden::apply(machine.registers, golden::tahiti());
+    if last == Step::Golden {
+        return Power::Stopped(last);
+    }
+
+    before(Step::MemoryEngine);
+    let loaded = firmware::MemoryController::parse(memory)
+        .map_err(|_| StepError::VideoBios)
+        .and_then(|f| {
+            memory_engine::load(machine.registers, machine.delay_us, &f)
+                .map_err(StepError::MemoryEngine)
+        });
+    if let Err(e) = loaded {
+        return failed(Step::MemoryEngine, e);
+    }
+    if last == Step::MemoryEngine {
+        return Power::Stopped(last);
+    }
+
+    before(Step::SetUp);
+    let read = dpm::set_up(&hw);
+    if read != facts.board.clocks {
+        (machine.report)(Event::ClocksChanged);
+        facts.board.clocks = read;
+    }
+    if last == Step::SetUp {
+        return Power::Stopped(last);
+    }
+
+    before(Step::Enable);
+    let started = {
+        let Ok(clocks) = Clocks::new(&facts.image) else {
+            return failed(Step::Enable, StepError::VideoBios);
+        };
+        let design = facts.design(&clocks);
+        design
+            .prepare(controller)
+            .and_then(|prepared| design.enable(&hw, &prepared))
+            // A start that failed may leave the controller running.
+            .map_err(|e| (e, design.disable(&hw, None)))
+    };
+    let mut running = match started {
+        Ok(running) => running,
+        Err((error, shutdown)) => {
+            return Power::Failed(Failure {
+                step: Step::Enable,
+                error: StepError::PowerManagement(error),
+                shutdown,
+            });
+        }
+    };
+    if last == Step::Enable {
+        // Started and not switched: it is running, and to be shut down.
+        return Power::Running(Box::new(Controlled { facts, running }));
+    }
+
+    before(Step::FirstSwitch);
+    let switched = {
+        let Ok(clocks) = Clocks::new(&facts.image) else {
+            return failed(Step::FirstSwitch, StepError::VideoBios);
+        };
+        let design = facts.design(&clocks);
+        // No display controller is on: the checks saw to it.
+        let switched = design
+            .displays_changed(&hw, &mut running, Heads::default())
+            .and_then(|_| design.renew_thermal_range(&hw));
+        match switched {
+            Ok(()) => Ok(running),
+            Err(e) => Err((e, design.disable(&hw, Some(running)))),
+        }
+    };
+    match switched {
+        Ok(running) => Power::Running(Box::new(Controlled { facts, running })),
+        Err((error, shutdown)) => Power::Failed(Failure {
+            step: Step::FirstSwitch,
+            error: StepError::PowerManagement(error),
+            shutdown,
+        }),
+    }
+}
+
+/// The register window as the video BIOS's tables' kind of access, for
+/// [`Machine::bios`] on a GPU.
+#[must_use]
+pub fn bios_registers<'a>(registers: &'a dyn Window, delay_us: &'a dyn Fn(u64)) -> RegisterIo<'a> {
+    RegisterIo {
+        registers,
+        delay_us,
+    }
+}

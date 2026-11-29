@@ -29,7 +29,7 @@ pub const BIOS_SCRATCH_4: u32 = 0x5cd;
 /// Each display controller's registers, from its own base.
 const DISPLAY: [u32; 4] = [0x1b9c, 0x1b80, 0x1b87, 0x1b8d];
 /// The six display controllers' bases, from the first's.
-const DISPLAY_OFFSETS: [u32; 6] = [0, 0x300, 0x2600, 0x2900, 0x2c00, 0x2f00];
+pub const DISPLAY_OFFSETS: [u32; 6] = [0, 0x300, 0x2600, 0x2900, 0x2c00, 0x2f00];
 
 /// The memory controller's engine: its control, and its training's state.
 pub const MEMORY_ENGINE: u32 = 0xa32;
@@ -41,7 +41,7 @@ pub const INTERRUPT_RING_CONTROL: u32 = 0xf80;
 
 /// The registers that are not a display controller's: dword indices.
 #[rustfmt::skip]
-const PLAIN: [u32; 37] = [
+const PLAIN: [u32; 38] = [
     // The memory's type and shape.
     0xa80, 0x9d8,
     // The engine and memory clocks' settings.
@@ -59,6 +59,8 @@ const PLAIN: [u32; 37] = [
     // golden clock gating values (`CB_CGTT_SCLK_CTRL`), and the engines.
     0x19c, 0x2698,
     MEMORY_ENGINE, MEMORY_TRAINING, RUN_LIST_CONTROL, INTERRUPT_RING_CONTROL,
+    // `IH_CNTL`, the interrupts' other enable.
+    0xf86,
 ];
 
 /// The survey's registers, as dword indices.

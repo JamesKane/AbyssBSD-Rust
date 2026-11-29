@@ -20,7 +20,7 @@ use crate::regs::Window;
 const BUSES: [u8; 2] = [2, 6];
 
 #[derive(Clone, Debug, PartialEq)]
-enum Line {
+pub(super) enum Line {
     Mark(String),
     Read(u32, u32),
     Write(u32, u32),
@@ -29,7 +29,7 @@ enum Line {
 }
 
 /// One GPU's early lines in order, or `None` for a capture without them.
-fn early(bus: u8) -> Option<Vec<(u32, Line)>> {
+pub(super) fn early(bus: u8) -> Option<Vec<(u32, Line)>> {
     let dir = std::env::var("AMDGPU_SI_CAPTURE_DIR").ok()?;
     let text = std::fs::read_to_string(std::format!("{dir}/si-smclog-load.txt")).unwrap();
     let mut all: Vec<(u32, Vec<&str>)> = text
@@ -176,12 +176,20 @@ fn the_firmware_leaves_the_memory_engine_stopped_and_untrained() {
 }
 
 /// The log's lines from a point, consumed in order.
-struct Replay<'a> {
+pub(super) struct Replay<'a> {
     lines: &'a [(u32, Line)],
     at: Cell<usize>,
 }
 
-impl Replay<'_> {
+impl<'a> Replay<'a> {
+    /// From the line after `mark`.
+    pub(super) fn after(lines: &'a [(u32, Line)], mark: &str) -> Self {
+        Self {
+            lines,
+            at: Cell::new(after_mark(lines, mark)),
+        }
+    }
+
     /// The next access; marks are passed over.
     fn next(&self) -> &(u32, Line) {
         loop {
@@ -193,7 +201,7 @@ impl Replay<'_> {
         }
     }
 
-    fn peek(&self) -> &Line {
+    pub(super) fn peek(&self) -> &Line {
         let at = self.at.get();
         &self.lines[at..]
             .iter()
@@ -271,23 +279,9 @@ fn loading_the_memory_engine_replays_the_machine() {
         let Some(lines) = early(bus) else {
             return;
         };
-        // The loader's first read after the memory block's own setup.
-        let from = after_mark(&lines, "gmc_v6_0_hw_init");
-        let at = from
-            + lines[from..]
-                .iter()
-                .position(|(_, l)| matches!(l, Line::Read(0xa32, _)))
-                .unwrap();
-        let loader = Loader {
-            replay: Replay {
-                lines: &lines,
-                at: Cell::new(at),
-            },
-            // The kind of memory, which the reference read earlier to
-            // choose the file: the value at its snapshot.
-            memory_kind: firmware_state(bus)[&0xa80],
-            program: RefCell::default(),
-        };
+        // The kind of memory, which the reference read earlier to choose the
+        // file: the value at its snapshot.
+        let loader = Loader::at_the_load(&lines, firmware_state(bus)[&0xa80]);
         let parsed = firmware::MemoryController::parse(&file).unwrap();
         let delay = |_| {};
         assert_eq!(
@@ -298,7 +292,7 @@ fn loading_the_memory_engine_replays_the_machine() {
         assert_eq!(checksum(&loader.program.borrow()), PROGRAM_SUM, "bus {bus}");
         // The next thing the reference did was the memory block's address
         // translation setup, not another read of the training.
-        let next = loader.replay.peek();
+        let next = loader.peek();
         assert!(
             matches!(next, Line::Write(0x819, _)),
             "bus {bus}: after the load, {next:x?}"
@@ -322,10 +316,36 @@ fn checksum(words: &[u32]) -> (usize, u32, u32) {
 
 /// The loader's registers: the log, but for the program port, whose writes
 /// the log left out, and the memory's kind.
-struct Loader<'a> {
+pub(super) struct Loader<'a> {
     replay: Replay<'a>,
     memory_kind: u32,
     program: RefCell<Vec<u32>>,
+}
+
+impl<'a> Loader<'a> {
+    /// At the engine's control read that starts the load, with the memory's
+    /// kind the reference read earlier.
+    pub(super) fn at_the_load(lines: &'a [(u32, Line)], memory_kind: u32) -> Self {
+        let from = after_mark(lines, "gmc_v6_0_hw_init");
+        let at = from
+            + lines[from..]
+                .iter()
+                .position(|(_, l)| matches!(l, Line::Read(0xa32, _)))
+                .unwrap();
+        Self {
+            replay: Replay {
+                lines,
+                at: Cell::new(at),
+            },
+            memory_kind,
+            program: RefCell::default(),
+        }
+    }
+
+    /// The log's next access.
+    pub(super) fn peek(&self) -> &Line {
+        self.replay.peek()
+    }
 }
 
 impl Window for Loader<'_> {

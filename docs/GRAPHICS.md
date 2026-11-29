@@ -2206,22 +2206,8 @@ loads it first. The first run is on the GPU with no display.
 earlier version of this paragraph said `prepare` could come before the first write. It cannot: it
 needs the clock registers that `set_up` reads.)
 
-**Still to settle in writing the trigger:**
-
-- **what can refuse early, must:** reading both firmware files, `MemoryRegisters::check`, the power
-  limits, and the check that the power controller is not already running (`enable` makes it too
-  late, after the golden settings and the load; it writes only the controller's index register);
-- **the interrupt check needs both enables:** the ring's (`IH_RB_CNTL`) and `IH_CNTL`'s
-  `ENABLE_INTR` (`0xf86`, bit 0). The firmware leaves both off (`IH_CNTL` `0x1080000`). The survey
-  does not read `IH_CNTL` yet;
-- **one library function** for the whole order, so `drmn` cannot misplace a step, with a model
-  test that a refusal at each check writes nothing;
-- **power off first.** All three captures began with the Mac powered off. After a restart from
-  macOS or the FreeBSD stick, the engines, the power controller and the golden settings may be as
-  the last driver left them. The first AbyssBSD boot, and any triggered run, start from power off;
-- **the way back:** `Design::disable` (18.26) is written. The trigger is to call it from `drmn`'s
-  `stop` on shutdown and reboot, and offer it on its own. Power off after a run all the same (18.26
-  says why).
+**The trigger** (18.27) settles what this section had left open: the early refusals, both
+interrupt enables, one function for the order, powering off first, and the way back.
 
 ### 18.26 S2d: shutting power management down (2026-11-29)
 
@@ -2274,12 +2260,78 @@ reference's driver start power management again after a restart, as far as its o
 Nothing shows that a start from this state behaves as one from power off, and every capture began
 powered off. And a hang or a panic runs no shutdown at all.
 
-**Not wired:** `drmn` has no running power management to stop until the trigger exists. The kernel
-calls each driver's `stop` at shutdown and reboot, which is where it goes. **Rules for that
-wiring:** `disable` acts on any running controller, including one this driver never started (the
-FreeBSD stick's, after a warm restart). So `stop` calls it only on a GPU where the trigger began a
-start: an attach without the trigger still writes nothing. Whether the trigger may stop such a
-controller is a separate decision. And a device node the kernel adopted is skipped at shutdown, so
-the trigger must check that its node is not one, above all on the GPU showing the firmware's
-picture.
+**Wired** by the trigger (18.27). `disable` acts on any running controller, including one this
+driver never started (the FreeBSD stick's, after a warm restart), so `stop` calls it only where a
+trigger run left power management running. The trigger does not stop anyone else's: it refuses.
+(Shutdown skips device nodes the kernel adopted; it adopts only its own, such as `nexus`, never
+`drmn`'s.)
+
+### 18.27 S2d: the trigger (2026-11-29)
+
+**`si::bring_up`** holds the whole start: its checks, its order and its lifecycle. `drmn`
+(`si_power.rs`) adds only the registers, the files and three sysctls under each D700's node. None
+of it runs at attach, which still writes nothing. A run is made on its own kernel thread and logs
+each step before making it.
+
+| sysctl `dev.drmn.N.` | |
+|---|---|
+| `si_power` (write; needs `hw.drmn.debug`, on by default) | `0`: the checks alone. `1` to `5`: the checks, then the steps up to that one: golden settings, memory engine, set up, enable, first switch |
+| `si_shutdown` (write 1) | `Design::disable`, if a run left power management running |
+| `si_state` (read) | where this GPU has got to |
+
+**The checks,** all before the first write. The only write is the power controller's index
+register, which asking whether the controller runs takes:
+
+- initialised by the firmware; GDDR5; no register read as all ones;
+- the link at 8 GT/s, from the PCIe capability;
+- both interrupt enables off;
+- **every display controller off** (neither bit 0 nor bit 16 of `CRTC_CONTROL`). So the GPU with
+  the monitor (bus 6) is refused until the display probe exists. This also keeps the memory
+  retraining off a live picture, and makes the first switch's "no display" true;
+- the memory engine's own checks (`memory_engine::check`);
+- no power controller running: the trigger never stops one it did not start;
+- the video BIOS read. Its leakage table runs against registers that give the leakage register and
+  nothing else (`si::leakage_access`); both of the Mac's ROMs stay within that;
+- both firmware files parse, and everything power management prepares can be prepared, from a
+  first read of the clock registers. `set_up` reads them again, and a run logs it if they differ.
+
+**One run that writes per power-on.** After a refusal nothing has been written and another try is
+allowed. After a run, a failure or a shutdown, only a power cycle starts again. A failure from
+`enable` on shuts the controller down. `drmn`'s `stop` (shutdown, reboot, detach) shuts down what a
+run left running, but not a run still in progress.
+
+**Checked on the host:**
+
+- on the controller model (`si::bring_up_tests`): every refusal writes only the index register and
+  leaves the GPU untouched; the checks alone can be repeated; a whole run is the steps in order,
+  once; each stop point; failures at the memory engine, `enable` and the first switch leave the
+  controller stopped;
+- **against the machine,** bus 6's GPU through the one function: the golden settings, the memory
+  engine's loading, then power management's start, first switch and thermal range, each from its log
+  and each log's part used to its end. Without the golden step, with one entry short, or without the
+  thermal range, the test fails. Its display is presented to the checks as off, which the real
+  checks would refuse. Bus 2's trace renews the range later, after the video switch, so the function
+  does not replay it. The checks' own reads are served from what the machine first read.
+
+**Not checked anywhere:** `si_power.rs` (nothing in QEMU has a D700); that each step's log line is
+on the screen before a hang; a first run on bus 2, whose first switch matches the machine's only up
+to the thermal range.
+
+**Nothing here can run yet: AbyssBSD has not booted on the Mac Pro** ([MACPRO.md](MACPRO.md) MP4).
+The stick also needs `tahiti_smc.bin` and `tahiti_mc.bin` (AMD's firmware, not in this repository)
+in `/lib/firmware/amdgpu/`. **Not wired yet:** the Mac's power limit (`asmc`) and polling the GPU's
+temperature. The controller's own thermal protection is set up, but nothing here reacts to heat, so
+**runs are made on an idle machine.**
+
+**The first run** (once MP4 is done):
+
+1. Power off. Boot AbyssBSD from the stick, and pass the survey comparison on the saved messages
+   (18.17, 18.24).
+2. `sysctl dev.drmn.0.si_power=0`, and the same for `drmn.1`. The GPU with the monitor must refuse
+   with `DisplaysOn`; the other must pass with `Checked`. Any other refusal stops here.
+3. On the GPU without a display, one run per power-on, each from power off, until one finishes:
+   `si_power=1` (golden), then `2` (memory engine), `3`, `4`, and `5` (first switch). Save the
+   messages after each.
+4. After step 4 or 5, `sysctl dev.drmn.N.si_shutdown=1`, and check `si_state`.
+5. Power off. Do not warm-boot into FreeBSD or macOS after a run.
 

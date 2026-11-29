@@ -21,6 +21,7 @@
 
 pub mod activity;
 pub mod arbitration;
+pub mod bring_up;
 pub mod clocks;
 pub mod dpm;
 pub mod estimation;
@@ -29,6 +30,7 @@ pub mod firmware_info;
 pub mod fixed;
 pub mod golden;
 mod golden_tables;
+pub mod leakage_access;
 pub mod memory_engine;
 pub mod memory_registers;
 pub mod policy;
@@ -42,6 +44,8 @@ pub mod voltage_objects;
 
 use crate::regs::Window;
 
+#[cfg(test)]
+mod bring_up_tests;
 #[cfg(test)]
 mod capture_tests;
 #[cfg(test)]

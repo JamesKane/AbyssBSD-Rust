@@ -1037,9 +1037,15 @@ fn fan_table(fan: &super::powerplay::Fan, duty: u32, clock: u32, source: u32) ->
 
 /// A register window as the BIOS tables' kind of access, for the steps that
 /// share code with them.
-struct RegisterIo<'a> {
-    registers: &'a dyn Window,
-    delay_us: &'a dyn Fn(u64),
+pub struct RegisterIo<'a> {
+    pub(super) registers: &'a dyn Window,
+    pub(super) delay_us: &'a dyn Fn(u64),
+}
+
+impl core::fmt::Debug for RegisterIo<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RegisterIo").finish_non_exhaustive()
+    }
 }
 
 impl atom::Io for RegisterIo<'_> {

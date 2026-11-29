@@ -460,6 +460,8 @@ Mesa's RADV takes GCN 1 (GFX6) as FreeBSD packages build it is to check before t
   - when the SMC's platform limit is active, both GPUs drop to their lowest state (macOS's
     behavior, 300 MHz).
 
+  Power management's start is on request only (GRAPHICS 18.27): after MP4, its first run follows
+  that section, with `tahiti_smc.bin` and `tahiti_mc.bin` on the stick in `/lib/firmware/amdgpu/`.
   Until then the GPUs idle undriven at boot clocks, and the fan policy covers them.
 - **EIST** through `_PSS`, and `_CST` idle (P11 has `_CST`).
 - **HD Audio** on the C602J, and the HDMI audio of the display GPU.

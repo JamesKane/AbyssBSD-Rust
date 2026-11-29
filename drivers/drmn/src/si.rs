@@ -2,9 +2,10 @@
 //! Southern Islands under `drmn` (docs/GRAPHICS.md section 18): for now, the
 //! GPU is identified and what its power management will start from is logged,
 //! with a survey of its registers to compare with the reference's reads.
-//! Only reads: no register is written, bus mastering stays off and no
+//! Attach only reads: no register is written, bus mastering stays off and no
 //! interrupt is asked for, so the firmware's display (which `gop-kms` shows)
-//! is left as it is. The hardware knowledge is in `amdgpu::si`.
+//! is left as it is. Starting power management is asked for later, by the
+//! sysctls of `si_power`. The hardware knowledge is in `amdgpu::si`.
 
 use alloc::vec::Vec;
 
@@ -28,7 +29,7 @@ impl Window for Registers<'_> {
 }
 
 /// The video BIOS the firmware's `VFCT` table holds for this function.
-fn vbios_image(gpu: &Aperture) -> Option<Vec<u8>> {
+pub(crate) fn vbios_image(gpu: &Aperture) -> Option<Vec<u8>> {
     let vfct = bus::manager().acpi_table(*b"VFCT")?;
     let a = gpu.pci().function.addr;
     let ident = gpu.pci().function.header.ident;
@@ -98,17 +99,19 @@ fn log_golden(bus: u8, registers: &Registers<'_>, log: &dyn Fn(core::fmt::Argume
 const EXPRESS_CAPABILITY: u8 = 0x10;
 const LINK_STATUS: u16 = 0x12;
 
-/// Logs the link's speed as the power tables number it.
-fn log_link(gpu: &Aperture, log: &dyn Fn(core::fmt::Arguments<'_>)) {
+/// The PCI Express capability's link status register.
+pub(crate) fn link_status(gpu: &Aperture) -> Option<u16> {
     let pci = gpu.pci();
-    let speed = pci
-        .function
+    pci.function
         .caps
         .iter()
         .find(|c| c.id == EXPRESS_CAPABILITY)
         .map(|c| pci.read16(u16::from(c.offset) + LINK_STATUS))
-        .and_then(amdgpu::si::pcie_speed_from_status);
-    match speed {
+}
+
+/// Logs the link's speed as the power tables number it.
+fn log_link(gpu: &Aperture, log: &dyn Fn(core::fmt::Arguments<'_>)) {
+    match link_status(gpu).and_then(amdgpu::si::pcie_speed_from_status) {
         Some(speed) => log(format_args!("PCI Express link speed {speed} (2 is 8 GT/s)")),
         None => log(format_args!("PCI Express link speed not read")),
     }
