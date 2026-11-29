@@ -65,13 +65,16 @@ pin() {
 # Whether CPUs 0, 6 and 14 run within 2% of the pin, measured (ubench
 # clock: dev.cpu.0.freq reads the level cpufreq believes in, not the
 # clock); prints their kbench env clock lines.
+# Three lines or it fails: a ubench from before the clock mode prints none.
 clock_ok() {
-	ok=0
+	ok=0 n=0
 	for line in $($IN/ubench clock 0 6 14 | awk '{ print $4 }'); do
+		n=$((n + 1))
 		echo "kbench env clock $line"
 		mhz=${line#*=}
 		[ $((mhz * 100)) -ge $((PIN * 98)) ] && [ $((mhz * 100)) -le $((PIN * 102)) ] || ok=1
 	done
+	[ $n -eq 3 ] || { echo "perf-run: ubench gave $n clock readings, not 3 (built before its clock mode?)" >&2; ok=1; }
 	return $ok
 }
 if [ $side = freebsd ]; then
@@ -103,8 +106,18 @@ cp $IN/ubench $IN/tree.tar $IN/fsx $root/tmp/
 cp $IN/ubench-p6 $root/tmp/ubench-p6
 case " $* " in *" p7 "*) cp $IN/p7-run.sh $IN/iperf3 $IN/libiperf.so.0 $root/tmp/ ;; esac
 
-# A quiet start: boot's own work done, then no periodic run, and a load
-# under 0.3.
+# A quiet start: boot's own work done (rc's background fsck, then no
+# periodic run), and a load under 0.3.  rc's bgfsck sleeps 60 s before it
+# checks, and fsck_ffs starts with sync(). Unwaited, that fell in a run
+# started 27 s after boot with the ufs suite's writes still dirty, as
+# AbyssBSD reached the tmpfs storms: create, rename and unlink 10-14% slower
+# (2026-11-29, ROADMAP P10).  Its logger lives until the check is done.
+bgfsck='logger -p daemon.notice -t fsck'
+for i in $(jot 720); do
+	pgrep -f "$bgfsck" >/dev/null || break
+	sleep 5
+done
+pgrep -f "$bgfsck" >/dev/null && { echo "perf-run: the background fsck is still running" >&2; exit 1; }
 for i in $(jot 720); do
 	pgrep -f /usr/sbin/periodic >/dev/null || break
 	sleep 5
