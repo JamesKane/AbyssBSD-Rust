@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Southern Islands under `drmn` (docs/GRAPHICS.md section 18): for now, the
-//! GPU is identified and what its power management will start from is logged.
+//! GPU is identified and what its power management will start from is logged,
+//! with a survey of its registers to compare with the reference's reads.
 //! Only reads: no register is written, bus mastering stays off and no
 //! interrupt is asked for, so the firmware's display (which `gop-kms` shows)
 //! is left as it is. The hardware knowledge is in `amdgpu::si`.
@@ -9,7 +10,7 @@ use alloc::vec::Vec;
 
 use amdgpu::regs::Window;
 use amdgpu::si::powerplay::PowerPlay;
-use amdgpu::si::{Chip, Presence};
+use amdgpu::si::{Chip, Presence, survey};
 use amdgpu::vbios::{self, Image};
 use bus::AttachError;
 use vgapci::Aperture;
@@ -44,6 +45,31 @@ fn vbios_image(gpu: &Aperture) -> Option<Vec<u8>> {
     .ok()
 }
 
+/// Logs the registers power management starts from, and what it would make
+/// of them.
+fn log_survey(bus: u8, registers: &Registers<'_>, log: &dyn Fn(core::fmt::Arguments<'_>)) {
+    let values = survey::read(registers);
+    for line in survey::lines(bus, &values) {
+        log(format_args!("{line}"));
+    }
+    let value = |register: u32| {
+        values
+            .iter()
+            .find(|v| v.0 == register)
+            .map_or(u32::MAX, |v| v.1)
+    };
+    log(format_args!(
+        "revision {}, memory module {}, {}",
+        survey::revision(value(survey::REVISION_STRAP)),
+        survey::memory_module(value(survey::BIOS_SCRATCH_4)),
+        if amdgpu::si::is_gddr5(value(0xa80)) {
+            "GDDR5"
+        } else {
+            "memory that is not GDDR5"
+        },
+    ));
+}
+
 /// Identifies the GPU.
 ///
 /// # Errors
@@ -56,7 +82,9 @@ pub(crate) fn identify(
 ) -> Result<(), AttachError> {
     let registers = Registers(gpu);
     let ident = gpu.pci().function.header.ident;
-    let posted = match amdgpu::si::presence(&registers) {
+    let presence = amdgpu::si::presence(&registers);
+    let powered = matches!(presence, Presence::Posted { .. });
+    let posted = match presence {
         Presence::Silent => {
             log(format_args!("AMD GPU does not answer"));
             return Err(AttachError::Decline);
@@ -71,6 +99,9 @@ pub(crate) fn identify(
          driver beyond this yet",
         ident.device, ident.revision,
     ));
+    if powered {
+        log_survey(gpu.pci().function.addr.bus, &registers, log);
+    }
     // The BIOS is only decoded: running its tables waits for the driver.
     match vbios_image(gpu).map(Image::parse) {
         Some(Ok(image)) => match PowerPlay::parse(&image) {

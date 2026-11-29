@@ -31,6 +31,7 @@ use super::policy::Plan;
 use super::powerplay::{CLASS_BOOT, Level, PowerPlay};
 use super::smc::{self, Controller, Forced, Message};
 use super::state::{self, Board, Builder};
+use super::survey;
 use super::tables::{self, PowerLimits, StateTable, VoltageTables, layout};
 use super::voltage::Millivolts;
 use crate::atom;
@@ -57,8 +58,6 @@ mod reg {
     pub(super) const FAN_DUTY: usize = 0x1d6;
     pub(super) const FAN_CONTROL: usize = 0x1d7;
     pub(super) const FAN_TACHOMETER: usize = 0x1dc;
-    /// The video BIOS's note of the memory module, in bits 16 to 23.
-    pub(super) const BIOS_SCRATCH_4: usize = 0x5cd;
 }
 
 /// [`reg::GENERAL_POWER`].
@@ -314,7 +313,7 @@ impl<'a> Design<'a> {
             return Err(Error::AlreadyRunning);
         }
         hw.set(reg::GENERAL_POWER, VOLTAGE_CONTROL);
-        let module = (hw.read(reg::BIOS_SCRATCH_4) >> 16).to_le_bytes()[0];
+        let module = survey::memory_module(hw.read(survey::BIOS_SCRATCH_4 as usize));
         if module != self.memory_module {
             return Err(Error::MemoryModule(module));
         }

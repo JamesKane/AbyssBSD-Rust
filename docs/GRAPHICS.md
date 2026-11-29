@@ -1902,3 +1902,27 @@ second capture of both, the display probe and its pixel clock, and `drmn`: the r
 compare first, the trigger, and the sleepable lock that gives each GPU's controller one owner.
 Nothing has run on a GPU.
 
+### 18.17 S2d: the read-only survey (2026-11-29)
+
+At attach, on a GPU the firmware initialised, `drmn` now logs the registers power management starts
+from (`si::survey`), as `si survey <bus>: <register>=<value> ...` lines, then the revision, the
+memory module and the memory type it reads from them. It writes nothing. A test checks that the
+survey covers every register the reference read before its power management started, except
+`MC_SEQ_IO_DEBUG_DATA`. That one, like the PCI Express port register, needs an index written first.
+The survey also reads three registers the trace did not log: the timer clock's two pin registers
+and the revision strap.
+
+**On the first boot,** save the kernel messages to a file and compare, before any hardware trigger
+exists:
+
+```sh
+AMDGPU_SI_CAPTURE_DIR=<capture>/freebsd AMDGPU_SI_SURVEY_LOG=<messages> \
+    cargo test -p amdgpu a_logged_survey -- --nocapture
+```
+
+It fails with every register that differs from the reference's first read, and prints those the
+trace never read. A difference is not necessarily a fault. The reference read after its own driver
+had set up the GPU's other blocks (memory controller, display), and AbyssBSD leaves them as the
+firmware did. Each one has to be explained before the trigger is used. The comparison has run only
+on logs made from the trace, one matching and one with a register changed.
+

@@ -32,6 +32,7 @@ pub mod policy;
 pub mod powerplay;
 pub mod smc;
 pub mod state;
+pub mod survey;
 pub mod tables;
 pub mod voltage;
 pub mod voltage_objects;

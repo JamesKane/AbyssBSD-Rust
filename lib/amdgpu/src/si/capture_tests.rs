@@ -24,6 +24,7 @@ use super::policy::{self, Displays, Heat, VoltageSteps};
 use super::powerplay::PowerPlay;
 use super::smc::{indirect, reg};
 use super::state::{self, Board, Builder};
+use super::survey;
 use super::tables::{self, PowerLimits, StateTable, VoltageTables, layout};
 use super::voltage::{LeakageVoltages, Millivolts};
 use super::voltage_objects::VoltageObjects;
@@ -964,4 +965,68 @@ fn the_power_estimates_table_and_leakage_lookup_are_what_the_machine_wrote() {
         let ticks = bytes(&memory, SOFT_REGISTERS + estimation::SOFT_TICKS_PER_US, 4);
         assert_eq!(ticks, (clocks.reference.core / 100).to_be_bytes());
     }
+}
+
+#[test]
+fn the_survey_covers_what_the_machine_read_first() {
+    let Ok(dir) = std::env::var("AMDGPU_SI_CAPTURE_DIR") else {
+        return;
+    };
+    // Reached only through an index write: see the survey's description.
+    const INDEXED: u32 = 0xa92;
+    for (bus, _) in GPUS {
+        let trace = Trace::read(&dir, bus);
+        let surveyed: Vec<u32> = survey::registers().collect();
+        let early = trace
+            .0
+            .iter()
+            .take_while(|a| !matches!(a, Access::Mark(m) if m == "enable begin"));
+        for access in early {
+            if let Access::Read(register, _) = access {
+                assert!(
+                    *register == INDEXED || surveyed.contains(register),
+                    "bus {bus}: the machine read {register:#x}"
+                );
+            }
+        }
+    }
+}
+
+/// Compares a survey `drmn` logged on the Mac Pro (`AMDGPU_SI_SURVEY_LOG`, a
+/// file holding the kernel's messages) with the reference's first read of each
+/// register in the trace. A difference is for a person to judge, so it fails
+/// and lists them all. Registers the trace never read are only listed.
+#[test]
+fn a_logged_survey_matches_the_machines_first_reads() {
+    let (Ok(dir), Ok(log)) = (
+        std::env::var("AMDGPU_SI_CAPTURE_DIR"),
+        std::env::var("AMDGPU_SI_SURVEY_LOG"),
+    ) else {
+        return;
+    };
+    let log = std::fs::read_to_string(log).unwrap();
+    let mut differences = Vec::new();
+    for (bus, _) in GPUS {
+        let trace = Trace::read(&dir, bus);
+        let ours: BTreeMap<u32, u32> = log
+            .lines()
+            .filter_map(survey::parse_line)
+            .filter(|(b, _)| *b == bus)
+            .flat_map(|(_, values)| values)
+            .collect();
+        for register in survey::registers() {
+            let Some(value) = ours.get(&register) else {
+                differences.push(std::format!("bus {bus}: {register:x} not logged"));
+                continue;
+            };
+            match trace.first(register) {
+                Some(theirs) if theirs != *value => differences.push(std::format!(
+                    "bus {bus}: {register:x} is {value:08x}, was {theirs:08x}"
+                )),
+                Some(_) => {}
+                None => std::println!("bus {bus}: {register:x} = {value:08x} (not traced)"),
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
