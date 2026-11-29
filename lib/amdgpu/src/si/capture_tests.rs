@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::string::String;
 use std::vec::Vec;
 
+use super::arbitration;
 use super::clocks::{self, ClockRegisters, Clocks, MemorySettings};
 use super::firmware_info::BootDefaults;
 use super::policy::{self, Displays, Heat, VoltageSteps};
@@ -572,6 +573,191 @@ fn the_whole_first_driver_state_is_what_the_machine_wrote() {
             (threshold / 512).to_be_bytes(),
             "bus {}",
             gpu.bus
+        );
+    }
+}
+
+/// The memory arbiter's timing table, as the firmware's header names it.
+const TIMING_TABLE: u32 = 0x1_dd64;
+
+/// A register file for the timing sets: seeded as the GPU was, changed by the
+/// trace's own writes as they come and by the BIOS table's, which the trace
+/// does not hold.
+#[derive(Default)]
+struct Registers {
+    values: core::cell::RefCell<BTreeMap<u32, u32>>,
+    writes: core::cell::RefCell<Vec<(u32, u32)>>,
+}
+
+impl atom::Io for Registers {
+    fn read(&self, index: u32) -> u32 {
+        *self
+            .values
+            .borrow()
+            .get(&index)
+            .unwrap_or_else(|| panic!("register {index:#x} was never seeded"))
+    }
+    fn write(&self, index: u32, value: u32) {
+        self.values.borrow_mut().insert(index, value);
+        self.writes.borrow_mut().push((index, value));
+    }
+    fn delay_us(&self, _: u64) {}
+}
+
+#[test]
+fn moving_the_arbiter_to_its_second_registers_is_the_machines_writes() {
+    let Some(gpus) = gpus() else {
+        return;
+    };
+    for gpu in gpus {
+        let registers = Registers::default();
+        for index in [
+            arbitration::reg::TIMING,
+            arbitration::reg::TIMING_2,
+            arbitration::reg::BURST_TIME,
+            arbitration::reg::CLOCK_GATING_CONFIG,
+            arbitration::reg::CLOCK_GATING_REQUEST,
+        ] {
+            let value = gpu.trace.first(index).unwrap();
+            registers.values.borrow_mut().insert(index, value);
+        }
+        arbitration::switch_to_second_registers(&registers);
+        // What the trace wrote to those registers, from the start of the
+        // enable to the first timing set's reads.
+        let ours = registers.writes.borrow().clone();
+        let theirs: Vec<(u32, u32)> = gpu
+            .trace
+            .0
+            .iter()
+            .skip_while(|a| !matches!(a, Access::Mark(m) if m == "enable begin"))
+            .filter_map(|a| match a {
+                Access::Write(r, v) if ours.iter().any(|(o, _)| o == r) => Some((*r, *v)),
+                _ => None,
+            })
+            .take(ours.len())
+            .collect();
+        assert_eq!(ours, theirs, "bus {}", gpu.bus);
+    }
+}
+
+/// The boot level's set (set 0) at the start, and the first switch's four
+/// (sets 3 to 6), built by running the BIOS's table: what each read back, and
+/// the bytes uploaded.
+#[test]
+fn the_memory_timing_sets_are_what_the_machine_wrote() {
+    let Some(gpus) = gpus() else {
+        return;
+    };
+    for gpu in gpus {
+        let displays = if gpu.bus == 6 {
+            Displays::On {
+                count: 1,
+                blank_us: 461,
+            }
+        } else {
+            Displays::Off
+        };
+        let pins = |t: &super::voltage_objects::PinTable| {
+            t.settings.iter().map(|s| s.level).collect::<Vec<_>>()
+        };
+        let (core, interface) = (pins(&gpu.voltages.core), pins(&gpu.voltages.interface));
+        let steps = VoltageSteps {
+            core: &core,
+            interface: &interface,
+        };
+        let plan = policy::plan(&gpu.power, steps, displays, Heat::default()).unwrap();
+        let boot = gpu
+            .power
+            .states
+            .iter()
+            .find(|s| s.class & super::powerplay::CLASS_BOOT != 0)
+            .unwrap()
+            .levels[0];
+        let mut wanted = std::vec![(0u32, boot, "enable end")];
+        for (i, level) in plan.levels.iter().enumerate() {
+            wanted.push((3 + u32::try_from(i).unwrap(), *level, "set power state end"));
+        }
+
+        let registers = Registers::default();
+        for index in [
+            arbitration::reg::RAM_CONFIGURATION,
+            arbitration::reg::SEQUENCER_MISC0,
+            arbitration::reg::TIMING,
+            arbitration::reg::TIMING_2,
+            arbitration::reg::BURST_TIME,
+            // BIOS_SCRATCH_4, the memory module index, which the table reads.
+            0x5cd,
+        ] {
+            let value = gpu.trace.first(index).unwrap();
+            registers.values.borrow_mut().insert(index, value);
+        }
+        // Walk the trace: apply its writes to the registers the table uses,
+        // and at each set's first read (the memory configuration) build it,
+        // then compare the three registers it reads back.
+        let mut wanted_sets = wanted.iter();
+        // Between a set's table and its last read-back.
+        let mut reading_back = false;
+        let mut built = Vec::new();
+        let mut enabled = false;
+        for access in &gpu.trace.0 {
+            match access {
+                Access::Mark(m) if m == "enable begin" => enabled = true,
+                Access::Write(r, v) if registers.values.borrow().contains_key(r) => {
+                    registers.values.borrow_mut().insert(*r, *v);
+                }
+                Access::Read(r, _) if enabled && *r == arbitration::reg::RAM_CONFIGURATION => {
+                    let Some((set, level, mark)) = wanted_sets.next() else {
+                        break;
+                    };
+                    let bytes = arbitration::timing_set(
+                        &gpu.image,
+                        &registers,
+                        level.engine.0,
+                        level.memory.0,
+                    )
+                    .unwrap();
+                    built.push((*set, bytes, *mark));
+                    reading_back = true;
+                }
+                // The reference reads the three back after the table.
+                Access::Read(r, v)
+                    if reading_back
+                        && [
+                            arbitration::reg::TIMING,
+                            arbitration::reg::TIMING_2,
+                            arbitration::reg::BURST_TIME,
+                        ]
+                        .contains(r) =>
+                {
+                    assert_eq!(
+                        registers.values.borrow()[r],
+                        *v,
+                        "bus {}, set {}, register {r:#x}",
+                        gpu.bus,
+                        built.last().unwrap().0
+                    );
+                    reading_back = *r != arbitration::reg::BURST_TIME;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(built.len(), wanted.len(), "bus {}", gpu.bus);
+        for (set, ours, mark) in built {
+            let memory = gpu.trace.memory_at(mark, 0);
+            let at = TIMING_TABLE
+                + u32::try_from(arbitration::FIRST_SET + arbitration::SET * set as usize).unwrap();
+            assert_eq!(
+                bytes(&memory, at, arbitration::SET),
+                ours,
+                "bus {}, set {set}",
+                gpu.bus
+            );
+        }
+        // The controller is told it runs from the second registers.
+        let memory = gpu.trace.memory_at("enable end", 0);
+        assert_eq!(
+            bytes(&memory, TIMING_TABLE, 1),
+            [arbitration::SECOND_REGISTERS]
         );
     }
 }

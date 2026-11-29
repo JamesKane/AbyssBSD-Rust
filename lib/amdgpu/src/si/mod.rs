@@ -19,6 +19,7 @@
 //! AtomBIOS interpreter ([`crate::atom`]) and the image reader
 //! ([`crate::vbios`]) are common to both.
 
+pub mod arbitration;
 pub mod clocks;
 pub mod firmware;
 pub mod firmware_info;

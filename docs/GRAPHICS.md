@@ -1768,3 +1768,22 @@ on the machine). The registers come from the trace's first reads.
 video BIOS's memory register data), and the controller's power estimation tables (leakage, thermal
 estimation, throttling configuration). With S2d, the switch sequence and the fan table question.
 
+### 18.13 S2c: the memory arbitration timing sets (2026-11-29)
+
+**`si::arbitration`.** A set is the memory controller's two timing registers, a refresh rate and a
+burst time. The video BIOS's `DynamicMemorySettings` table **programs the live timing registers**
+for a level's clocks, and the driver reads them back: building a set writes hardware. So the
+arbiter first moves to its second set of registers (`switch_to_second_registers`), as the
+reference does before any set. S2d must keep that order.
+
+**Checked against the trace, on both GPUs:** the switch is the machine's five register writes; and
+with the registers seeded as the GPU was and changed by the trace's writes, running the table for
+the boot level (set 0) and the first switch's four levels (sets 3 to 6) gives every read-back the
+machine saw and the bytes it uploaded. This tests `atom.rs` on a table that does real register
+work.
+
+**Left in S2c:** the memory register table (the video BIOS's per-clock memory settings, which each
+level's register slot names), the thermal estimation table, the throttling configuration and the
+1,024-byte leakage lookup. `si::state` still refuses a driver state until the caller declares the
+memory tables in place.
+
