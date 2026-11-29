@@ -830,8 +830,9 @@ stock 15.1. Open:
     Its clocks were not measured: both sides were asked for 3000 MHz (the bench boot's command line has
     `abyss.bench.pin_perf=88`; the `freq=54xx` in its report is read in the unpinned boot after, as on
     11-25). `p4`-`p7`, clocks measured: 15 of 16 components pass; **`syscall` fails, 1.043** (`getpid`, its
-    only benchmark: AbyssBSD's runs 67.2, 67.2 and 60.8 ns, stock's 64.4, 64.1 and 64.6; not rerun, cause
-    not looked into). `p3` was not run here. All on one kernel.
+    only benchmark: AbyssBSD's runs 67.2, 67.2 and 60.8 ns, stock's 64.4, 64.1 and 64.6; the gate not
+    rerun). Eight more runs in one later boot, unpinned, agreed within 2% (37.8-38.6 ns): the level does
+    not change from process to process; why a boot would set it is open. `p3` was not run here. All on one kernel.
 
 ## Phase 11: Self-hosting and hardening = **v1.0 / Day 1 complete** (L)
 
