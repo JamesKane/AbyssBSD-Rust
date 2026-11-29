@@ -5,13 +5,15 @@
 //! has them): what the firmware left, and the golden settings' writes in
 //! lockstep. The microcode uploads were left out of the log.
 
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use std::collections::BTreeMap;
 use std::string::String;
 use std::vec::Vec;
 
+use super::firmware;
 use super::golden;
+use super::memory_engine::{self, Outcome};
 use super::survey::{self, Engines};
 use crate::regs::Window;
 
@@ -60,7 +62,13 @@ fn early(bus: u8) -> Option<Vec<(u32, Line)>> {
                 "w" => Line::Write(hex(4), hex(5)),
                 "x" => {
                     let repeats: usize = words[4].parse().unwrap();
-                    let last = out.last().unwrap().1.clone();
+                    let last = out
+                        .iter()
+                        .rev()
+                        .find(|(_, l)| !matches!(l, Line::Mark(_)))
+                        .unwrap()
+                        .1
+                        .clone();
                     out.extend(core::iter::repeat_n((seq, last), repeats));
                     continue;
                 }
@@ -174,10 +182,24 @@ struct Replay<'a> {
 }
 
 impl Replay<'_> {
+    /// The next access; marks are passed over.
     fn next(&self) -> &(u32, Line) {
+        loop {
+            let at = self.at.get();
+            self.at.set(at + 1);
+            if !matches!(self.lines[at].1, Line::Mark(_)) {
+                return &self.lines[at];
+            }
+        }
+    }
+
+    fn peek(&self) -> &Line {
         let at = self.at.get();
-        self.at.set(at + 1);
-        &self.lines[at]
+        &self.lines[at..]
+            .iter()
+            .find(|(_, l)| !matches!(l, Line::Mark(_)))
+            .unwrap()
+            .1
     }
 }
 
@@ -233,5 +255,92 @@ fn the_replays_assumed_revision_and_timer_clock_are_the_machines() {
             2_700,
             "bus {bus}"
         );
+    }
+}
+
+/// The memory engine's loader against the log, in lockstep. The microcode's
+/// words were left out of the log: they are checked against a sum of the
+/// file's words made apart from this code's reading of it.
+#[test]
+fn loading_the_memory_engine_replays_the_machine() {
+    let Ok(files) = std::env::var("AMDGPU_SI_FIRMWARE_DIR") else {
+        return;
+    };
+    let file = std::fs::read(std::format!("{files}/{}", firmware::file::MC)).unwrap();
+    for bus in BUSES {
+        let Some(lines) = early(bus) else {
+            return;
+        };
+        // The loader's first read after the memory block's own setup.
+        let from = after_mark(&lines, "gmc_v6_0_hw_init");
+        let at = from
+            + lines[from..]
+                .iter()
+                .position(|(_, l)| matches!(l, Line::Read(0xa32, _)))
+                .unwrap();
+        let loader = Loader {
+            replay: Replay {
+                lines: &lines,
+                at: Cell::new(at),
+            },
+            // The kind of memory, which the reference read earlier to
+            // choose the file: the value at its snapshot.
+            memory_kind: firmware_state(bus)[&0xa80],
+            program: RefCell::default(),
+        };
+        let parsed = firmware::MemoryController::parse(&file).unwrap();
+        let delay = |_| {};
+        assert_eq!(
+            memory_engine::load(&loader, &delay, &parsed),
+            Ok(Outcome::Loaded),
+            "bus {bus}"
+        );
+        assert_eq!(checksum(&loader.program.borrow()), PROGRAM_SUM, "bus {bus}");
+        // The next thing the reference did was the memory block's address
+        // translation setup, not another read of the training.
+        let next = loader.replay.peek();
+        assert!(
+            matches!(next, Line::Write(0x819, _)),
+            "bus {bus}: after the load, {next:x?}"
+        );
+    }
+}
+
+/// `tahiti_mc.bin`'s microcode as a sum that a changed, lost or moved word
+/// changes: for each word `w`, `a += w` and `b += a`, modulo 2^32. The
+/// expected value was made with `od` from the file's bytes, at the offset
+/// (`0x220`) and length (`0x7a00`) its header gives.
+const PROGRAM_SUM: (usize, u32, u32) = (7808, 1_535_629_486, 4_281_167_755);
+
+fn checksum(words: &[u32]) -> (usize, u32, u32) {
+    let (a, b) = words.iter().fold((0u32, 0u32), |(a, b), w| {
+        let a = a.wrapping_add(*w);
+        (a, b.wrapping_add(a))
+    });
+    (words.len(), a, b)
+}
+
+/// The loader's registers: the log, but for the program port, whose writes
+/// the log left out, and the memory's kind.
+struct Loader<'a> {
+    replay: Replay<'a>,
+    memory_kind: u32,
+    program: RefCell<Vec<u32>>,
+}
+
+impl Window for Loader<'_> {
+    fn read32(&self, offset: usize) -> u32 {
+        if offset == 0xa80 * 4 {
+            return self.memory_kind;
+        }
+        self.replay.read32(offset)
+    }
+
+    fn write32(&self, offset: usize, value: u32) {
+        if offset == 0xa33 * 4 {
+            self.program.borrow_mut().push(value);
+            return;
+        }
+        self.replay.write32(offset, value);
     }
 }

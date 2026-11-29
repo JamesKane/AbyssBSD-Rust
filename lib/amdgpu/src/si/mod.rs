@@ -29,6 +29,7 @@ pub mod firmware_info;
 pub mod fixed;
 pub mod golden;
 mod golden_tables;
+pub mod memory_engine;
 pub mod memory_registers;
 pub mod policy;
 pub mod powerplay;

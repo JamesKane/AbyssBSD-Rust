@@ -2036,7 +2036,7 @@ management, so none of it is in the trace.
 | Common: `si_pcie_gen3_enable` | retrains the link; returns early at 8 GT/s | **Skip, and require 8 GT/s.** On the Mac it touched no register (18.24). |
 | Common: `si_program_aspm` | PCIe link power saving, with some clock settings | **Skip.** On the Mac it touched no register (18.24). |
 | Memory controller: `mc_program`, `gart_enable` | CPU and GPU address maps, VGA, translation tables | **Skip** until S4. |
-| Memory controller: `mc_load_microcode` | loads its engine's firmware and waits for memory training, only if the engine is not running | **Port before the trigger:** the firmware leaves the engine stopped (18.24). |
+| Memory controller: `mc_load_microcode` | loads its engine's firmware and waits for memory training, only if the engine is not running | **Done:** `si::memory_engine` (18.25). |
 | Power management's software setup | `si_dpm_init`: the trace's lines 1 to 5, a check that matters only to device `0x6819`; the link's speed | **Skip** the check. The speed comes from the PCIe capability's link status, a plain read. |
 | Interrupt handler | interrupt ring, bus mastering, interrupts on | **Skip:** heat is polled (S4 adds interrupts). With bus mastering off the GPU cannot write a ring. `EnableThermalInterrupt` is still sent, as traced. |
 | Graphics: `constants_init`, command processor | tiling and shader setup, rings | **Skip** until S4. |
@@ -2171,4 +2171,37 @@ Nothing writes the clock pins.
 golden preview lines, now `si golden <bus>: <register> <now> <would be>`, against the list the
 capture gives (32 on bus 2, 31 on bus 6), line for line. It has run only on logs made from the
 capture, one matching and one lacking a preview line.
+
+### 18.25 S2d: the memory engine's loader (2026-11-29)
+
+`si::memory_engine::load` is `gmc_v6_0_mc_load_microcode`. If the engine is not running, it resets
+it, writes the file's 36 register settings and its 7,808 microcode words, starts it, and waits up
+to 100 ms for each channel's training. If it is running, nothing is loaded, as in the reference.
+Nothing calls it yet.
+
+**Stricter than the reference.** Loading retrains the memory, and nothing undoes that, so every
+refusal comes before the first write: memory that takes another file (`MC_SEQ_MISC0`'s top byte
+`0x58`, which takes `si58_mc.bin`; the Mac's is `0x50`) and registers that read all ones. A running
+engine must report its training done. A training that does not finish is an error, where the
+reference does not look, so power management does not start on untrained memory.
+
+**Checked:**
+
+- **against the machine, in lockstep** (`si::early_tests`, the third capture), both GPUs: every
+  access from the engine's control read to the second channel's training, and the reference's next
+  access is the one after. The microcode words were left out of the log;
+- **the words,** against a sum made with `od` from the file's bytes at the header's offset and
+  length, apart from this code's reading of the file. A dropped word fails it. Waiting for one
+  channel only fails the lockstep;
+- **on a model,** the branches the machine did not take: an engine already running (trained or
+  not), the other memory kind, no answer, and training that never ends.
+
+**Not checked by any of it:** what training does to a picture being scanned out. The reference also
+loads this with the firmware's picture up on the Mac's second GPU, but after
+`gmc_v6_0_mc_program` has turned VGA access off, which this driver does not do. `radeon`'s order
+loads it first. The first run is on the GPU with no display.
+
+**The start's order, for the trigger:** the read-only checks (18.22), `golden::apply`,
+`memory_engine::load`, `dpm::set_up`, `Design::prepare` and `enable`, then the changes (18.21).
+`prepare` needs no GPU and can come before the first write, as it should.
 
