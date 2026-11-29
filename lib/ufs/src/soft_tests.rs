@@ -2074,6 +2074,10 @@ fn short_lived_files_pass_the_local_checks() {
     for seed in (0..seeds).map(|i| 41 + 2 * i) {
         let (fs, mut sum) = soft_on(image.clone());
         let start = sum.totals;
+        // What the image's root holds already (`newfs`'s `.snap`), which
+        // the files below leave alone.
+        let root = fs.inode(&(), ROOT_INO).unwrap();
+        let found: BTreeMap<Vec<u8>, u32> = fs.names(&(), &root).unwrap().into_iter().collect();
         let bsize = u64::from(fs.superblock().bsize);
         let mut rng = Rng(seed * 15_485_863);
         // Names and what they name; each file's contents; files unlinked
@@ -2212,7 +2216,9 @@ fn short_lived_files_pass_the_local_checks() {
         let back = Ufs::open(&(), &disk[..], 512).unwrap();
         let root = back.inode(&(), ROOT_INO).unwrap();
         let on_disk: BTreeMap<Vec<u8>, u32> = back.names(&(), &root).unwrap().into_iter().collect();
-        assert_eq!(on_disk, names, "{what}: names");
+        let mut want = found.clone();
+        want.extend(names.clone());
+        assert_eq!(on_disk, want, "{what}: names");
         for (&ino, want) in &files {
             let ip = back.inode(&(), ino).unwrap();
             let links = names.values().filter(|i| **i == ino).count();
