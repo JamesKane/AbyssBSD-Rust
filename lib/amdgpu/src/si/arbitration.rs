@@ -40,7 +40,6 @@ pub mod reg {
 
 /// The first set's burst time in [`reg::BURST_TIME`], and the second's.
 const FIRST_BURST: u32 = 0x1f;
-const SECOND_BURST: u32 = 0x1f << 5;
 /// The rows field of the memory configuration.
 const ROWS: u32 = 0x38;
 /// The controller's name for the second set of arbiter registers.
@@ -110,24 +109,83 @@ pub fn timing_set<I: atom::Io>(
     Ok(set)
 }
 
+/// One of the memory arbiter's four sets of timing registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegisterSet {
+    /// The one in use before power management, and put back after it.
+    First,
+    /// The one the controller starts from.
+    Second,
+    Third,
+    Fourth,
+}
+
+impl RegisterSet {
+    /// As the controller's table names it (`MC_CG_ARB_FREQ_F0` to `F3`).
+    #[must_use]
+    pub fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            0x0a => Some(Self::First),
+            SECOND_REGISTERS => Some(Self::Second),
+            0x0c => Some(Self::Third),
+            0x0d => Some(Self::Fourth),
+            _ => None,
+        }
+    }
+
+    fn byte(self) -> u8 {
+        match self {
+            Self::First => 0x0a,
+            Self::Second => SECOND_REGISTERS,
+            Self::Third => 0x0c,
+            Self::Fourth => 0x0d,
+        }
+    }
+
+    /// Its two timing registers.
+    fn timing(self) -> [u32; 2] {
+        match self {
+            Self::First => [reg::TIMING, reg::TIMING_2],
+            Self::Second => [reg::SECOND_TIMING, reg::SECOND_TIMING_2],
+            Self::Third => [0x9fd, 0xa00],
+            Self::Fourth => [0x9fe, 0xa01],
+        }
+    }
+
+    /// Where its burst time is in [`reg::BURST_TIME`], five bits each.
+    fn burst_shift(self) -> u32 {
+        match self {
+            Self::First => 0,
+            Self::Second => 5,
+            Self::Third => 10,
+            Self::Fourth => 15,
+        }
+    }
+}
+
+/// Copies the timing in `from`'s registers to `to`'s and has the arbiter use
+/// those (`ni_copy_and_switch_arb_sets`).
+pub fn copy_and_switch<I: atom::Io>(io: &I, from: RegisterSet, to: RegisterSet) {
+    let [from_timing, from_timing_2] = from.timing();
+    let timing = io.read(from_timing);
+    let timing_2 = io.read(from_timing_2);
+    let burst = (io.read(reg::BURST_TIME) >> from.burst_shift()) & FIRST_BURST;
+    let [to_timing, to_timing_2] = to.timing();
+    io.write(to_timing, timing);
+    io.write(to_timing_2, timing_2);
+    let others = io.read(reg::BURST_TIME) & !(FIRST_BURST << to.burst_shift());
+    io.write(reg::BURST_TIME, others | (burst << to.burst_shift()));
+    let config = io.read(reg::CLOCK_GATING_CONFIG) | 0xf;
+    io.write(reg::CLOCK_GATING_CONFIG, config);
+    let request = io.read(reg::CLOCK_GATING_REQUEST) & !0xff;
+    io.write(reg::CLOCK_GATING_REQUEST, request | u32::from(to.byte()));
+}
+
 /// Copies the timings in use to the second set of arbiter registers and tells
 /// the arbiter to use it, so that building sets does not disturb the memory
 /// in use.
 pub fn switch_to_second_registers<I: atom::Io>(io: &I) {
-    let timing = io.read(reg::TIMING);
-    let timing_2 = io.read(reg::TIMING_2);
-    let burst = io.read(reg::BURST_TIME) & FIRST_BURST;
-    io.write(reg::SECOND_TIMING, timing);
-    io.write(reg::SECOND_TIMING_2, timing_2);
-    let others = io.read(reg::BURST_TIME) & !SECOND_BURST;
-    io.write(reg::BURST_TIME, others | (burst << 5));
-    let config = io.read(reg::CLOCK_GATING_CONFIG) | 0xf;
-    io.write(reg::CLOCK_GATING_CONFIG, config);
-    let request = io.read(reg::CLOCK_GATING_REQUEST) & !0xff;
-    io.write(
-        reg::CLOCK_GATING_REQUEST,
-        request | u32::from(SECOND_REGISTERS),
-    );
+    copy_and_switch(io, RegisterSet::First, RegisterSet::Second);
 }
 
 #[cfg(test)]

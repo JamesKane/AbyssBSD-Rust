@@ -45,6 +45,8 @@ use crate::regs::Window;
 #[cfg(test)]
 mod capture_tests;
 #[cfg(test)]
+mod disable_tests;
+#[cfg(test)]
 mod dpm_tests;
 #[cfg(test)]
 mod early_tests;

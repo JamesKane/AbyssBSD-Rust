@@ -50,6 +50,7 @@ fn table() -> PowerPlay<Millivolts> {
         voltage_time_us: 0,
         thermal_controller: 0,
         fan_pulses_per_turn: 0,
+        no_fan: false,
         limits: None,
         cac_leakage: Vec::new(),
         phase_limits: Vec::new(),

@@ -2219,9 +2219,57 @@ needs the clock registers that `set_up` reads.)
 - **power off first.** All three captures began with the Mac powered off. After a restart from
   macOS or the FreeBSD stick, the engines, the power controller and the golden settings may be as
   the last driver left them. The first AbyssBSD boot, and any triggered run, start from power off;
-- **no way back yet.** Disable is not written, so after a run the power controller would stay
-  running through a restart unless the Mac's firmware resets the GPU, which nothing shows. The
-  reference refuses to start power management with the controller running, so the FreeBSD stick
-  would go without it until a power cycle. Either disable is ported (it can only be tested on the
-  model) before the trigger, or the trigger's instructions say to power off after a run.
+- **the way back:** `drmn`'s `stop` calls `Design::disable` (18.26) on shutdown and reboot, and the
+  trigger offers it too. Power off after a run all the same (18.26 says why).
+
+### 18.26 S2d: shutting power management down (2026-11-29)
+
+**`Design::disable(hw, running)`** is `si_dpm_disable`, which `radeon`'s copy makes the same calls
+as, in the same order. If the controller is not running, it does nothing. Otherwise:
+
+1. the fan's own mode and minimum are put back (kept from the start), and `StopFanControl` is sent,
+   on any board with a fan (the Mac's: the video BIOS's no-fan bit is clear);
+2. voltage response is cleared, thermal protection turned off, power containment turned off, and
+   activity accounting too if a switch had turned it on;
+3. spread spectrum is turned off, whether it was on or not, then the protection bit is set again and
+   power management's own bit cleared;
+4. `ResetToDefaults` is sent, and the controller is reset and its clock stopped;
+5. the memory arbiter goes back to its first registers, from whichever set the stopped controller's
+   table names. `arbitration::copy_and_switch` now serves both directions, so the lockstep replay
+   of the start checks it from the first set to the second.
+
+**Every step is tried** whatever failed before, and the failures are returned afterwards, so a
+controller that refuses or does not answer is still stopped. (The reference ignores every result
+here.) `running` is `None` after a start that failed, which returns none: what needs it is left out.
+The reference does not shut down after a failed start at all. (`enable` and `switch` stay as
+strict as before.)
+
+**Checked on the model only** (`si::disable_tests`): the order of register writes and messages,
+read from the reference; a start again afterwards; every message refused, and all of them silent;
+after a failed start; each arbiter set and an unknown one; a controller not running; a fan of no
+duty, and no fan. With shutdown giving up at the first failure, the refusal tests fail. **No
+capture has a shutdown,** and `StopFanControl` (`0x5c`) and `ResetToDefaults` (`0x84`) have their
+numbers from `ppsmc.h` alone. A measured check would need a logging patch that calls the
+reference's disable and enable again on the GPU with no display.
+
+**It does not restore the firmware's state.** After a start, one switch and a shutdown on the
+model, these registers hold other values than before (`what_a_shutdown_leaves_changed`): the deep
+sleep clock (`0x18b`, `0x19c`), the thermal controller's source, trip points and interrupt masks
+(`0x1c0`, `0x1c2`), the fan's tachometer settings (`0x1d7`, `0x1dc`), power management's control
+and its timers (`0x1e0`, `0x1e1`, `0x1f0` to `0x1ff`, `0x201`, `0x203`), the display gaps
+(`0x20a`), the last message's argument and the estimate's window (`0x221`, `0x22e`), and the
+arbiter's clock gating and request (`0x96f`, `0x9fa`). The model starts every register at zero, so
+a copy of zeros does not show: the memory register shadows and the second arbiter set are written
+too. The golden settings and the memory engine, running and trained, stay. As the reference leaves
+it, thermal protection is off, which is also how the firmware had it (the trace's first read of
+`0x1e0` is `0x404`).
+
+**So power off after a run, and before one.** Shutdown stops the controller, which lets the
+reference's driver start power management again after a restart, as far as its own check goes.
+Nothing shows that a start from this state behaves as one from power off, and every capture began
+powered off. And a hang or a panic runs no shutdown at all.
+
+**Not wired:** `drmn` has no running power management to stop until the trigger exists. The kernel
+calls each driver's `stop` at shutdown and reboot (`kernel/src/shutdown.rs`), which is where it
+goes.
 

@@ -67,6 +67,11 @@ impl Model {
         address >= SMC_RAM_END
     }
 
+    /// Every register written, by its offset (or its indirect address).
+    pub(crate) fn registers(&self) -> BTreeMap<usize, u32> {
+        self.registers.borrow().clone()
+    }
+
     pub(crate) fn word(&self, address: u32) -> u32 {
         self.memory.borrow()[address as usize / 4]
     }
@@ -113,9 +118,16 @@ impl Window for Model {
             reg::DATA => match self.advance() {
                 indirect::RESET_CNTL => {
                     let (was, now) = (self.reset_cntl.get() & IN_RESET, value & IN_RESET);
+                    // Every write into reset has its reads, whether or not it
+                    // was in reset already.
+                    let reads = if now != 0 {
+                        self.dummy_reads.replace(0)
+                    } else {
+                        0
+                    };
                     if was != now {
                         if now != 0 {
-                            assert_eq!(self.dummy_reads.replace(0), 4, "reset without its reads");
+                            assert_eq!(reads, 4, "reset without its reads");
                         }
                         self.trace.borrow_mut().push(Event::Reset(now != 0));
                     }

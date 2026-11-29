@@ -69,6 +69,7 @@ pub enum Message {
     PowerClampingActive = 0x59,
     PowerClampingInactive = 0x5a,
     StartFanControl = 0x5b,
+    StopFanControl = 0x5c,
     NoDisplay = 0x5d,
     HasDisplay = 0x5e,
     EnableLongTermAverage = 0x6e,
@@ -78,6 +79,7 @@ pub enum Message {
     SetForcedLevels = 0x83,
     EnableThermalEstimation = 0x87,
     DisableThermalEstimation = 0x88,
+    ResetToDefaults = 0x84,
 }
 
 /// The answer for done.

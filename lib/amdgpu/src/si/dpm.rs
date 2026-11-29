@@ -14,6 +14,7 @@
 //! each thing that can change: [`Design::displays_changed`],
 //! [`Design::platform_limit_changed`] and [`Design::gpu_heat_changed`]. Each
 //! decides whether to switch, with the others as they were last said.
+//! [`Design::disable`] shuts it down.
 //!
 //! Omitted, because nothing here has what they need: the ultra-low-voltage
 //! state's messages (the reference disables it on Tahiti), video clocks,
@@ -24,7 +25,7 @@
 use alloc::vec::Vec;
 
 use super::activity::{self, Field};
-use super::arbitration;
+use super::arbitration::{self, RegisterSet};
 use super::clocks::{self, ClockRegisters, Clocks};
 use super::estimation;
 use super::firmware;
@@ -62,6 +63,7 @@ mod reg {
     pub(super) const FAN_DUTY: usize = 0x1d6;
     pub(super) const FAN_CONTROL: usize = 0x1d7;
     pub(super) const FAN_TACHOMETER: usize = 0x1dc;
+    pub(super) const PLL_SPREAD: usize = 0x188;
 }
 
 /// [`reg::GENERAL_POWER`].
@@ -100,6 +102,11 @@ const TACHOMETER_RESPONSE: u32 = 0x28;
 /// The fan table's cycle delay and the fan's static mode.
 const FAN_CYCLE_DELAY: u64 = 100_000;
 const FAN_STATIC: u32 = 1;
+/// The fan control's mode (bits 11 to 13) and minimum (bits 0 to 7).
+const FAN_MODE: u32 = 7 << 11;
+const FAN_MINIMUM: u32 = 0xff;
+/// The engine clock's spread spectrum is on.
+const ENGINE_SPREAD_ON: u32 = 1 << 0;
 
 /// Soft registers (offsets from where the firmware keeps them).
 const SOFT_MEMORY_VOLTAGE_TIME: u32 = 0x60;
@@ -117,6 +124,8 @@ const DEFAULT_VOLTAGE_TIME_US: u64 = 1_000;
 pub enum Error {
     /// The controller already runs.
     AlreadyRunning,
+    /// The controller's table names no memory arbiter register set.
+    UnknownRegisterSet(u8),
     /// The GPU names another memory module than the one prepared for.
     MemoryModule(u8),
     Controller(smc::Error),
@@ -175,6 +184,14 @@ pub struct Prepared<'a> {
     engine_table: Vec<u8>,
 }
 
+/// The fan control's mode and minimum as they were before the controller
+/// took the fan over, in place.
+#[derive(Clone, Copy, Debug)]
+struct FanDefaults {
+    mode: u32,
+    minimum: u32,
+}
+
 /// Power management running.
 #[derive(Debug)]
 pub struct Running {
@@ -194,6 +211,8 @@ pub struct Running {
     current: Option<Vec<Level<Millivolts>>>,
     /// The running state's level count.
     levels: u32,
+    /// `None` if the fan was left to the hardware.
+    fan: Option<FanDefaults>,
 }
 
 /// The displays scanning out. A controller counts only with a mode set,
@@ -382,8 +401,9 @@ impl<'a> Design<'a> {
         // Throttle on the digital sensor's events.
         hw.modify(reg::THERMAL_CONTROL, 7, DIGITAL_SENSOR);
         hw.clear(reg::GENERAL_POWER, THERMAL_PROTECTION_OFF);
-        self.start_thermal(hw, &tables)?;
+        let fan = self.start_thermal(hw, &tables)?;
         Ok(Running {
+            fan,
             tables,
             registers_table,
             accounting: false,
@@ -552,7 +572,7 @@ impl<'a> Design<'a> {
         &self,
         hw: &Hardware<'_, B>,
         tables: &smc::Tables,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<FanDefaults>, Error> {
         if let Some(pulses) = u32::from(self.power.fan_pulses_per_turn).checked_sub(1) {
             hw.modify(reg::FAN_TACHOMETER, 7, pulses);
         }
@@ -560,7 +580,7 @@ impl<'a> Design<'a> {
         arm_thermal_alert(hw)?;
 
         let Some(fan) = self.power.fan else {
-            return Ok(());
+            return Ok(None);
         };
         hw.controller().halt()?;
         let duty = hw.read(reg::FAN_DUTY) & 0xff;
@@ -572,15 +592,18 @@ impl<'a> Design<'a> {
         hw.controller().resume()?;
         // A fan of no maximum duty is left to the hardware.
         if duty == 0 {
-            return Ok(());
+            return Ok(None);
         }
         ignore_refusal(hw.controller().send(Message::StartFanControl))?;
-        // The reference first reads the mode and the minimum to restore.
-        hw.read(reg::FAN_CONTROL);
-        hw.read(reg::FAN_CONTROL);
-        hw.clear(reg::FAN_CONTROL, 0xff);
-        hw.modify(reg::FAN_CONTROL, 7 << 11, FAN_STATIC << 11);
-        Ok(())
+        // The mode and the minimum to restore, each read as the reference
+        // reads it.
+        let defaults = FanDefaults {
+            mode: hw.read(reg::FAN_CONTROL) & FAN_MODE,
+            minimum: hw.read(reg::FAN_CONTROL) & FAN_MINIMUM,
+        };
+        hw.clear(reg::FAN_CONTROL, FAN_MINIMUM);
+        hw.modify(reg::FAN_CONTROL, FAN_MODE, FAN_STATIC << 11);
+        Ok(Some(defaults))
     }
 
     /// Sets the thermal trip range again and re-arms the alert, as the
@@ -593,6 +616,110 @@ impl<'a> Design<'a> {
     pub fn renew_thermal_range<B: atom::Io>(&self, hw: &Hardware<'_, B>) -> Result<(), Error> {
         hw.set(reg::THERMAL_INTERRUPT, THERMAL_MASKS);
         arm_thermal_alert(hw)
+    }
+
+    /// Shuts power management down (`si_dpm_disable`): the fan back to the
+    /// hardware, the controller's work turned off, the controller reset and
+    /// its clock stopped, and the memory arbiter back on its first
+    /// registers. A controller that does not run is left alone.
+    ///
+    /// `running` is `None` after an [`Design::enable`] that failed, which
+    /// returns none: what needs it (the fan's own settings, and turning off
+    /// activity accounting, which only a switch turns on) is left out. The
+    /// reference does not shut down after a failed start at all.
+    ///
+    /// Golden settings, the memory engine and the clock and voltage tables
+    /// stay as they are: this does not bring back the state the firmware
+    /// left.
+    ///
+    /// # Errors
+    ///
+    /// Every step is tried whatever came before, as the reference, which
+    /// looks at no result here: the controller is stopped even if it refuses
+    /// or does not answer. The failures are returned afterwards, in order.
+    pub fn disable<B: atom::Io>(
+        &self,
+        hw: &Hardware<'_, B>,
+        running: Option<Running>,
+    ) -> Result<(), Vec<Error>> {
+        if !hw.controller().is_running() {
+            return Ok(());
+        }
+        let mut failures = Vec::new();
+        let mut send = |message| {
+            if let Err(e) = hw.controller().send(message) {
+                failures.push(Error::Controller(e));
+            }
+        };
+
+        if !self.power.no_fan {
+            if let Some(fan) = running.as_ref().and_then(|r| r.fan) {
+                hw.modify(reg::FAN_CONTROL, FAN_MODE, fan.mode);
+                hw.modify(reg::FAN_CONTROL, FAN_MINIMUM, fan.minimum);
+            }
+            send(Message::StopFanControl);
+        }
+        // (No ultra-low-voltage state to turn off: the reference never
+        // supports it on this chip.)
+        hw.write(reg::VOLTAGE_RESPONSE, 0);
+        if self.power.thermal_controller != 0 {
+            hw.set(reg::GENERAL_POWER, THERMAL_PROTECTION_OFF);
+        }
+        send(Message::PowerClampingInactive);
+        if let Some(r) = running.as_ref().filter(|r| r.accounting) {
+            send(Message::DisableThermalEstimation);
+            send(Message::DisableActivityAccounting);
+            if r.long_term_average {
+                send(Message::DisableLongTermAverage);
+            }
+        }
+        // Spread spectrum off, whether it was on or not.
+        hw.clear(reg::PLL_SPREAD, ENGINE_SPREAD_ON);
+        hw.clear(reg::GENERAL_POWER, SPREAD_SPECTRUM);
+        // No more throttling on the sensor's events: the reference sets the
+        // protection bit again here.
+        hw.set(reg::GENERAL_POWER, THERMAL_PROTECTION_OFF);
+        hw.clear(reg::GENERAL_POWER, POWER_ON);
+        send(Message::ResetToDefaults);
+        hw.controller().stop();
+
+        if let Err(e) = self.first_arbiter_registers(hw, running.as_ref()) {
+            failures.push(e);
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures)
+        }
+    }
+
+    /// Puts the memory arbiter back on its first registers, from whichever
+    /// the stopped controller's table says it last used.
+    fn first_arbiter_registers<B: atom::Io>(
+        &self,
+        hw: &Hardware<'_, B>,
+        running: Option<&Running>,
+    ) -> Result<(), Error> {
+        let tables = match running {
+            Some(r) => r.tables,
+            None => hw.controller().tables()?,
+        };
+        let [current, ..] = hw
+            .controller()
+            .read(tables.memory_arbitration)?
+            .to_be_bytes();
+        let current = RegisterSet::from_byte(current).ok_or(Error::UnknownRegisterSet(current))?;
+        if current != RegisterSet::First {
+            arbitration::copy_and_switch(
+                &RegisterIo {
+                    registers: hw.registers,
+                    delay_us: hw.delay_us,
+                },
+                current,
+                RegisterSet::First,
+            );
+        }
+        Ok(())
     }
 
     /// The displays are now `heads`: at first, and whenever they change.

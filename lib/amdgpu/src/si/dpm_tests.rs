@@ -38,7 +38,7 @@ const FAILED: u32 = 0xff;
 
 /// The BIOS timing table's registers.
 #[derive(Default)]
-struct Registers(RefCell<BTreeMap<u32, u32>>);
+pub(super) struct Registers(RefCell<BTreeMap<u32, u32>>);
 
 impl atom::Io for Registers {
     fn read(&self, index: u32) -> u32 {
@@ -60,16 +60,16 @@ impl atom::Io for Leakage {
     fn delay_us(&self, _: u64) {}
 }
 
-struct Mac {
-    image: Image,
-    power: PowerPlay<Millivolts>,
+pub(super) struct Mac {
+    pub(super) image: Image,
+    pub(super) power: PowerPlay<Millivolts>,
     voltages: VoltageTables,
     boot: BootDefaults,
-    firmware: Vec<u8>,
+    pub(super) firmware: Vec<u8>,
 }
 
 impl Mac {
-    fn read() -> Option<Self> {
+    pub(super) fn read() -> Option<Self> {
         let roms = std::env::var("AMDGPU_SI_VBIOS_DIR").ok()?;
         let files = std::env::var("AMDGPU_SI_FIRMWARE_DIR").ok()?;
         let rom = std::fs::read(std::format!("{roms}/vbios-gpu0.rom")).unwrap();
@@ -91,7 +91,7 @@ impl Mac {
         })
     }
 
-    fn design<'a>(&'a self, clocks: &'a Clocks<'a>, revision: u8) -> Design<'a> {
+    pub(super) fn design<'a>(&'a self, clocks: &'a Clocks<'a>, revision: u8) -> Design<'a> {
         Design {
             image: &self.image,
             power: &self.power,
@@ -120,7 +120,7 @@ impl Mac {
 }
 
 /// A model GPU that names the memory module.
-fn model() -> Model {
+pub(super) fn model() -> Model {
     let model = Model::new();
     model.write32(BIOS_SCRATCH_4 * 4, u32::from(MEMORY_MODULE) << 16);
     model
@@ -138,13 +138,20 @@ fn messages(model: &Model) -> Vec<u32> {
         .collect()
 }
 
-fn start(design: &Design<'_>, mac: &Mac, hw: &Hardware<'_, Registers>) -> Result<Running, Error> {
+pub(super) fn start(
+    design: &Design<'_>,
+    mac: &Mac,
+    hw: &Hardware<'_, Registers>,
+) -> Result<Running, Error> {
     let prepared = design.prepare(&mac.firmware)?;
     design.enable(hw, &prepared)
 }
 
 /// Runs `test` with the Mac's design on a model GPU.
-fn on_model(revision: u8, test: impl FnOnce(&Mac, &Design<'_>, &Model, &Hardware<'_, Registers>)) {
+pub(super) fn on_model(
+    revision: u8,
+    test: impl FnOnce(&Mac, &Design<'_>, &Model, &Hardware<'_, Registers>),
+) {
     let Some(mac) = Mac::read() else {
         return;
     };
