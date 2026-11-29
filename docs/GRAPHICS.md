@@ -2004,9 +2004,11 @@ comparison of only the level count passes the replay, because every change of st
 also changes the count; `si::dpm_tests` catches it (a short blank keeps four levels and changes
 them).
 
-**For `drmn`:** after `enable`, say a power limit that is already on first (the fork applies it as
-its hardware initialisation ends), then the displays; after the first switch, call
-`renew_thermal_range` once (`si_dpm_late_init`).
+**For `drmn`,** in the reference's order: after `enable`, say the displays, which makes the first
+switch; then a power limit that is already on, as the fork applies it when its hardware
+initialisation ends (`si_dpm_hw_init`); then call `renew_thermal_range` once (`si_dpm_late_init`).
+A limit said first would make the first switch go from the boot state straight to the limited one,
+which neither capture does. (An earlier version of this note had that order.)
 
 **Open, before any run on the GPU with the monitor:** `Heads` cannot say that the displays are
 unknown, so the policy's `Displays::Unknown` is not reachable from these calls. Until the display
@@ -2030,15 +2032,15 @@ management, so none of it is in the trace.
 | Device setup | `asic_init` only if the memory size reads 0; no reset (`si_need_reset_on_init` is false) | **Skip**, as the reference does on the Mac. An unposted GPU is already refused. |
 | Common: revision | read from `CC_DRM_ID_STRAPS` | **Do:** `drmn` gives `Design` the surveyed revision. |
 | Common: `si_fix_pci_max_read_req_size` | PCIe read request size | **Skip:** DMA only; bus mastering stays off. |
-| Common: golden registers | four tables, 170 register patches (36 general, 7 run list, 126 clock gating, 1 more) | **Do before the trigger:** port them. |
-| Common: `si_pcie_gen3_enable` | retrains the link; returns early at 8 GT/s | **Skip, and require it:** refuse to start unless the link is at 8 GT/s. |
+| Common: golden registers | four tables, 170 register patches (36 general, 7 run list, 126 clock gating, 1 more) | **Port before the trigger,** with the run list controller, each table in its order. |
+| Common: `si_pcie_gen3_enable` | retrains the link; returns early at 8 GT/s | **Skip, and require it:** refuse to start unless the link is at 8 GT/s (see below). |
 | Common: `si_program_aspm` | PCIe link power saving, with some clock settings | **Skip** (see below). |
 | Memory controller: `mc_program`, `gart_enable` | CPU and GPU address maps, VGA, translation tables | **Skip** until S4. |
 | Memory controller: `mc_load_microcode` | loads its engine's firmware and waits for memory training, only if the engine is not running | **Require:** refuse to start unless it runs and reports training done. Loading it would retrain memory under a live display, so it is not ported blind. |
 | Power management's software setup | `si_dpm_init`: the trace's lines 1 to 5, a check that matters only to device `0x6819`; the link's speed | **Skip** the check. The speed comes from the PCIe capability's link status, a plain read. |
 | Interrupt handler | interrupt ring, bus mastering, interrupts on | **Skip:** heat is polled (S4 adds interrupts). With bus mastering off the GPU cannot write a ring. `EnableThermalInterrupt` is still sent, as traced. |
 | Graphics: `constants_init`, command processor | tiling and shader setup, rings | **Skip** until S4. |
-| Graphics: run list controller (`rlc.resume`) | stops and resets it, loads `tahiti_rlc.bin`, starts it | **Open** (see below). |
+| Graphics: run list controller (`rlc.resume`) | stops and resets it, loads `tahiti_rlc.bin`, starts it | **Port before the trigger** (see below). |
 | DMA | its rings | **Skip** until S4. |
 | `si_dpm_setup_asic` | clock registers, `STATIC_PM_EN` (trace lines 6 to 22) | **Done:** `dpm::set_up`. |
 
@@ -2056,12 +2058,26 @@ has limits: writes through computed addresses (the HDP loop), the controller's i
 the PCIe port space are not in it, and **a shared register is not the only way to depend** on a
 step.
 
-**Open: the run list controller.** `si_dpm.c` names none of its registers. The source cannot say
-whether the power controller's firmware needs it running, and the reference never starts power
-management without it. If the survey finds it running, nothing is needed to start. If not, the
-choice is to port its loading (a dozen registers and its firmware, otherwise S4 work) before the
-first run, or to try without it on bus 2. Porting it keeps to the reference's order and is the
-recommendation.
+**The golden tables and the run list controller go together.** The 7-entry table sets the
+controller up, and the clock gating table sets four of its registers (`RLC_CGTT_MGCG_OVERRIDE`,
+`CGTT_RLC_CLK_CTRL`, `RLC_GCPM_GENERAL_3`, `RLC_CGCG_CGLS_CTRL`). The reference never has the
+tables applied with the controller stopped when power management starts. The tables are sequences,
+not sets: `GRBM_GFX_INDEX`, which chooses the units the following writes reach, is written twice.
+`si_dpm.c` names none of the controller's registers, but the MIT `radeon` driver, which drives the
+same chips, says **"DPM requires the RLC"** (`radeon_pm.c`, in the case that covers Tahiti) and
+does without dynamic power management when the controller's firmware is missing. What that line
+checks is the firmware's presence, not that the controller runs. It is still the best evidence
+there is, and the reference's order agrees. So the loading is ported with the tables: golden tables,
+then the controller, then power management. It is ported whatever the survey finds, since the
+reference stops and reloads a running one.
+
+**The link.** `si_pcie_gen3_enable` logs "enabling PCIE gen 3 link speeds" before every path that
+retrains, and "already enabled" when it returns early at 8 GT/s. Neither capture's messages (which
+hold the driver's other lines) have either, so it left earlier still, without retraining. Which
+early return it took is not known. So the 8 GT/s the trace's first line reads was the firmware's, an
+inference from a missing message, and requiring it should not refuse. **Whether the firmware leaves
+the memory engine running is not known:** nothing in the captures says. The first survey will. If
+it does not, the loader is ported too.
 
 **What the survey now shows** (read-only, added for this): the memory engine and its training
 (`0xa32`, `0xa3a`), the run list controller (`0x30c0`), the interrupt ring (`0xf80`),
@@ -2069,6 +2085,7 @@ recommendation.
 value; one register of 126, so not proof of the table) and the link's speed. The reference read the
 first four as part of the steps above, and none has been read on the Mac under AbyssBSD.
 
-**So the trigger needs:** the golden tables ported; checks of the memory engine and the link; and
-the run list controller settled after the first boot's survey.
-
+**So the trigger needs:** the golden tables and the run list controller's loading ported; and
+checks that the memory engine runs and is trained, that the link is at 8 GT/s and that the interrupt
+ring is off (`enable` unmasks the thermal interrupt, and nothing here handles one). A check whose
+registers read all ones has not been read, and refuses.

@@ -68,15 +68,16 @@ fn log_survey(bus: u8, registers: &Registers<'_>, log: &dyn Fn(core::fmt::Argume
             "memory that is not GDDR5"
         },
     ));
-    log(format_args!(
-        "{:?}",
-        survey::Engines::from_registers(
-            value(survey::MEMORY_ENGINE),
-            value(survey::MEMORY_TRAINING),
-            value(survey::RUN_LIST_CONTROL),
-            value(survey::INTERRUPT_RING_CONTROL),
-        )
-    ));
+    let engines = survey::Engines::from_registers(
+        value(survey::MEMORY_ENGINE),
+        value(survey::MEMORY_TRAINING),
+        value(survey::RUN_LIST_CONTROL),
+        value(survey::INTERRUPT_RING_CONTROL),
+    );
+    match engines {
+        Some(engines) => log(format_args!("{engines:?}")),
+        None => log(format_args!("the engines' state was not read")),
+    }
 }
 
 /// The PCI Express capability's ID, and its link status register's offset

@@ -613,7 +613,8 @@ impl<'a> Design<'a> {
     }
 
     /// The Mac's power limit is now on or off (`asmc`'s `platform_limit()`).
-    /// One already on before the first switch is best said first.
+    /// For one already on at the start, the reference makes the first switch
+    /// without it and applies it next (`si_dpm_hw_init`).
     ///
     /// # Errors
     ///

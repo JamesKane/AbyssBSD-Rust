@@ -124,15 +124,24 @@ pub struct Engines {
 }
 
 impl Engines {
-    /// From the four registers' contents.
+    /// From the four registers' contents. `None` if any reads all ones,
+    /// which is no answer, and would otherwise say that everything runs.
     #[must_use]
-    pub fn from_registers(memory: u32, training: u32, run_list: u32, interrupts: u32) -> Self {
-        Self {
+    pub fn from_registers(
+        memory: u32,
+        training: u32,
+        run_list: u32,
+        interrupts: u32,
+    ) -> Option<Self> {
+        if [memory, training, run_list, interrupts].contains(&u32::MAX) {
+            return None;
+        }
+        Some(Self {
             memory: memory & 1 != 0,
             memory_trained: training >> 30 == 3,
             run_list: run_list & 1 != 0,
             interrupt_ring: interrupts & 1 != 0,
-        }
+        })
     }
 }
 
@@ -196,11 +205,18 @@ mod tests {
 
     #[test]
     fn the_engines_are_bits() {
-        let all = Engines::from_registers(1, 0xc000_0000, 1, 1);
+        let all = Engines::from_registers(1, 0xc000_0000, 1, 1).unwrap();
         assert!(all.memory && all.memory_trained && all.run_list && all.interrupt_ring);
-        let none = Engines::from_registers(!1, 0x8000_0000, !1, !1);
+        let none = Engines::from_registers(!1, 0x8000_0000, !1, !1).unwrap();
         assert!(!none.memory && !none.memory_trained && !none.run_list && !none.interrupt_ring);
-        assert!(!Engines::from_registers(0, 0x4000_0000, 0, 0).memory_trained);
+        let half = Engines::from_registers(0, 0x4000_0000, 0, 0).unwrap();
+        assert!(!half.memory_trained);
+        for silent in 0..4 {
+            let mut read = [1; 4];
+            read[silent] = u32::MAX;
+            let [a, b, c, d] = read;
+            assert_eq!(Engines::from_registers(a, b, c, d), None);
+        }
     }
 
     #[test]
