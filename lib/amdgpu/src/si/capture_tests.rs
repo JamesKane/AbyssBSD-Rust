@@ -38,6 +38,8 @@ enum Access {
     Mark(String),
     Read(u32, u32),
     Write(u32, u32),
+    /// A PCI Express port register read.
+    Port(u32, u32),
 }
 
 /// One GPU's lines, in order.
@@ -73,6 +75,7 @@ impl Trace {
                 "mark" => Access::Mark(words[4..].join(" ")),
                 "r" => Access::Read(hex(4), hex(5)),
                 "w" => Access::Write(hex(4), hex(5)),
+                "p" => Access::Port(hex(4), hex(5)),
                 _ => continue,
             });
         }
@@ -107,6 +110,14 @@ impl Trace {
     /// reads zero.
     fn window(&self) -> FirstValues<'_> {
         FirstValues(self)
+    }
+
+    /// The first read of PCI Express port register `index`.
+    fn port(&self, index: u32) -> Option<u32> {
+        self.0.iter().find_map(|a| match a {
+            Access::Port(r, v) if *r == index => Some(*v),
+            _ => None,
+        })
     }
 
     /// The controller's memory at the `nth` (from 0) mark `mark`: every word
@@ -427,16 +438,31 @@ fn the_engine_clock_table_is_what_the_machine_wrote() {
 /// The controller's soft registers, as the firmware's header names them.
 const SOFT_REGISTERS: u32 = 0x1_de50;
 
-/// What the running GPU said: its clock and memory registers as first read.
-/// The clock pins are read by code the trace does not cover; the machine's own
-/// sample registers (0x6978, from a 27 MHz clock) say they leave the
-/// reference as it is. Its PCI Express link was at 8 GT/s.
+/// What the running GPU said: its clock registers and link speed from the
+/// trace. The clock pins are read by code the trace does not cover; the
+/// machine's own sample registers (0x6978, from a 27 MHz clock) say they leave
+/// the reference as it is, and a test of the timers pins that.
 fn board(gpu: &Gpu, clocks: &Clocks<'_>) -> Board {
+    let speed = gpu.trace.port(super::PCIE_SPEED_CONTROL).unwrap();
     Board {
         clocks: ClockRegisters::read(&gpu.trace.window()),
-        memory: MemorySettings::read(&gpu.trace.window()),
         timer_clock: clocks.reference.core,
-        pcie_speed: 2,
+        pcie_speed: super::pcie_speed(speed),
+    }
+}
+
+#[test]
+fn both_gpus_memory_is_gddr5_and_their_links_at_8_gt_per_s() {
+    let Some(gpus) = gpus() else {
+        return;
+    };
+    for gpu in gpus {
+        let kind = gpu
+            .trace
+            .first(u32::try_from(super::MEMORY_TYPE / 4).unwrap());
+        assert!(super::is_gddr5(kind.unwrap()), "bus {}", gpu.bus);
+        let speed = gpu.trace.port(super::PCIE_SPEED_CONTROL).unwrap();
+        assert_eq!(super::pcie_speed(speed), 2, "bus {}", gpu.bus);
     }
 }
 
@@ -461,8 +487,10 @@ fn the_whole_state_table_at_the_start_is_what_the_machine_wrote() {
             clocks: &clocks,
             board: board(&gpu, &clocks),
             boot: BootDefaults::read(&gpu.image).unwrap(),
+            memory_tables: false,
         };
-        let ours = builder.initial_table().unwrap();
+        let settings = MemorySettings::read(&gpu.trace.window());
+        let ours = builder.initial_table(&settings).unwrap();
         let memory = gpu.trace.memory_at("enable end", 0);
         let theirs = bytes(&memory, STATE_TABLE, layout::STATE_TABLE);
         assert_eq!(
@@ -497,6 +525,7 @@ fn the_whole_first_driver_state_is_what_the_machine_wrote() {
             clocks: &clocks,
             board: board(&gpu, &clocks),
             boot: BootDefaults::read(&gpu.image).unwrap(),
+            memory_tables: false,
         };
         let displays = if gpu.bus == 6 {
             Displays::On {
@@ -515,9 +544,19 @@ fn the_whole_first_driver_state_is_what_the_machine_wrote() {
             interface: &interface,
         };
         let plan = policy::plan(&gpu.power, steps, displays, Heat::default()).unwrap();
-        let (ours, threshold) = builder
-            .driver_state(&plan.levels, u32::from(gpu.bus == 6))
-            .unwrap();
+        let settings = MemorySettings::read(&gpu.trace.window());
+        let on = u32::from(gpu.bus == 6);
+        // Not until the memory tables are declared to be in place.
+        assert_eq!(
+            builder.driver_state(&settings, &plan.levels, on),
+            Err(state::Error::NoMemoryTables)
+        );
+        // The machine's were (this code does not build them yet).
+        let builder = Builder {
+            memory_tables: true,
+            ..builder
+        };
+        let (ours, threshold) = builder.driver_state(&settings, &plan.levels, on).unwrap();
         let memory = gpu.trace.memory_at("set power state end", 0);
         let at = STATE_TABLE + u32::try_from(layout::DRIVER_STATE).unwrap();
         let theirs = bytes(&memory, at, ours.len());

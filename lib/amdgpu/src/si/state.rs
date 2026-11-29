@@ -108,6 +108,9 @@ pub enum Error {
     Levels,
     /// A video BIOS with an ACPI state of its own.
     Unsupported,
+    /// A driver state asked for before the memory timing and memory register
+    /// sets its levels would name are in place.
+    NoMemoryTables,
 }
 
 impl From<clocks::Error> for Error {
@@ -122,11 +125,12 @@ impl From<tables::Error> for Error {
     }
 }
 
-/// What the running GPU says that the video BIOS does not.
+/// What the running GPU said before power management changed it, read once.
+/// (The memory's sequencer and stutter settings, [`MemorySettings`], are read
+/// again at every state: setting a display mode changes the stutter.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Board {
     pub clocks: ClockRegisters,
-    pub memory: MemorySettings,
     /// The reference clock the activity timers count (10 kHz).
     pub timer_clock: u32,
     /// The PCI Express link's speed, as the tables number it: 0 for 2.5 GT/s.
@@ -180,6 +184,12 @@ pub struct Builder<'a> {
     pub clocks: &'a Clocks<'a>,
     pub board: Board,
     pub boot: BootDefaults,
+    /// Whether the controller has the memory arbitration timing sets and the
+    /// memory register sets that driver states name. Without them a switch
+    /// would program the memory controller from memory nothing wrote, so no
+    /// driver state is built. (The reference can instead leave the register
+    /// sets out of use; that is not built here.)
+    pub memory_tables: bool,
 }
 
 /// A level's fields, before they are laid out.
@@ -262,13 +272,13 @@ impl Builder<'_> {
 
     /// The initial state's level: the boot state's clocks and voltages, with
     /// the clock registers as they are.
-    fn initial(&self) -> Result<Fields, Error> {
+    fn initial(&self, memory: &MemorySettings) -> Result<Fields, Error> {
         let level = self.boot_level()?;
         let r = &self.board.clocks;
         // The memory's voltage at boot is the one `FirmwareInfo` gives.
         let mut voltages = self.voltages.level(self.power, &level)?;
         voltages.memory = self.voltages.memory_value(self.boot.mvdd)?;
-        let mode = clocks::memory_mode(&self.board.memory, level.memory.0, 0);
+        let mode = clocks::memory_mode(memory, level.memory.0, 0);
         Ok(Fields {
             memory_slot: 0,
             watermark: 0,
@@ -347,9 +357,13 @@ impl Builder<'_> {
     /// [`Error`].
     pub fn driver_state(
         &self,
+        memory: &MemorySettings,
         levels: &[Level<Millivolts>],
         displays: u32,
     ) -> Result<(Vec<u8>, u32), Error> {
+        if !self.memory_tables {
+            return Err(Error::NoMemoryTables);
+        }
         let top = levels.last().ok_or(Error::Levels)?.engine.0;
         if levels.len() > 5 {
             return Err(Error::Levels);
@@ -365,7 +379,7 @@ impl Builder<'_> {
         let mut out = Vec::new();
         for (i, level) in levels.iter().enumerate() {
             let step = u8::try_from(i).map_err(|_| Error::Levels)?;
-            let mode = clocks::memory_mode(&self.board.memory, level.memory.0, displays);
+            let mode = clocks::memory_mode(memory, level.memory.0, displays);
             let fields = Fields {
                 memory_slot: DRIVER_MEMORY_SLOT + step,
                 watermark: u8::from(level.engine.0 >= top),
@@ -445,14 +459,14 @@ impl Builder<'_> {
     /// # Errors
     ///
     /// [`Error`].
-    pub fn initial_table(&self) -> Result<StateTable, Error> {
+    pub fn initial_table(&self, memory: &MemorySettings) -> Result<StateTable, Error> {
         let mut table = StateTable::default();
         table.0[..4].copy_from_slice(&self.flags());
         let highest = self.power.max_level_vddc.ok_or(Error::Levels)?;
         self.voltages.write(&mut table, highest);
         PowerLimits::read(self.power)?.write(&mut table);
 
-        let initial = self.initial()?;
+        let initial = self.initial(memory)?;
         let acpi = self.acpi(&initial)?;
         let initial_state = state(STATE_ON_BATTERY, &[initial.bytes()]);
         for (at, bytes) in [
@@ -529,6 +543,31 @@ mod tests {
             activity_thresholds(&levels, sample.0, top.0),
             [0x0000_09ca, 0x04c5_0fe4, 0x0935_148f, 0x158b_ffff]
         );
+    }
+
+    /// Clock pin registers as given; a write fails the test.
+    struct Pins(u32, u32);
+
+    impl Window for Pins {
+        fn read32(&self, offset: usize) -> u32 {
+            match offset {
+                o if o == CLOCK_PINS * 4 => self.0,
+                o if o == CLOCK_PINS_2 * 4 => self.1,
+                o => panic!("read {o:#x}"),
+            }
+        }
+        fn write32(&self, offset: usize, _: u32) {
+            panic!("wrote {offset:#x}");
+        }
+    }
+
+    #[test]
+    fn the_timer_clock_follows_the_clock_pins() {
+        assert_eq!(timer_clock(&Pins(0, 0), 2_700), 2_700);
+        assert_eq!(timer_clock(&Pins(REFERENCE_DIVIDED, 0), 2_700), 675);
+        // The PCI Express clock wins over the divider.
+        let pcie = Pins(REFERENCE_DIVIDED, REFERENCE_IS_PCIE);
+        assert_eq!(timer_clock(&pcie, 2_700), 1_000);
     }
 
     #[test]

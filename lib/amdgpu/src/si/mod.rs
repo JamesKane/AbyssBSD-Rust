@@ -77,6 +77,27 @@ pub fn presence(registers: &dyn Window) -> Presence {
     }
 }
 
+/// `MC_SEQ_MISC0` (dword `0xa80`): the memory's type in bits 28 to 31.
+pub const MEMORY_TYPE: usize = 0xa80 * 4;
+
+/// The PCI Express port register (an index in the port's own space) with the
+/// link's current data rate.
+pub const PCIE_SPEED_CONTROL: u32 = 0xa4;
+
+/// Whether the memory is `GDDR5`, from [`MEMORY_TYPE`]'s contents. Nothing
+/// here handles other memory.
+#[must_use]
+pub fn is_gddr5(memory_type: u32) -> bool {
+    memory_type >> 28 == 5
+}
+
+/// The link's speed as the power tables number it (0, 1 or 2 for 2.5, 5 or
+/// 8 GT/s), from [`PCIE_SPEED_CONTROL`]'s contents.
+#[must_use]
+pub fn pcie_speed(control: u32) -> u8 {
+    ((control >> 13) & 3).to_le_bytes()[0]
+}
+
 /// The die's leakage value as the `SetVoltage` table takes it from the
 /// register's contents.
 #[must_use]
@@ -133,6 +154,14 @@ mod tests {
             presence(&Memsize(6144)),
             Presence::Posted { vram_mib: 6144 }
         );
+    }
+
+    #[test]
+    fn the_memorys_type_and_the_links_speed_are_the_machines() {
+        assert!(is_gddr5(0x5000_66aa));
+        assert!(!is_gddr5(0x3000_0000));
+        assert_eq!(pcie_speed(0x077c_4d23), 2);
+        assert_eq!(pcie_speed(0), 0);
     }
 
     #[test]
