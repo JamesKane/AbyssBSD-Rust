@@ -16,7 +16,7 @@
 //! 6. [`release`]: let the unit run.
 //! 7. [`wait_running`]: until the display firmware says it is up.
 
-use crate::psp::Memory;
+use crate::rdna2::psp::Memory;
 use crate::regs::Window;
 
 /// The security processor's image type for the display microcontroller

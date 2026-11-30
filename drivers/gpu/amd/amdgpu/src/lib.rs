@@ -3,18 +3,21 @@
 // Copyright 2018-2024 Advanced Micro Devices, Inc. All rights reserved.
 // Copyright (C) 2018  Advanced Micro Devices, Inc.
 // Copyright (c) 2026 The AbyssBSD Project
-//! AMD GPUs of the RDNA2 generation, without hardware: how a chip names
-//! itself in its IP discovery table, the segment bases of its blocks, and
-//! what is read from it before any driver programs it.
+//! AMD GPUs, without hardware: what a driver reads from them and what it
+//! writes to them, as functions over a register window it is given.
 //!
-//! The layouts come from the clean-room specification
-//! `~/Projects/OS/chinese-wall/specs/amd-rdna2` (section 01), whose sources
-//! are MIT-licensed files of AMD's driver, so these files are MIT too with
-//! AMD's notice kept.
+//! Each generation has a module of its own: [`rdna2`] (the Ryzen 7000
+//! integrated Radeon) and [`si`] (Southern Islands: the Mac Pro's FirePro
+//! D700s). Here at the top is what both use: the Video BIOS ([`vbios`]) and
+//! its command tables ([`atom`]), the register window ([`regs`]) and the
+//! firmware files' common header ([`gcfw`]).
 //!
-//! Everything read from the device is untrusted: every offset and count is
-//! checked against the table's own size, and a malformed table is an error,
-//! never a panic.
+//! The layouts come from sources that are MIT-licensed files of AMD's
+//! driver, and from clean-room specifications of them, so these files are
+//! MIT too with AMD's notice kept.
+//!
+//! Everything read from a device is untrusted: every offset and count is
+//! checked, and malformed data is an error, never a panic.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -24,34 +27,8 @@ extern crate alloc;
 extern crate std;
 
 pub mod atom;
-pub mod ddc;
-pub mod discovery;
-pub mod display;
-mod display_regs;
-pub mod dmcub;
-pub mod doorbell;
-pub mod flip;
-pub mod gc;
-mod gc_tables;
 pub mod gcfw;
-pub mod gmc;
-pub mod hdmi;
-pub mod hpd;
-pub mod ih;
-pub mod info;
-pub mod kiq;
-pub mod memory;
-mod memory_regs;
-pub mod modeset;
-pub mod mqd;
-pub mod pm4;
-pub mod psp;
+pub mod rdna2;
 pub mod regs;
-pub mod scanout;
-pub mod sdma;
 pub mod si;
-pub mod smu;
-pub mod timing;
-pub mod uapi;
 pub mod vbios;
-pub mod vm;

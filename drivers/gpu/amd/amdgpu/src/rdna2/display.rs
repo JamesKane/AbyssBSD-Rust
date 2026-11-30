@@ -16,10 +16,10 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::discovery::{Discovery, hw};
+use crate::rdna2::discovery::{Discovery, hw};
 use crate::regs::Window;
 
-pub use crate::display_regs::REGISTERS;
+pub use crate::rdna2::display_regs::REGISTERS;
 
 /// The display block's segment bases on Raphael (01, section 9.1), which the
 /// register list was computed from.
@@ -100,11 +100,11 @@ pub fn read_all<W: Window + ?Sized>(w: &W, d: &Discovery) -> Result<Vec<Reading>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discovery::parse;
+    use crate::rdna2::discovery::parse;
     use core::cell::RefCell;
 
     const FIRST: &[u8] =
-        include_bytes!("../../../../../tests/corpus/x870e/linux/amdgpu/discovery.bin");
+        include_bytes!("../../../../../../tests/corpus/x870e/linux/amdgpu/discovery.bin");
 
     /// A window that returns each register's own offset and logs reads.
     struct Reads(RefCell<Vec<usize>>);
@@ -167,7 +167,7 @@ mod tests {
         d.dies[0].ips.retain(|i| i.hw_id != hw::DMU);
         assert_eq!(read_all(&w, &d).unwrap_err(), Skip::NoDisplayBlock);
         let mut d = parse(FIRST).unwrap();
-        d.harvest.push(crate::discovery::Harvested {
+        d.harvest.push(crate::rdna2::discovery::Harvested {
             hw_id: hw::DMU,
             instance: 0,
         });

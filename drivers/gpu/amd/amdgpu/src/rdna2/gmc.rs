@@ -443,7 +443,12 @@ pub const fn invalidate_request(vmid: u32) -> u32 {
 /// valid, plus system), the request, a wait on the acknowledgement of that
 /// VMID's bit, then `PFP_SYNC_ME`. The graphics hub only.
 #[must_use]
-pub fn ring_vm_flush(vmid: u32, root: u64, system: bool, engine: usize) -> crate::pm4::Packets {
+pub fn ring_vm_flush(
+    vmid: u32,
+    root: u64,
+    system: bool,
+    engine: usize,
+) -> crate::rdna2::pm4::Packets {
     ring_vm_flush_on(vmid, root, system, engine, true)
 }
 
@@ -457,13 +462,13 @@ pub fn ring_vm_flush_on(
     system: bool,
     engine: usize,
     pfp: bool,
-) -> crate::pm4::Packets {
+) -> crate::rdna2::pm4::Packets {
     let hub = Hub::Gfx;
     let (base_lo, base_hi) = hub.context_table(vmid as usize)[0];
     let (_, req, ack, _, _) = hub.engine(engine);
-    let entry = crate::vm::pde(root, system);
+    let entry = crate::rdna2::vm::pde(root, system);
     let dword = |byte: usize| u32::try_from(byte / 4).unwrap_or(0);
-    let mut p = crate::pm4::Packets::new();
+    let mut p = crate::rdna2::pm4::Packets::new();
     p.write_data_reg(dword(base_lo), (entry & 0xffff_ffff) as u32);
     p.write_data_reg(dword(base_hi), (entry >> 32) as u32);
     p.write_data_reg(dword(req), invalidate_request(vmid));
@@ -815,7 +820,7 @@ mod tests {
         let w = &p.0;
         assert_eq!(
             w[0],
-            crate::pm4::header(crate::pm4::op::WRITE_DATA, 4, false)
+            crate::rdna2::pm4::header(crate::rdna2::pm4::op::WRITE_DATA, 4, false)
         );
         assert_eq!(w[2] as usize, lo / 4);
         assert_eq!(w[4], 0x4a00_0001, "the root as a valid directory entry");
@@ -825,7 +830,7 @@ mod tests {
         assert_eq!(w[14], invalidate_request(1));
         assert_eq!(
             w[15],
-            crate::pm4::header(crate::pm4::op::WAIT_REG_MEM, 6, false)
+            crate::rdna2::pm4::header(crate::rdna2::pm4::op::WAIT_REG_MEM, 6, false)
         );
         assert_eq!(w[17] as usize, ack / 4);
         assert_eq!((w[19], w[20]), (2, 2));

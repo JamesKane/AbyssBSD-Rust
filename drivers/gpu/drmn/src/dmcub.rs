@@ -11,9 +11,9 @@
 
 use alloc::sync::Arc;
 
-use amdgpu::dmcub::{self, Layout};
-use amdgpu::flip;
-use amdgpu::psp::{self, Command};
+use amdgpu::rdna2::dmcub::{self, Layout};
+use amdgpu::rdna2::flip;
+use amdgpu::rdna2::psp::{self, Command};
 use amdgpu::regs::Window;
 use vgapci::Aperture;
 
@@ -72,7 +72,7 @@ fn zero(gpu: &Aperture, at: usize, bytes: usize) {
 /// logged, not required to be zero: this image is the platform's copy, not
 /// a legacy option ROM.)
 fn copy_vbios(gpu: &Aperture, w: &Bar5<'_>) -> Option<(u32, u8)> {
-    let first = amdgpu::regs::read_vram(w, PLATFORM_VBIOS);
+    let first = amdgpu::rdna2::regs::read_vram(w, PLATFORM_VBIOS);
     if first & 0xffff != 0xaa55 {
         return None;
     }
@@ -82,7 +82,7 @@ fn copy_vbios(gpu: &Aperture, w: &Bar5<'_>) -> Option<(u32, u8)> {
     }
     let mut sum = 0u8;
     for i in 0..u64::from(bytes / 4) {
-        let v = amdgpu::regs::read_vram(w, PLATFORM_VBIOS + 4 * i);
+        let v = amdgpu::rdna2::regs::read_vram(w, PLATFORM_VBIOS + 4 * i);
         for b in v.to_le_bytes() {
             sum = sum.wrapping_add(b);
         }

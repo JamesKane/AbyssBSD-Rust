@@ -11,11 +11,11 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::discovery::{Discovery, Ip, hw};
-use crate::display::Reading;
+use crate::rdna2::discovery::{Discovery, Ip, hw};
+use crate::rdna2::display::Reading;
 use crate::regs::Window;
 
-pub use crate::memory_regs::REGISTERS;
+pub use crate::rdna2::memory_regs::REGISTERS;
 
 /// The direct window of Raphael's register BAR, in bytes.
 const WINDOW_BYTES: usize = 512 * 1024;
@@ -90,11 +90,11 @@ pub fn read_all<W: Window + ?Sized>(w: &W, d: &Discovery) -> Result<Vec<Reading>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discovery::parse;
+    use crate::rdna2::discovery::parse;
     use core::cell::RefCell;
 
     const FIRST: &[u8] =
-        include_bytes!("../../../../../tests/corpus/x870e/linux/amdgpu/discovery.bin");
+        include_bytes!("../../../../../../tests/corpus/x870e/linux/amdgpu/discovery.bin");
 
     struct Reads(RefCell<Vec<usize>>);
 

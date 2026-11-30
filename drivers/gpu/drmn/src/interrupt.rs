@@ -9,9 +9,9 @@ use alloc::sync::{Arc, Weak};
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use amdgpu::doorbell;
-use amdgpu::flip;
-use amdgpu::ih;
+use amdgpu::rdna2::doorbell;
+use amdgpu::rdna2::flip;
+use amdgpu::rdna2::ih;
 use amdgpu::regs::Window;
 use irq::Filter;
 use sched::IrqCx;
@@ -42,12 +42,12 @@ const SOURCE_FRAME_START_0: u8 = 0x3c;
 const CLIENT_GRBM_CP: u8 = 0x14;
 const SOURCE_EOP: u8 = 181;
 /// The system DMA engine's client and its trap source (07 section 6).
-const CLIENT_SDMA0: u8 = amdgpu::sdma::IH_CLIENT;
-const SOURCE_SDMA_TRAP: u8 = amdgpu::sdma::IH_SOURCE_TRAP;
+const CLIENT_SDMA0: u8 = amdgpu::rdna2::sdma::IH_CLIENT;
+const SOURCE_SDMA_TRAP: u8 = amdgpu::rdna2::sdma::IH_SOURCE_TRAP;
 
 /// The hot-plug source's line number is the entry's first data word; lines
 /// above this are not watched.
-const HPD_LINES: usize = amdgpu::hpd::LINES;
+const HPD_LINES: usize = amdgpu::rdna2::hpd::LINES;
 
 /// What an interrupt entry announces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,7 +198,7 @@ impl Irq {
     /// Arms the hot-plug interrupt of line `n`: enabled, for the change from
     /// what the line senses now.
     pub(crate) fn hpd_arm(&self, n: usize) {
-        use amdgpu::hpd;
+        use amdgpu::rdna2::hpd;
         let Some(gpu) = self.gpu.upgrade() else {
             return;
         };
@@ -437,7 +437,7 @@ impl Irq {
             },
             &mut |e| {
                 self.entries.fetch_add(1, Ordering::Relaxed);
-                if e.client == CLIENT_DISPLAY && e.source == amdgpu::hpd::IH_SOURCE {
+                if e.client == CLIENT_DISPLAY && e.source == amdgpu::rdna2::hpd::IH_SOURCE {
                     // The line is the first data word; context 0 is the
                     // first connector.
                     let line = e.data[0] as usize;
@@ -484,11 +484,11 @@ impl Irq {
             for n in 0..HPD_LINES {
                 if hpd & (1 << n) != 0 {
                     self.hpd_interrupts.fetch_add(1, Ordering::Relaxed);
-                    let status = w.read32(amdgpu::hpd::int_status(n));
-                    let control = w.read32(amdgpu::hpd::int_control(n));
+                    let status = w.read32(amdgpu::rdna2::hpd::int_status(n));
+                    let control = w.read32(amdgpu::rdna2::hpd::int_control(n));
                     w.write32(
-                        amdgpu::hpd::int_control(n),
-                        amdgpu::hpd::control_for(control, status, true),
+                        amdgpu::rdna2::hpd::int_control(n),
+                        amdgpu::rdna2::hpd::control_for(control, status, true),
                     );
                 }
             }

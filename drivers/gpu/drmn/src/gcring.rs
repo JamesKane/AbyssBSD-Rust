@@ -9,14 +9,14 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use amdgpu::gc;
-use amdgpu::gmc::{Hub, Reg};
-use amdgpu::kiq;
-use amdgpu::mqd::{self, Queue};
-use amdgpu::pm4::Packets;
-use amdgpu::psp::Memory;
+use amdgpu::rdna2::gc;
+use amdgpu::rdna2::gmc::{Hub, Reg};
+use amdgpu::rdna2::kiq;
+use amdgpu::rdna2::mqd::{self, Queue};
+use amdgpu::rdna2::pm4::Packets;
+use amdgpu::rdna2::psp::Memory;
+use amdgpu::rdna2::vm::Tables as _;
 use amdgpu::regs::Window;
-use amdgpu::vm::Tables as _;
 use vgapci::Aperture;
 
 use crate::amd::Bar5;
@@ -358,7 +358,7 @@ pub(crate) fn start(
     if boot & BOOT_COMPLETE == 0 {
         return Err(Stopped::NotLoaded(boot));
     }
-    let base = u64::from(w.read32(amdgpu::flip::FB_LOCATION_BASE) & 0xffff) << 24;
+    let base = u64::from(w.read32(amdgpu::rdna2::flip::FB_LOCATION_BASE) & 0xffff) << 24;
     let mem = crate::psp::vram_memory(gpu, base);
     let pause = |us: u32| bus::manager().delay_us(u64::from(us));
     // The memory: all of it zero, the clear-state buffer written.
@@ -371,7 +371,7 @@ pub(crate) fn start(
     let csb = gc::clear_state_buffer();
     put(gpu, CSB_AT, &csb);
     let _ = gpu.vram_read32(0);
-    amdgpu::flip::hdp_flush(&w);
+    amdgpu::rdna2::flip::hdp_flush(&w);
     gc::apply_golden(&w);
     gc::shader_memory(&w);
     let csb_gpu = base + CSB_AT;
@@ -383,7 +383,7 @@ pub(crate) fn start(
         csb.len()
     ));
     // The doorbells: the aperture, and the graphics ring's range.
-    amdgpu::doorbell::enable_aperture(&w);
+    amdgpu::rdna2::doorbell::enable_aperture(&w);
     w.write32(CP_RB_DOORBELL_RANGE_LOWER, GFX_DOORBELL_DWORD << 2);
     w.write32(CP_RB_DOORBELL_RANGE_UPPER, 0xffc);
 
@@ -400,7 +400,7 @@ pub(crate) fn start(
     let kiq_mqd = mqd::compute_mqd(&kiq_q);
     put(gpu, KIQ_MQD_AT, &kiq_mqd);
     let _ = gpu.vram_read32(0);
-    amdgpu::flip::hdp_flush(&w);
+    amdgpu::rdna2::flip::hdp_flush(&w);
     let active = kiq::start(&w, &kiq_mqd, &pause);
     log(format_args!(
         "GC: KIQ programmed (MEC2 pipe 1): active {active}, CP_MEC_CNTL {:#x}",
@@ -463,7 +463,7 @@ pub(crate) fn start(
     };
     put(gpu, GFX_MQD_AT, &mqd::gfx_mqd(&gfx_q));
     let _ = gpu.vram_read32(0);
-    amdgpu::flip::hdp_flush(&w);
+    amdgpu::rdna2::flip::hdp_flush(&w);
     let mut map = mqd::set_resources(0);
     map.0
         .extend(mqd::map_gfx_queue(0, GFX_DOORBELL_DWORD, gfx_q.mqd, gfx_q.wptr_poll).0);
@@ -603,7 +603,7 @@ fn start_compute(
         });
     }
     let _ = gpu.vram_read32(0);
-    amdgpu::flip::hdp_flush(&w);
+    amdgpu::rdna2::flip::hdp_flush(&w);
     kiq.submit(gpu, mem, &map.0);
     let mapped = kiq.drain("KIQ map compute", base, mem, 200);
     log(format_args!(
@@ -779,7 +779,7 @@ pub(crate) fn test(
     // 2. Memory: a write-data and a fence.
     put(gpu, SCRATCH_AT, &[0, 0]);
     put(gpu, FENCE_AT, &[0, 0]);
-    amdgpu::flip::hdp_flush(&w);
+    amdgpu::rdna2::flip::hdp_flush(&w);
     let mut p = Packets::new();
     p.write_data_mem(g.base + SCRATCH_AT, &[0x1234_abcd]);
     p.fence(g.base + FENCE_AT, 0xfeed_f00d, false, false);
@@ -845,7 +845,7 @@ impl VramTables {
     }
 }
 
-impl amdgpu::vm::Tables for VramTables {
+impl amdgpu::rdna2::vm::Tables for VramTables {
     fn alloc(&mut self) -> Option<usize> {
         if self.used >= self.count {
             return None;
@@ -894,7 +894,7 @@ pub(crate) fn vm_test(
     g: &mut Gfx,
     log: &dyn Fn(core::fmt::Arguments<'_>),
 ) -> bool {
-    use amdgpu::vm::{Flags, Space};
+    use amdgpu::rdna2::vm::{Flags, Space};
     let w = Bar5(gpu);
     let mem = crate::psp::vram_memory(gpu, g.base);
     let phys = u64::from(w.read32(Hub::Gfx.reg(Reg::FbOffset))) << 24;
@@ -932,13 +932,13 @@ pub(crate) fn vm_test(
     put(gpu, VM_IB_AT, &ib.0);
     put(gpu, VM_DATA_AT, &[0, 0, 0, 0]);
     let _ = gpu.vram_read32(0);
-    amdgpu::flip::hdp_flush(&w);
+    amdgpu::rdna2::flip::hdp_flush(&w);
     // The ring: switch and flush VMID 1, run the buffer in it, then a fence of
     // the ring's own to say the buffer is done.
-    let mut ring = amdgpu::gmc::ring_vm_flush(1, root, false, 0);
+    let mut ring = amdgpu::rdna2::gmc::ring_vm_flush(1, root, false, 0);
     ring.indirect_buffer(VA_IB, u32::try_from(ib.0.len()).unwrap_or(0), 1, false);
     put(gpu, FENCE_AT, &[0, 0]);
-    amdgpu::flip::hdp_flush(&w);
+    amdgpu::rdna2::flip::hdp_flush(&w);
     ring.fence(g.base + FENCE_AT, 0x600d_f00d, false, false);
     g.gfx.submit(gpu, &mem, &ring.0);
     let (mut data, mut fence, mut ring_fence) = (0, 0, 0);
@@ -1049,7 +1049,7 @@ impl Sdma {
         gpu.vram_write32(poll, (bytes & 0xffff_ffff) as u32);
         gpu.vram_write32(poll + 4, (bytes >> 32) as u32);
         mem.flush();
-        gpu.doorbell_write64(amdgpu::sdma::DOORBELL_BYTE, bytes);
+        gpu.doorbell_write64(amdgpu::rdna2::sdma::DOORBELL_BYTE, bytes);
     }
 
     /// Where the engine is: its report, our pointer and the fence word.
@@ -1061,9 +1061,9 @@ impl Sdma {
             "SDMA: write pointer {} dwords, read pointer {} (reported), {} (register), last finished job {}, STATUS {:#x}",
             self.wptr,
             mem.read32(self.base + SDMA_REPORT_AT) / 4,
-            w.read32(amdgpu::sdma::GFX_RB_RPTR) / 4,
+            w.read32(amdgpu::rdna2::sdma::GFX_RB_RPTR) / 4,
             self.fences.read(SLOT_SDMA),
-            w.read32(amdgpu::sdma::STATUS_REG)
+            w.read32(amdgpu::rdna2::sdma::STATUS_REG)
         ));
     }
 }
@@ -1080,22 +1080,22 @@ pub(crate) fn start_sdma(
     log: &dyn Fn(core::fmt::Arguments<'_>),
 ) -> Result<Sdma, Stopped> {
     let w = Bar5(gpu);
-    let base = u64::from(w.read32(amdgpu::flip::FB_LOCATION_BASE) & 0xffff) << 24;
+    let base = u64::from(w.read32(amdgpu::rdna2::flip::FB_LOCATION_BASE) & 0xffff) << 24;
     let mem = crate::psp::vram_memory(gpu, base);
     for at in (0..0x1_1000u64).step_by(4) {
         gpu.vram_write32(usize::try_from(SDMA_AT + at).unwrap_or(0), 0);
     }
     let _ = gpu.vram_read32(0);
-    amdgpu::flip::hdp_flush(&w);
+    amdgpu::rdna2::flip::hdp_flush(&w);
     // The doorbell range, then the engine.
-    amdgpu::doorbell::program_sdma0_range(&w);
-    let ring = amdgpu::sdma::Ring {
+    amdgpu::rdna2::doorbell::program_sdma0_range(&w);
+    let ring = amdgpu::rdna2::sdma::Ring {
         base: base + SDMA_AT,
         bytes: SDMA_RING_BYTES,
         rptr_report: base + SDMA_REPORT_AT,
         wptr_poll: base + SDMA_POLL_AT,
     };
-    amdgpu::sdma::start(&w, &ring, &|us| bus::manager().delay_us(u64::from(us)));
+    amdgpu::rdna2::sdma::start(&w, &ring, &|us| bus::manager().delay_us(u64::from(us)));
     let mut s = Sdma {
         room: Room::UNKNOWN,
         fences,
@@ -1103,7 +1103,7 @@ pub(crate) fn start_sdma(
         wptr: 0,
     };
     // The test: a word, then a fence.
-    let mut p = amdgpu::sdma::Packets::new();
+    let mut p = amdgpu::rdna2::sdma::Packets::new();
     p.write_linear(base + SDMA_TEST_AT, &[0x5d4a_0001]);
     p.fence(s.seq_address(), 1);
     s.submit(gpu, &mem, &p.0);
@@ -1126,8 +1126,8 @@ pub(crate) fn start_sdma(
             "NOT seen"
         },
         if fence == 1 { "seen" } else { "NOT seen" },
-        w.read32(amdgpu::sdma::STATUS_REG),
-        w.read32(amdgpu::sdma::F32_CNTL),
+        w.read32(amdgpu::rdna2::sdma::STATUS_REG),
+        w.read32(amdgpu::rdna2::sdma::F32_CNTL),
     ));
     s.report(gpu, log);
     if word != 0x5d4a_0001 || fence != 1 {
@@ -1213,7 +1213,7 @@ impl Gfx {
         }
         put(gpu, at + COMPUTE_MQD, &mqd::kernel_compute_mqd(&q, hw));
         let _ = gpu.vram_read32(0);
-        amdgpu::flip::hdp_flush(&w);
+        amdgpu::rdna2::flip::hdp_flush(&w);
         let mut map = mqd::set_resources(mqd::KERNEL_COMPUTE_MASK);
         map.0
             .extend(mqd::map_compute_queue(pipe, queue, doorbell, q.mqd, q.wptr_poll).0);
@@ -1311,7 +1311,7 @@ impl Gfx {
         }
         put(gpu, GFX_MQD_AT, &mqd::gfx_mqd(&q));
         let _ = gpu.vram_read32(0);
-        amdgpu::flip::hdp_flush(&w);
+        amdgpu::rdna2::flip::hdp_flush(&w);
         let mut map = mqd::set_resources(mqd::KERNEL_COMPUTE_MASK);
         map.0
             .extend(mqd::map_gfx_queue(0, GFX_DOORBELL_DWORD, q.mqd, q.wptr_poll).0);
@@ -1377,10 +1377,10 @@ impl Sdma {
         let mem = crate::psp::vram_memory(gpu, base);
         let slot = SDMA_TEST_AT + 0x40;
         set_word(gpu, slot, 0);
-        let mut p = amdgpu::sdma::Packets::new();
+        let mut p = amdgpu::rdna2::sdma::Packets::new();
         p.fence(base + slot, value);
         self.submit(gpu, &mem, &p.0);
-        w.write32(amdgpu::sdma::GFX_PREEMPT, 1);
+        w.write32(amdgpu::rdna2::sdma::GFX_PREEMPT, 1);
         let mut seen = 0;
         for _ in 0..200 {
             mem.invalidate();
@@ -1390,7 +1390,7 @@ impl Sdma {
             }
             bus::manager().delay_us(1000);
         }
-        w.write32(amdgpu::sdma::GFX_PREEMPT, 0);
+        w.write32(amdgpu::rdna2::sdma::GFX_PREEMPT, 0);
         seen == value
     }
 
@@ -1415,24 +1415,24 @@ impl Sdma {
         let mem = crate::psp::vram_memory(gpu, base);
         mem.invalidate();
         let kept = self.fences.read(SLOT_SDMA);
-        amdgpu::sdma::stop(&w, SDMA_RING_BYTES);
+        amdgpu::rdna2::sdma::stop(&w, SDMA_RING_BYTES);
         for at in (0..0x1_0200u64).step_by(4) {
             gpu.vram_write32(usize::try_from(SDMA_AT + at).unwrap_or(0), 0);
         }
         let _ = gpu.vram_read32(0);
-        amdgpu::flip::hdp_flush(&w);
-        let ring = amdgpu::sdma::Ring {
+        amdgpu::rdna2::flip::hdp_flush(&w);
+        let ring = amdgpu::rdna2::sdma::Ring {
             base: base + SDMA_AT,
             bytes: SDMA_RING_BYTES,
             rptr_report: base + SDMA_REPORT_AT,
             wptr_poll: base + SDMA_POLL_AT,
         };
-        amdgpu::sdma::recover(&w, &ring, &|us| bus::manager().delay_us(u64::from(us)));
+        amdgpu::rdna2::sdma::recover(&w, &ring, &|us| bus::manager().delay_us(u64::from(us)));
         self.wptr = 0;
         self.fences.write(SLOT_SDMA, kept);
         let word = 0x5d4a_0002;
         set_word(gpu, SDMA_TEST_AT, 0);
-        let mut p = amdgpu::sdma::Packets::new();
+        let mut p = amdgpu::rdna2::sdma::Packets::new();
         p.write_linear(base + SDMA_TEST_AT, &[word]);
         self.submit(gpu, &mem, &p.0);
         let mut seen = 0;

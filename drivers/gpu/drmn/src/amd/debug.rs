@@ -11,7 +11,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
 
 use super::{Amd, Bar5};
-use amdgpu::{display, regs};
+use amdgpu::rdna2::{display, regs};
 
 impl Amd {
     /// Resets the whole chip and builds everything again (see `reset.rs`),
@@ -45,8 +45,8 @@ impl Amd {
     /// (through the display firmware), nothing else. The watcher then finds
     /// the link down and trains it again; this is how that is tested.
     pub(crate) fn link_break(&self) -> Result<(), abi::errno::Errno> {
+        use amdgpu::rdna2::{dmcub, flip};
         use amdgpu::regs::Window as _;
-        use amdgpu::{dmcub, flip};
         let gpu = self.gpu()?;
         let w = Bar5(&gpu);
         if !self.dmcub_up.load(Ordering::Acquire) || !dmcub::running(&w) {
@@ -62,7 +62,7 @@ impl Amd {
         let r = inbox.submit(&w, &mem, &dmcub::transmitter_disable(), 200, 1000, &pause);
         self.log(format_args!(
             "link break: transmitter off: {r:?}; FIFO status {:#010x}",
-            w.read32(amdgpu::hdmi::DIG_FIFO_STATUS)
+            w.read32(amdgpu::rdna2::hdmi::DIG_FIFO_STATUS)
         ));
         r.map_err(|_| abi::errno::Errno::EIO)
     }
@@ -76,8 +76,8 @@ impl Amd {
         reason = "a test pattern: coordinates scaled to a byte, a small page count"
     )]
     pub(crate) fn scanout_test(&self) -> Result<(), abi::errno::Errno> {
+        use amdgpu::rdna2::{flip, scanout};
         use amdgpu::regs::Window as _;
-        use amdgpu::{flip, scanout};
         let me = self.me.upgrade().ok_or(abi::errno::Errno::ENXIO)?;
         let gpu = self.gpu()?;
         let tag = gpu.dma_tag().ok_or(abi::errno::Errno::ENXIO)?;
@@ -150,7 +150,7 @@ impl Amd {
     /// packet and clock-regeneration controls, the audio clock, endpoint 0)
     /// and logs them: reads only. Run it while a tone plays.
     pub(crate) fn afmt_probe(&self) -> Result<(), abi::errno::Errno> {
-        use amdgpu::hdmi;
+        use amdgpu::rdna2::hdmi;
         use amdgpu::regs::Window as _;
         let gpu = self.gpu()?;
         let w = Bar5(&gpu);
@@ -204,15 +204,15 @@ impl Amd {
     /// power, the limits that hold it down) into a page of video memory and
     /// logs it: harmless, the way to see what the chip is running at.
     pub(crate) fn smu_metrics(&self) -> Result<(), abi::errno::Errno> {
-        use amdgpu::psp::Memory as _;
+        use amdgpu::rdna2::psp::Memory as _;
+        use amdgpu::rdna2::smu;
         use amdgpu::regs::Window as _;
-        use amdgpu::smu;
         /// Where the table goes: a video memory offset nothing else uses.
         const AT: usize = 200 << 20;
         let gpu = self.gpu()?;
         let w = Bar5(&gpu);
         let pause = |us: u32| bus::manager().delay_us(u64::from(us));
-        let base = u64::from(w.read32(amdgpu::flip::FB_LOCATION_BASE) & 0xffff) << 24;
+        let base = u64::from(w.read32(amdgpu::rdna2::flip::FB_LOCATION_BASE) & 0xffff) << 24;
         let address = base + AT as u64;
         let send = |m: u32, a: u32| smu::send(&w, m, a, 2_000_000, &pause);
         let mut r = send(
@@ -255,7 +255,7 @@ impl Amd {
     /// (22) message (04 section 4): whether the graphics block may power
     /// itself off when idle. A test of what a reset leaves it at.
     pub(crate) fn smu_gfxoff(&self, allow: bool) -> Result<(), abi::errno::Errno> {
-        use amdgpu::smu;
+        use amdgpu::rdna2::smu;
         let gpu = self.gpu()?;
         let w = Bar5(&gpu);
         let pause = |us: u32| bus::manager().delay_us(u64::from(us));
@@ -276,7 +276,7 @@ impl Amd {
     /// version and its driver-interface version), and logs whether it is
     /// running: the check of the mailbox's address (04 section 1).
     pub(crate) fn smu_probe(&self) -> Result<(), abi::errno::Errno> {
-        use amdgpu::smu;
+        use amdgpu::rdna2::smu;
         let gpu = self.gpu()?;
         let w = Bar5(&gpu);
         let pause = |us: u32| bus::manager().delay_us(u64::from(us));
@@ -455,7 +455,7 @@ impl Amd {
     /// state (timing, format, pitch) is never written.
     pub(crate) fn flip_test(&self) -> Result<(), abi::errno::Errno> {
         use abi::errno::Errno;
-        use amdgpu::flip;
+        use amdgpu::rdna2::flip;
         use core::sync::atomic::Ordering;
         /// Where the test surface starts in video memory (past the firmware's
         /// 8 MiB framebuffer, and well below the top 2 MiB).
@@ -579,7 +579,7 @@ impl Amd {
             ));
             return Err(Errno::EINVAL);
         };
-        match amdgpu::memory::read_all(&Bar5(&gpu), &d) {
+        match amdgpu::rdna2::memory::read_all(&Bar5(&gpu), &d) {
             Ok(readings) => {
                 self.log(format_args!(
                     "memory registers as the firmware left them ({} reads):",
@@ -641,7 +641,7 @@ impl Amd {
     /// timer runs at the mode's rate, since the card has no vertical
     /// blanking interrupt yet).
     pub(crate) fn refresh(&self) -> Result<(), abi::errno::Errno> {
-        use amdgpu::flip;
+        use amdgpu::rdna2::flip;
         let gpu = self.gpu()?;
         let w = Bar5(&gpu);
         let first = flip::frame_count(&w);
@@ -708,7 +708,7 @@ impl Amd {
     /// Logs the translation hubs' fault status and what they were set to
     /// (reads only), to find why the engine did not read an address.
     pub(crate) fn gc_fault(&self) -> Result<(), abi::errno::Errno> {
-        use amdgpu::gmc::{Hub, Reg};
+        use amdgpu::rdna2::gmc::{Hub, Reg};
         use amdgpu::regs::Window;
         let gpu = self.gpu()?;
         let w = Bar5(&gpu);
@@ -798,7 +798,7 @@ impl Amd {
     /// the encoder's audio setup, the endpoint, the audio clock. The picture
     /// is not touched.
     pub(crate) fn hdmi_prepare(&self) -> Result<(), abi::errno::Errno> {
-        use amdgpu::hdmi;
+        use amdgpu::rdna2::hdmi;
         let gpu = self.gpu()?;
         let w = Bar5(&gpu);
         self.hdmi_watch(&w, "before the audio preparation");
@@ -818,7 +818,7 @@ impl Amd {
     /// controls, the endpoint's enable and the unmute (steps 4 to 7). This
     /// disturbs the stream while the encoder's FIFO resets.
     pub(crate) fn hdmi_enable(&self) -> Result<(), abi::errno::Errno> {
-        use amdgpu::{flip, hdmi};
+        use amdgpu::rdna2::{flip, hdmi};
         let gpu = self.gpu()?;
         let w = Bar5(&gpu);
         if !self
@@ -866,7 +866,8 @@ impl Amd {
     /// the platform's copy of the video BIOS (in video memory, through the
     /// register window).
     pub(crate) fn mode_probe(&self) -> Result<(), abi::errno::Errno> {
-        use amdgpu::regs::{self, Window};
+        use amdgpu::rdna2::regs;
+        use amdgpu::regs::Window;
         let gpu = self.gpu()?;
         let w = Bar5(&gpu);
         for (name, at) in [
@@ -924,7 +925,7 @@ impl Amd {
     /// Reads the DDC engine's and pins' registers, writing nothing    /// Reads the DDC engine's and pins' registers, writing nothing (stage
     /// R3.4: the EDID over the HDMI connector's DDC line).
     pub(crate) fn ddc_probe(&self) -> Result<(), abi::errno::Errno> {
-        use amdgpu::ddc;
+        use amdgpu::rdna2::ddc;
         use amdgpu::regs::Window;
         let gpu = self.gpu()?;
         let w = Bar5(&gpu);
@@ -958,8 +959,8 @@ impl Amd {
     /// engine, logs it and what it says, and gives the audio endpoint its
     /// audio capabilities.
     pub(crate) fn edid_read(&self) -> Result<(), abi::errno::Errno> {
+        use amdgpu::rdna2::{ddc, hdmi};
         use amdgpu::regs::Window;
-        use amdgpu::{ddc, hdmi};
         let gpu = self.gpu()?;
         let w = Bar5(&gpu);
         let pause = |us: u32| bus::manager().delay_us(u64::from(us));
@@ -1024,7 +1025,7 @@ impl Amd {
     /// The reverse of the audio enable: mute, then clear the endpoint.
     pub(crate) fn hdmi_off(&self) -> Result<(), abi::errno::Errno> {
         let gpu = self.gpu()?;
-        amdgpu::hdmi::mute_and_disable(&Bar5(&gpu));
+        amdgpu::rdna2::hdmi::mute_and_disable(&Bar5(&gpu));
         self.log(format_args!("HDMI: audio muted and the endpoint cleared"));
         Ok(())
     }
@@ -1080,7 +1081,7 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         node,
         "gmc",
         "Write 1 to set the graphics hub up: the GART's table in video memory, the apertures, context 0, an invalidation",
-        move || r.gmc(amdgpu::gmc::Hub::Gfx),
+        move || r.gmc(amdgpu::rdna2::gmc::Hub::Gfx),
     );
     let r = Arc::clone(a);
     crate::control::trigger(
@@ -1088,7 +1089,7 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         node,
         "gmc_mm",
         "Write 1 to set the memory hub up (the display's and the interrupt handler's): as `gmc`",
-        move || r.gmc(amdgpu::gmc::Hub::Mm),
+        move || r.gmc(amdgpu::rdna2::gmc::Hub::Mm),
     );
     let r = Arc::clone(a);
     crate::control::trigger(

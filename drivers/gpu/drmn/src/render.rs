@@ -14,10 +14,10 @@ use alloc::vec::Vec;
 
 use abi::errno::Errno;
 use amd_kms::Render as RenderApi;
-use amdgpu::info::{self, Device, Live};
-use amdgpu::pm4::Packets;
-use amdgpu::uapi::{self, InfoRequest, cmd};
-use amdgpu::vm::{Flags, MemoryType, Space, Tables};
+use amdgpu::rdna2::info::{self, Device, Live};
+use amdgpu::rdna2::pm4::Packets;
+use amdgpu::rdna2::uapi::{self, InfoRequest, cmd};
+use amdgpu::rdna2::vm::{Flags, MemoryType, Space, Tables};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use drm::IoctlCx;
 use sync::{PreemptLock, SpinLock};
@@ -819,9 +819,9 @@ impl Render {
                             }
                         })
                         .map_err(|e| match e {
-                            amdgpu::vm::Error::Busy => Errno::EBUSY,
-                            amdgpu::vm::Error::NoMemory => Errno::ENOMEM,
-                            amdgpu::vm::Error::Range => Errno::EINVAL,
+                            amdgpu::rdna2::vm::Error::Busy => Errno::EBUSY,
+                            amdgpu::rdna2::vm::Error::NoMemory => Errno::ENOMEM,
+                            amdgpu::rdna2::vm::Error::Range => Errno::EINVAL,
                         })?;
                     self.pages_mapped.fetch_add(pages, Ordering::Relaxed);
                     self.pages_fragmented
@@ -1136,7 +1136,7 @@ impl Render {
                 );
                 let (flush, epoch) = self.vm_check(engine, vmid);
                 if flush {
-                    p.0.extend(amdgpu::gmc::ring_vm_flush(vmid, root, false, 0).0);
+                    p.0.extend(amdgpu::rdna2::gmc::ring_vm_flush(vmid, root, false, 0).0);
                 }
                 let switched = self.last_ctx.swap(ctx_id, Ordering::AcqRel) != ctx_id;
                 p.context_control(if switched { 0x0101_8003 } else { 0 });
@@ -1194,7 +1194,7 @@ impl Render {
                 // The frame of 07 section 7.5: the previous job's fence, the
                 // address space, the buffers, the fences.
                 let start = sdma.position();
-                let mut p = amdgpu::sdma::Packets::new();
+                let mut p = amdgpu::rdna2::sdma::Packets::new();
                 p.poll_mem(
                     sdma.seq_address(),
                     self.dma_seq.load(Ordering::Acquire),
@@ -1202,14 +1202,15 @@ impl Render {
                     4,
                     0xfff,
                 );
-                let [(lo_reg, hi_reg), _, _] = amdgpu::gmc::Hub::Gfx.context_table(vmid as usize);
+                let [(lo_reg, hi_reg), _, _] =
+                    amdgpu::rdna2::gmc::Hub::Gfx.context_table(vmid as usize);
                 p.vm_flush(
                     vmid,
                     u32::try_from(lo_reg / 4).unwrap_or(0),
                     u32::try_from(hi_reg / 4).unwrap_or(0),
-                    amdgpu::vm::pde(root, false),
-                    amdgpu::gmc::invalidate_request(vmid),
-                    amdgpu::sdma::INVALIDATION_ENGINE,
+                    amdgpu::rdna2::vm::pde(root, false),
+                    amdgpu::rdna2::gmc::invalidate_request(vmid),
+                    amdgpu::rdna2::sdma::INVALIDATION_ENGINE,
                 );
                 for ib in &ibs {
                     p.pad_for_indirect(start);
@@ -1218,7 +1219,7 @@ impl Render {
                 if let Some(va) = user_fence {
                     // As for the graphics ring: the client's fence word is
                     // written by a buffer run in the job's address space.
-                    let mut f = amdgpu::sdma::Packets::new();
+                    let mut f = amdgpu::rdna2::sdma::Packets::new();
                     f.fence64(extended(va), u64::from(seq));
                     f.pad8();
                     let off = FENCE_IB_AT + (slot as u64 * FENCE_IB_FILE_BYTES) + page * 4096;
@@ -1277,7 +1278,9 @@ impl Render {
                 }
                 let (flush, epoch) = self.vm_check(engine, vmid);
                 if flush {
-                    p.0.extend(amdgpu::gmc::ring_vm_flush_on(vmid, root, false, 4 + r, false).0);
+                    p.0.extend(
+                        amdgpu::rdna2::gmc::ring_vm_flush_on(vmid, root, false, 4 + r, false).0,
+                    );
                 }
                 for ib in &ibs {
                     p.indirect_buffer(extended(ib.va_start), ib.ib_bytes / 4, vmid, true);

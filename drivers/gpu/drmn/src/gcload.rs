@@ -6,8 +6,8 @@
 
 use alloc::sync::Arc;
 
-use amdgpu::gcfw::{self, Files};
-use amdgpu::psp::{self, Command, Psp};
+use amdgpu::rdna2::gcfw::{self, Files};
+use amdgpu::rdna2::psp::{self, Command, Psp};
 use amdgpu::regs::Window;
 use vgapci::Aperture;
 
@@ -32,7 +32,7 @@ pub(crate) const FILES: [&str; 7] = [
 #[allow(dead_code, reason = "the data is shown through Debug in the log")]
 pub(crate) enum Stopped {
     /// A file did not read as its container.
-    Firmware(gcfw::Error),
+    Firmware(amdgpu::gcfw::Error),
     /// The image does not fit the staging buffer.
     TooBig(&'static str, usize),
     /// The security processor.
@@ -135,7 +135,7 @@ pub(crate) fn load(
     log: &dyn Fn(core::fmt::Arguments<'_>),
 ) -> Result<(), Stopped> {
     let w = Bar5(gpu);
-    let base = u64::from(w.read32(amdgpu::flip::FB_LOCATION_BASE) & 0xffff) << 24;
+    let base = u64::from(w.read32(amdgpu::rdna2::flip::FB_LOCATION_BASE) & 0xffff) << 24;
     let mem = crate::psp::vram_memory(gpu, base);
     let pause = |us: u32| bus::manager().delay_us(u64::from(us));
     let list = gcfw::load_list(files).map_err(Stopped::Firmware)?;
@@ -151,7 +151,7 @@ pub(crate) fn load(
             gpu.vram_write32(STAGING_AT + 4 * i, u32::from_le_bytes(b));
         }
         let _ = gpu.vram_read32(0);
-        amdgpu::flip::hdp_flush(&w);
+        amdgpu::rdna2::flip::hdp_flush(&w);
         let size = u32::try_from(image.data.len()).unwrap_or(0);
         let r = psp
             .submit(

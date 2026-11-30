@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Hot-plug on the first connector (docs/GRAPHICS.md §16.2): a kernel thread
-//! reads the hot-plug line's sense (`amdgpu::hpd`) every quarter second, and
+//! reads the hot-plug line's sense (`amdgpu::rdna2::hpd`) every quarter second, and
 //! when it has changed and stayed changed, reads the new monitor's EDID (or
 //! forgets the old one), updates what the connector reports, and tells user
 //! space through the device control channel.
@@ -9,7 +9,7 @@ use alloc::format;
 use alloc::sync::{Arc, Weak};
 use core::sync::atomic::Ordering;
 
-use amdgpu::hpd;
+use amdgpu::rdna2::hpd;
 use amdgpu::regs::Window;
 use drm::DrmDriver as _;
 

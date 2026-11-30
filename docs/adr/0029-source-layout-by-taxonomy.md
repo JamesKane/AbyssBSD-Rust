@@ -33,7 +33,9 @@ one's files go in a subdirectory of the driver.
    `firmware`, `cpu` and `protocol`.
 5. **Within a package, one subdirectory for each kind of hardware it serves.** What is shared is at
    the top, and nothing there names one kind's registers.
-6. **Only directories move.** Package names, crate names and what depends on what stay as they are.
+6. **Package names, crate names and what depends on what stay as they are.** Splitting a package
+   (item 5) does change module paths: its callers are changed to the new ones, and nothing is
+   re-exported under an old one.
 7. **`sys/`, `kernel/`, `arch/`, `boot/`, `tools/` and `xtask/` are not part of this.**
 
 ### Within packages
@@ -42,11 +44,11 @@ one's files go in a subdirectory of the driver.
 
 | Place | Holds |
 |---|---|
-| top (shared) | `atom`, `vbios`; the register window trait, now in `regs.rs`; the firmware container's header, now in `gcfw.rs` |
+| top (shared) | `atom`, `vbios`; `regs`, now only the register window trait; `gcfw`, now only what every firmware file starts with: its common header and why a file is refused |
 | `si/` | Southern Islands, as it is |
 | `rdna2/` | `ddc`, `discovery`, `display`, `display_regs`, `dmcub`, `doorbell`, `flip`, `gc`, `gc_tables`, `gmc`, `hdmi`, `hpd`, `ih`, `info`, `kiq`, `memory`, `memory_regs`, `modeset`, `mqd`, `pm4`, `psp`, `scanout`, `sdma`, `smu`, `timing`, `uapi`, `vm`; the rest of `regs.rs` and of `gcfw.rs` |
 
-`regs.rs` and `gcfw.rs` are split: today each mixes what both generations use with Raphael's own.
+`regs.rs` and `gcfw.rs` were split, since each mixed what both generations use with Raphael's own.
 Southern Islands uses only `atom`, `vbios`, `regs` and `gcfw` from outside `si/`.
 
 **`drmn`** (`drivers/gpu/drmn/src/`):
@@ -78,8 +80,10 @@ a directory still reports a violation planted under the new one. Step 2, the doc
 is done too: paths give the new places, rules once stated by directory now name the pure and driver
 crates, and every relative link in the documents resolves. Records keep their paths: earlier ADRs,
 captured data and results. A crate a document only plans (`lib/dp`, `lib/kapi`, `lib/collections`
-and others) keeps the name it was planned with; it is placed by this ADR when it is made. Splitting
-`amdgpu` and `drmn` remains.
+and others) keeps the name it was planned with; it is placed by this ADR when it is made. Step 3,
+`amdgpu`'s split, is done: but for one helper now visible across the crate, every statement before
+it is a statement after it, and the same tests run under each of the three Mac Pro captures.
+Splitting `drmn` remains.
 
 Four steps, each its own commit, each passing the unit tests, `cargo xtask check` and an `x86_64`
 and an `aarch64` boot case: the directory moves with the manifests and the tools' paths; the
@@ -90,7 +94,8 @@ files.
 under an old directory is placed in the new one and reported as a conflict ("file location") to be
 confirmed (tried with Git 2.56). What merges without a word is a **relative path written for the old
 depth**: a test that skips when its file is missing then passes. So after such a merge, check that
-every relative path reaches something. The moves are best merged when no other branch has drivers or
+every relative path reaches something. A file that was split does not carry another branch's edits to
+what left it: those conflict, or need to be moved by hand. The moves are best merged when no other branch has drivers or
 libraries in progress.
 
 ## The mapping

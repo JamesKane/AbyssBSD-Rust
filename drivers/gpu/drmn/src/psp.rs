@@ -5,8 +5,8 @@
 
 use alloc::sync::Arc;
 
-use amdgpu::flip;
-use amdgpu::psp::{self, Buffers, Command, Memory};
+use amdgpu::rdna2::flip;
+use amdgpu::rdna2::psp::{self, Buffers, Command, Memory};
 use amdgpu::regs::Window;
 use vgapci::Aperture;
 
@@ -162,7 +162,9 @@ pub(crate) fn bring_up(
     }
     // The zone: its size from the PSP, at a 1 MiB-aligned place of ours.
     let physical =
-        (u64::from(w.read32(amdgpu::gmc::Hub::Gfx.reg(amdgpu::gmc::Reg::FbOffset))) << 24) + TMR_AT;
+        (u64::from(w.read32(amdgpu::rdna2::gmc::Hub::Gfx.reg(amdgpu::rdna2::gmc::Reg::FbOffset)))
+            << 24)
+            + TMR_AT;
     let r2 = p
         .submit(
             &w,

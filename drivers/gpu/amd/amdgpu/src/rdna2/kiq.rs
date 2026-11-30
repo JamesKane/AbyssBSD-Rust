@@ -3,8 +3,8 @@
 //! driver programs register by register, through which every other queue is
 //! then mapped by packets. Stage R4.4 of docs/GRAPHICS.md §16.
 
-use crate::gc;
-use crate::mqd::{self, hqd_register};
+use crate::rdna2::gc;
+use crate::rdna2::mqd::{self, hqd_register};
 use crate::regs::Window;
 
 /// `RLC_CP_SCHEDULERS`: which hardware queue is the KIQ (bits 7:0).
@@ -83,7 +83,7 @@ pub fn start<W: Window + ?Sized>(w: &W, mqd: &[u32], pause_us: &dyn Fn(u32)) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mqd::{Queue, compute_mqd};
+    use crate::rdna2::mqd::{Queue, compute_mqd};
     use core::cell::RefCell;
     use std::collections::BTreeMap;
     use std::vec::Vec;

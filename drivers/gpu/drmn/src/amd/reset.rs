@@ -12,9 +12,10 @@
 use core::sync::atomic::Ordering;
 
 use abi::errno::Errno;
+use amdgpu::atom;
+use amdgpu::rdna2::smu;
 use amdgpu::regs::Window;
 use amdgpu::vbios::Image;
-use amdgpu::{atom, smu};
 
 use super::{Amd, Bar5};
 
@@ -195,7 +196,9 @@ impl Amd {
         //    handler, in the order of 10 section 8.
         self.hdp_ready
             .store(false, core::sync::atomic::Ordering::Release);
-        if self.gmc(amdgpu::gmc::Hub::Gfx).is_err() || self.gmc(amdgpu::gmc::Hub::Mm).is_err() {
+        if self.gmc(amdgpu::rdna2::gmc::Hub::Gfx).is_err()
+            || self.gmc(amdgpu::rdna2::gmc::Hub::Mm).is_err()
+        {
             self.log(format_args!(
                 "chip reset: the translation hubs did not come up"
             ));
@@ -204,7 +207,7 @@ impl Amd {
             .hdp_ready
             .swap(true, core::sync::atomic::Ordering::AcqRel)
         {
-            amdgpu::flip::hdp_init(&w);
+            amdgpu::rdna2::flip::hdp_init(&w);
         }
         match self.irq.restart() {
             Ok(()) => self.log(format_args!("chip reset: interrupts on again")),

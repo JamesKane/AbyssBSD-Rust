@@ -10,8 +10,8 @@
 
 use kms_check::Mode;
 
+use crate::rdna2::timing::{self, Timing};
 use crate::regs::Window;
-use crate::timing::{self, Timing};
 
 /// `HUBP0_DCHUBP_CNTL`: bit 0 `HUBP_BLANK_EN`.
 pub const DCHUBP_CNTL: usize = 0xeacc;

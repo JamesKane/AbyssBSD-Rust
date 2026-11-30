@@ -10,8 +10,8 @@
 
 use alloc::sync::Arc;
 
-use amdgpu::gmc::{self, Hub};
-use amdgpu::vm::{Flags, MemoryType};
+use amdgpu::rdna2::gmc::{self, Hub};
+use amdgpu::rdna2::vm::{Flags, MemoryType};
 use vgapci::Aperture;
 
 use crate::amd::{Bar5, GART_AT};
@@ -36,7 +36,7 @@ pub(crate) fn map_system(gpu: &Arc<Aperture>, at: u64, first: u64, pages: usize)
     };
     let index = usize::try_from(at >> 12).unwrap_or(0);
     for i in 0..pages {
-        let entry = amdgpu::vm::pte(first + 4096 * i as u64, flags);
+        let entry = amdgpu::rdna2::vm::pte(first + 4096 * i as u64, flags);
         let off = GART_AT + (index + i) * 8;
         gpu.vram_write32(off, u32::try_from(entry & 0xffff_ffff).unwrap_or(0));
         gpu.vram_write32(off + 4, u32::try_from(entry >> 32).unwrap_or(0));
@@ -45,7 +45,7 @@ pub(crate) fn map_system(gpu: &Arc<Aperture>, at: u64, first: u64, pages: usize)
     // visible, and the hubs forget what they had translated.
     let _ = gpu.vram_read32(GART_AT + index * 8);
     let w = Bar5(gpu);
-    amdgpu::flip::hdp_flush(&w);
+    amdgpu::rdna2::flip::hdp_flush(&w);
     for hub in [Hub::Gfx, Hub::Mm] {
         let _ = gmc::invalidate(&w, hub, 0, 1000, &|| bus::manager().delay_us(10));
     }

@@ -7,8 +7,8 @@
 //! not snooped (the display does not snoop the processor's caches, so the
 //! pages are written back before they are shown).
 
+use crate::rdna2::vm::{self, Flags, MemoryType};
 use crate::regs::Window;
-use crate::vm::{self, Flags, MemoryType};
 
 /// `DCN_VM_CONTEXT0_CNTL`: depth 0 (one flat level), block size 0.
 pub const CONTEXT0_CNTL: usize = 0xe864;

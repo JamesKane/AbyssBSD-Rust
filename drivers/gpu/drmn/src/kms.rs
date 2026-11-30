@@ -7,7 +7,7 @@
 use alloc::sync::{Arc, Weak};
 
 use amd_kms::{AmdKms, Display, Geometry};
-use amdgpu::flip;
+use amdgpu::rdna2::flip;
 use amdgpu::regs::Window;
 use sync::SpinLock;
 use vgapci::Aperture;
@@ -151,7 +151,7 @@ pub(crate) fn show_system_pages(
     slot: u8,
 ) -> Result<(), abi::errno::Errno> {
     use abi::errno::Errno;
-    use amdgpu::gmc::{self, Hub};
+    use amdgpu::rdna2::gmc::{self, Hub};
     if slot > 1 || pages.is_empty() || pages.len() > SLOT_PAGES {
         return Err(Errno::EINVAL);
     }
@@ -164,7 +164,7 @@ pub(crate) fn show_system_pages(
         // The page is written back and dropped from the caches: the display
         // reads memory without snooping them.
         mem.clean(mem.virt(*pa).as_ptr(), 4096);
-        let e = amdgpu::scanout::entry(*pa);
+        let e = amdgpu::rdna2::scanout::entry(*pa);
         let off = crate::amd::GART_AT + (first + i) * 8;
         gpu.vram_write32(off, u32::try_from(e & 0xffff_ffff).unwrap_or(0));
         gpu.vram_write32(off + 4, u32::try_from(e >> 32).unwrap_or(0));

@@ -29,15 +29,15 @@ use alloc::vec::Vec;
 mod debug;
 mod reset;
 
-use amdgpu::discovery::{Discovery, hw};
-use amdgpu::{display, regs};
+use amdgpu::rdna2::discovery::{Discovery, hw};
+use amdgpu::rdna2::{display, regs};
 use sync::SpinLock;
 use vgapci::Aperture;
 
 /// The GPU's register window, for `amdgpu`'s sequences.
 pub(crate) struct Bar5<'a>(pub(crate) &'a Aperture);
 
-impl regs::Window for Bar5<'_> {
+impl amdgpu::regs::Window for Bar5<'_> {
     fn read32(&self, offset: usize) -> u32 {
         self.0.read32(offset).unwrap_or(u32::MAX)
     }
@@ -86,7 +86,7 @@ pub(crate) struct Amd {
     clock_khz: core::sync::atomic::AtomicU32,
     /// The firmware's own values of the registers a mode change writes,
     /// taken before the first change, to put back.
-    baseline: SpinLock<Option<amdgpu::modeset::Baseline>>,
+    baseline: SpinLock<Option<amdgpu::rdna2::modeset::Baseline>>,
     /// Whether the display firmware was loaded (stage R3.3).
     dmcub_up: core::sync::atomic::AtomicBool,
     /// The encoder's front end and back end registers as the firmware had
@@ -147,7 +147,7 @@ impl core::fmt::Debug for Amd {
 /// answer.
 pub(crate) fn identify(gpu: &Aperture) -> Option<Identity> {
     let w = Bar5(gpu);
-    let memsize = regs::Window::read32(&w, regs::RCC_CONFIG_MEMSIZE);
+    let memsize = amdgpu::regs::Window::read32(&w, regs::RCC_CONFIG_MEMSIZE);
     if memsize == u32::MAX {
         return None;
     }
@@ -156,7 +156,7 @@ pub(crate) fn identify(gpu: &Aperture) -> Option<Identity> {
         device: ident.device,
         revision: ident.revision,
         vram_mib: memsize,
-        psp_ready: regs::Window::read32(&w, regs::MP0_C2PMSG_33) >> 31 & 1 != 0,
+        psp_ready: amdgpu::regs::Window::read32(&w, regs::MP0_C2PMSG_33) >> 31 & 1 != 0,
     })
 }
 
@@ -174,7 +174,9 @@ impl Amd {
             dummy: SpinLock::new(None),
             psp: SpinLock::new(None),
             hdmi_prepared: core::sync::atomic::AtomicBool::new(false),
-            clock_khz: core::sync::atomic::AtomicU32::new(amdgpu::modeset::FIRMWARE_CLOCK_KHZ),
+            clock_khz: core::sync::atomic::AtomicU32::new(
+                amdgpu::rdna2::modeset::FIRMWARE_CLOCK_KHZ,
+            ),
             baseline: SpinLock::new(None),
             dmcub_up: core::sync::atomic::AtomicBool::new(false),
             link_saved: SpinLock::new(None),
@@ -336,8 +338,8 @@ impl Amd {
         // The interrupt ring is in system memory, which the engine reaches
         // through the GART: the translation hubs first.
         if self.dummy.lock().is_none() {
-            let _ = self.gmc(amdgpu::gmc::Hub::Gfx);
-            let _ = self.gmc(amdgpu::gmc::Hub::Mm);
+            let _ = self.gmc(amdgpu::rdna2::gmc::Hub::Gfx);
+            let _ = self.gmc(amdgpu::rdna2::gmc::Hub::Mm);
         }
         if self.irq.start().is_ok() {
             self.log(format_args!(
@@ -370,8 +372,8 @@ impl Amd {
     /// on (stage R2.1).
     pub(crate) fn start_interrupts(&self) -> Result<(), abi::errno::Errno> {
         if self.dummy.lock().is_none() {
-            let _ = self.gmc(amdgpu::gmc::Hub::Gfx);
-            let _ = self.gmc(amdgpu::gmc::Hub::Mm);
+            let _ = self.gmc(amdgpu::rdna2::gmc::Hub::Gfx);
+            let _ = self.gmc(amdgpu::rdna2::gmc::Hub::Mm);
         }
         let r = self.irq.start();
         match &r {
@@ -394,10 +396,10 @@ impl Amd {
     /// engines and is idle; the memory hub serves the display and the
     /// interrupt handler, so the frame counter is read before and after, to
     /// show the display kept running.
-    pub(crate) fn gmc(&self, hub: amdgpu::gmc::Hub) -> Result<(), abi::errno::Errno> {
+    pub(crate) fn gmc(&self, hub: amdgpu::rdna2::gmc::Hub) -> Result<(), abi::errno::Errno> {
         use abi::errno::Errno;
-        use amdgpu::flip;
-        use amdgpu::gmc::{self, Hub, Reg};
+        use amdgpu::rdna2::flip;
+        use amdgpu::rdna2::gmc::{self, Hub, Reg};
         use amdgpu::regs::Window;
         let gpu = self.gpu()?;
         let w = Bar5(&gpu);
@@ -471,8 +473,8 @@ impl Amd {
     /// firmware file. The translation hubs are set up first if they are not
     /// (the specification: the PSP's addresses go through them).
     pub(crate) fn psp_bring_up(&self, s: &sched::Sleepable) {
-        use amdgpu::flip;
-        use amdgpu::gmc::Hub;
+        use amdgpu::rdna2::flip;
+        use amdgpu::rdna2::gmc::Hub;
         let Ok(gpu) = self.gpu() else {
             return;
         };
@@ -547,7 +549,7 @@ impl Amd {
     /// The video memory's physical offset (the carve-out's address), from
     /// the graphics hub.
     pub(crate) fn vram_phys(&self) -> Result<u64, abi::errno::Errno> {
-        use amdgpu::gmc::{Hub, Reg};
+        use amdgpu::rdna2::gmc::{Hub, Reg};
         use amdgpu::regs::Window;
         let gpu = self.gpu()?;
         Ok(u64::from(Bar5(&gpu).read32(Hub::Gfx.reg(Reg::FbOffset))) << 24)
@@ -671,7 +673,7 @@ impl Amd {
                 }
             }
         }
-        let files = amdgpu::gcfw::Files {
+        let files = amdgpu::rdna2::gcfw::Files {
             sdma: &data[0],
             ce: &data[1],
             pfp: &data[2],
@@ -740,8 +742,8 @@ impl Amd {
     /// Logs the HDMI and audio registers worth watching, with the frame
     /// count, under `what`.
     fn hdmi_watch(&self, w: &Bar5<'_>, what: &str) {
+        use amdgpu::rdna2::{flip, hdmi};
         use amdgpu::regs::Window;
-        use amdgpu::{flip, hdmi};
         self.log(format_args!(
             "HDMI: {what} (frames {}):",
             flip::frame_count(w)
@@ -776,7 +778,7 @@ impl Amd {
     /// the modes the card offers follow it (stage R3.5). A monitor that does
     /// not answer, or answers with a bad block, leaves the whole table.
     pub(crate) fn read_sink(&self) {
-        use amdgpu::ddc;
+        use amdgpu::rdna2::ddc;
         use amdgpu::regs::Window;
         let Ok(gpu) = self.gpu() else {
             return;
@@ -899,8 +901,8 @@ impl Amd {
         // The link is not trusted healthy again until it reads so.
         self.link_seen_healthy
             .store(false, core::sync::atomic::Ordering::Release);
+        use amdgpu::rdna2::{dmcub, flip, hdmi, modeset};
         use amdgpu::regs::Window;
-        use amdgpu::{dmcub, flip, hdmi, modeset};
         use core::sync::atomic::Ordering;
         let gpu = self.gpu()?;
         let w = Bar5(&gpu);
@@ -1107,7 +1109,7 @@ impl Amd {
     /// display hub's context 0 programmed as a copy of it, once.
     pub(crate) fn scanout_prepare(&self) -> Result<(), abi::errno::Errno> {
         use abi::errno::Errno;
-        use amdgpu::gmc::{Hub, Reg};
+        use amdgpu::rdna2::gmc::{Hub, Reg};
         use amdgpu::regs::Window;
         use core::sync::atomic::Ordering::AcqRel;
         if self.dummy.lock().is_none() {
@@ -1124,7 +1126,7 @@ impl Amd {
         if self.display_vm.swap(true, AcqRel) {
             return Ok(());
         }
-        match amdgpu::scanout::program_context0(&w, table, 10_000, &pause) {
+        match amdgpu::rdna2::scanout::program_context0(&w, table, 10_000, &pause) {
             Ok(()) => {
                 self.log(format_args!(
                     "scan-out from system memory: the display's translation context set up for the GART at {table:#x}"
@@ -1146,7 +1148,7 @@ impl Amd {
     /// three times; one that stays bad after that is left alone and logged,
     /// so a monitor that cannot be recovered does not flicker for ever.
     pub(crate) fn check_link(&self, s: &sched::Sleepable) {
-        use amdgpu::hdmi;
+        use amdgpu::rdna2::hdmi;
         use amdgpu::regs::Window;
         use core::sync::atomic::Ordering::{AcqRel, Acquire, Release};
         if !self.connected() || self.modeset_busy.load(Acquire) {
@@ -1221,7 +1223,7 @@ impl Amd {
     /// change (the front end register, and the back end's front-end select
     /// bit), if either differs; logs what it did.
     fn link_reconnect_now(&self, w: &Bar5<'_>, when: &str) {
-        use amdgpu::hdmi;
+        use amdgpu::rdna2::hdmi;
         use amdgpu::regs::Window;
         let Some((fe, be)) = *self.link_saved.lock() else {
             self.log(format_args!("LINK: nothing saved to reconnect"));
@@ -1243,7 +1245,7 @@ impl Amd {
 
     /// Logs the link's read-only diagnostics (08 section 3.7.7) under `what`.
     fn link_state(&self, w: &Bar5<'_>, what: &str) {
-        use amdgpu::hdmi;
+        use amdgpu::rdna2::hdmi;
         use amdgpu::regs::Window;
         self.log(format_args!("LINK: {what}:"));
         for (name, at) in hdmi::LINK_STATE {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! The `INFO` queries a graphics client makes of the Raphael device
 //! (specification 09 section 3): what each returns, with the values the
-//! specification measured, over [`crate::uapi`]'s structures.
+//! specification measured, over [`crate::rdna2::uapi`]'s structures.
 //!
 //! The device's fixed description is [`Device::raphael`]; what changes while
 //! it runs (memory in use, the clock, a register's value) comes in through
@@ -9,7 +9,7 @@
 
 use alloc::vec::Vec;
 
-use crate::uapi::{self, DeviceInfo, Heap, HwIpInfo, InfoRequest, ip, query};
+use crate::rdna2::uapi::{self, DeviceInfo, Heap, HwIpInfo, InfoRequest, ip, query};
 
 /// Why a query was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

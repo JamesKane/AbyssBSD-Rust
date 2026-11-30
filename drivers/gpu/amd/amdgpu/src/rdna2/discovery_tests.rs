@@ -10,9 +10,10 @@ use alloc::vec::Vec;
 
 use super::*;
 
-const FIRST: &[u8] = include_bytes!("../../../../../tests/corpus/x870e/linux/amdgpu/discovery.bin");
+const FIRST: &[u8] =
+    include_bytes!("../../../../../../tests/corpus/x870e/linux/amdgpu/discovery.bin");
 const SECOND: &[u8] =
-    include_bytes!("../../../../../tests/corpus/x870e/linux/amdgpu-igpu-primary/discovery.bin");
+    include_bytes!("../../../../../../tests/corpus/x870e/linux/amdgpu-igpu-primary/discovery.bin");
 
 fn put16(b: &mut [u8], at: usize, v: u16) {
     b[at..at + 2].copy_from_slice(&v.to_le_bytes());

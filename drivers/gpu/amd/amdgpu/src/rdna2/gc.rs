@@ -8,8 +8,8 @@
 
 use alloc::vec::Vec;
 
-use crate::gc_tables::{CSB_NONZERO, GOLDEN_10_3_6};
-use crate::pm4::{self, Packets, op, range};
+use crate::rdna2::gc_tables::{CSB_NONZERO, GOLDEN_10_3_6};
+use crate::rdna2::pm4::{self, Packets, op, range};
 use crate::regs::Window;
 
 /// `GRBM_GFX_CNTL`: bank select for per-queue and per-VMID registers.
