@@ -834,8 +834,14 @@ stock 15.1. Open:
     The owner paused the hunt on 2026-11-30 and took it up again the same day. The `PREVLOG.TXT`
     chains' cause is still open. In QEMU (`x86_64`, EDK2, 4 KiB clusters) 25 boots had the loader
     replace the log 24 times, from 7 to 232 KiB, with no cluster lost: with that firmware its
-    delete-and-create does not leak. The X870E's firmware (AMI, 512-byte clusters) has not been
-    tried this way. A guess to test there: it does not write out the FAT entries a delete freed.
+    delete-and-create does not leak. **On the X870E it was reproduced the same day**, on the loader
+    it had, rebooting AbyssBSD into itself with console text to vary the log's size: boot 1 saved
+    99,987 bytes cleanly; on boot 2, `PREVLOG.TXT` was left with no first cluster and size 0, and
+    351 clusters (179,712 bytes) lost. The chain is whole in the FAT. Its first 110 sectors
+    (56,320 bytes) hold the new log; the rest still holds what the deleted log had there. So the
+    firmware's save allocated the file, wrote part of the data, and never wrote the directory
+    entry; the old file had been freed rightly. Which call failed or returned early is not known:
+    that loader reports nothing, and drops the statuses of the delete and of the close.
   - **Earlier on 2026-11-30, on `5c6b600f`** (CI passed whole, `fsx` and `fsck_ffs` passed, `p2` and
     `p4`-`p6` passed all components), before the fixes that followed:
   - **`kyua` on `5c6b600f`:** the four target areas meet ADR-0016 (98.6% to 99.3% of FreeBSD's passes, no
