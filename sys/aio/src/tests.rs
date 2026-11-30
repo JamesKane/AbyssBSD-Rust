@@ -221,8 +221,13 @@ fn lio_counts_its_requests() {
     let d = k.complete(2, 0, None).unwrap();
     assert_eq!(d.lio_done, None, "the submission still holds it");
     assert!(k.lio_all_done(l));
-    assert!(!k.lio_release(l), "two requests still hold it");
-    assert!(k.lio_mut(l).is_some());
+    let end = k.lio_submitted(l, true);
+    assert!(
+        end.done && end.signal,
+        "all in before the end: the submitter's"
+    );
+    assert!(!end.freed, "two requests still hold it");
+    assert!(k.lio_mut(l).is_some_and(|g| g.signal_posted));
     k.take_done(Some(0x10));
     let (_, freed) = k.take_done(Some(0x20)).unwrap();
     assert_eq!(freed, Some(l), "the last request frees it");
@@ -236,9 +241,34 @@ fn lio_finishing_after_submission() {
     k.begin(1, 0x10, 3, 1, false, Some(l));
     k.queued(1);
     assert!(!k.lio_all_done(l));
-    assert!(!k.lio_release(l));
+    let end = k.lio_submitted(l, true);
+    assert!(!end.done && !end.signal && !end.freed);
     let d = k.complete(1, 0, None).unwrap();
     assert_eq!(d.lio_done, Some(l));
+}
+
+/// Wherever the last request finishes against the submission's end, one of
+/// the two reports the group, and only one.
+#[test]
+fn a_group_is_reported_once_wherever_its_last_request_ends() {
+    // `before` of the three requests finish before the submission ends.
+    for before in 0..=3 {
+        let mut k = Kaio::new();
+        let l = k.lio_new(true);
+        for id in 1..=3 {
+            k.begin(id, 0x10 * id, 3, 1, false, Some(l));
+            k.queued(id);
+        }
+        let mut reports = 0;
+        for id in 1..=before {
+            reports += u32::from(k.complete(id, 0, None).unwrap().lio_done.is_some());
+        }
+        reports += u32::from(k.lio_submitted(l, true).done);
+        for id in before + 1..=3 {
+            reports += u32::from(k.complete(id, 0, None).unwrap().lio_done.is_some());
+        }
+        assert_eq!(reports, 1, "{before} finished before the end");
+    }
 }
 
 #[test]
@@ -246,7 +276,8 @@ fn an_empty_lio_is_done_and_freed_at_once() {
     let mut k = Kaio::new();
     let l = k.lio_new(true);
     assert!(k.lio_all_done(l));
-    assert!(k.lio_release(l));
+    let end = k.lio_submitted(l, true);
+    assert!(end.done && end.signal && end.freed);
     assert_eq!(k.lios(), 0);
 }
 

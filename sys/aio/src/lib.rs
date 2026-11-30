@@ -127,6 +127,18 @@ pub struct Done {
     pub fsync_ready: Vec<JobId>,
 }
 
+/// What a group's submitter is left with ([`Kaio::lio_submitted`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Submitted {
+    /// Every request had finished: the group's kevent is the submitter's
+    /// to post.
+    pub done: bool,
+    /// And its signal to send.
+    pub signal: bool,
+    /// The group had no request left to hold it, and is gone.
+    pub freed: bool,
+}
+
 /// What [`Kaio::cancel_begin`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CancelStep {
@@ -573,9 +585,33 @@ impl Kaio {
             .is_none_or(|l| l.count.saturating_sub(1) == l.finished)
     }
 
+    /// The submission of group `id` is over (the end of
+    /// `kern_lio_listio`): whether every request has finished already, so
+    /// what the group reports is the submitter's to send (with `report`,
+    /// as `LIO_NOWAIT` does), and the extra count goes. **One step, under
+    /// one hold of the caller's lock.** A request that finishes after it
+    /// reports the group itself ([`Done::lio_done`]); one that finished
+    /// before it did not, for the extra count. Looked at and let go in two
+    /// holds, the last request could finish between them and neither
+    /// report the group: its kevent and signal were never sent.
+    pub fn lio_submitted(&mut self, id: LioId, report: bool) -> Submitted {
+        let done = report && self.lio_all_done(id);
+        let signal = done
+            && self.lios.get_mut(&id).is_some_and(|l| {
+                let due = l.signal && !l.signal_posted;
+                l.signal_posted |= due;
+                due
+            });
+        Submitted {
+            done,
+            signal,
+            freed: self.lio_release(id),
+        }
+    }
+
     /// The submission lets go of its extra count; true if that freed the
     /// group.
-    pub fn lio_release(&mut self, id: LioId) -> bool {
+    fn lio_release(&mut self, id: LioId) -> bool {
         let Some(l) = self.lios.get_mut(&id) else {
             return false;
         };

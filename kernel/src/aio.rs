@@ -1711,40 +1711,27 @@ pub(crate) fn lio_listio(
             Err(Errno::ERESTART) => error = Err(Errno::EINTR),
             Err(e) => error = Err(e),
         }
-    } else {
-        // `LIOJ_KEVENT_POSTED` and the signal, if every request already
-        // finished (an empty list too, whose knote then goes with it).
-        let (kevent, signal) = {
-            let mut st = k.st.lock();
-            if st.core.lio_all_done(l) {
-                let signal = st
-                    .core
-                    .lio_mut(l)
-                    .filter(|g| g.signal && !g.signal_posted)
-                    .map(|g| g.signal_posted = true)
-                    .is_some();
-                (sigev.notify == SIGEV_KEVENT, signal)
-            } else {
-                (false, false)
-            }
-        };
-        if kevent {
-            data.kevent_posted.store(true, Ordering::Release);
-            data.klist.knote(1);
-        }
-        if signal {
-            send_signal(&p, &sigev);
-        }
     }
-    let freed = {
+    // The submission's end, in one hold of the lock (`kern_lio_listio`):
+    // without `LIO_WAIT`, if every request has finished already the
+    // group's kevent and signal are ours (an empty list's too, whose knote
+    // then goes with it); else the last request to finish sends them.
+    let end = {
         let mut st = k.st.lock();
-        let freed = st.core.lio_release(l);
-        if freed {
+        let end = st.core.lio_submitted(l, mode == LIO_NOWAIT);
+        if end.freed {
             st.lios.remove(&l);
         }
-        freed
+        end
     };
-    if freed {
+    if end.done && sigev.notify == SIGEV_KEVENT {
+        data.kevent_posted.store(true, Ordering::Release);
+        data.klist.knote(1);
+    }
+    if end.signal {
+        send_signal(&p, &sigev);
+    }
+    if end.freed {
         data.klist.delete();
     }
     if nerror > 0 {
