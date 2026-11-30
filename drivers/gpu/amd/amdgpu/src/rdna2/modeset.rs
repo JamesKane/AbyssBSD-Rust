@@ -73,6 +73,9 @@ pub enum Error {
     ClockChange,
     /// The mode's active size is not the running one.
     SizeChange,
+    /// The firmware did not turn the transmitter off; the old mode is left
+    /// running.
+    TransmitterStayedOn,
     /// The generator did not stop in time; the last `OTG_CLOCK_CONTROL`.
     StopTimeout(u32),
     /// The generator did not show busy after the start.
@@ -391,6 +394,41 @@ pub fn stop<W: Window + ?Sized>(w: &W, pause_us: &dyn Fn(u32)) -> Result<(), Err
     Err(Error::StopTimeout(last))
 }
 
+/// The way off for a change of pixel clock: the plane blanked, the timing
+/// generator stopped, then the transmitter turned off by `transmitter_off`
+/// (a firmware command; whether it worked).
+///
+/// The order matters. Over HDMI the generator runs on the transmitter's
+/// symbol clock, and turning the transmitter off takes that clock away. The
+/// generator stops only at the end of the frame it is counting, so it must
+/// still have its clock. Turned off first on the X870E, it went on at about
+/// 24 MHz: from 1080p at 50 Hz the rest of a frame could take longer than the
+/// 100 ms the stop waits, and the signal was lost until a reboot. AMD's
+/// driver stops the generator first (`dcn31_reset_back_end_for_pipe`
+/// disables the timing generator before `set_dpms_off` turns the link off),
+/// and says why in `dcn314_hwseq.c`: "for TMDS signal, OTG relies SYMCLK
+/// even if TX video output is off".
+///
+/// # Errors
+///
+/// [`Error::StopTimeout`] as [`stop`]; the transmitter is then not touched.
+/// [`Error::TransmitterStayedOn`] if `transmitter_off` says it failed, with
+/// the old mode started again, or [`Error::StartTimeout`] if that failed too.
+pub fn way_off<W: Window + ?Sized>(
+    w: &W,
+    pause_us: &dyn Fn(u32),
+    transmitter_off: &dyn Fn() -> bool,
+) -> Result<(), Error> {
+    blank(w);
+    stop(w, pause_us)?;
+    if !transmitter_off() {
+        // Nothing of the old mode has been changed: it runs again.
+        start(w, pause_us)?;
+        return Err(Error::TransmitterStayedOn);
+    }
+    Ok(())
+}
+
 /// Writes a plan's changes.
 pub fn apply<W: Window + ?Sized>(w: &W, plan: &Plan) {
     for (_, at, _, new) in plan.changes() {
@@ -454,6 +492,8 @@ mod tests {
     /// The firmware's registers (tests/corpus/x870e/abyssbsd/raphael-drmn1.txt)
     /// with a generator that goes idle when disabled and busy when enabled.
     struct Pipe {
+        /// The transmitter, whose clock the generator counts with.
+        transmitter_on: core::cell::Cell<bool>,
         regs: RefCell<BTreeMap<usize, u32>>,
         log: RefCell<Vec<(usize, u32)>>,
         /// Whether the generator ever goes idle / busy.
@@ -466,6 +506,7 @@ mod tests {
                 regs: RefCell::new(BTreeMap::new()),
                 log: RefCell::new(Vec::new()),
                 responds: true,
+                transmitter_on: true.into(),
             };
             for (at, v) in [
                 (timing::H_TOTAL, 0x897),
@@ -510,11 +551,44 @@ mod tests {
         fn write32(&self, o: usize, v: u32) {
             self.log.borrow_mut().push((o, v));
             self.regs.borrow_mut().insert(o, v);
-            if o == OTG_CONTROL && self.responds {
+            // With the transmitter's clock gone, the generator does not
+            // finish its frame in time: it stays busy.
+            if o == OTG_CONTROL && self.responds && (v & 1 != 0 || self.transmitter_on.get()) {
                 let busy = if v & 1 != 0 { 1 << 16 } else { 0 };
                 self.regs.borrow_mut().insert(OTG_CLOCK_CONTROL, busy);
             }
         }
+    }
+
+    /// The X870E lost its signal going from 1080p at 50 Hz to 640x480: the
+    /// transmitter, and with it the generator's clock, went off before the
+    /// generator had stopped.
+    #[test]
+    fn the_generator_stops_while_the_transmitter_still_gives_it_a_clock() {
+        let p = Pipe::new();
+        let off = || {
+            p.transmitter_on.set(false);
+            true
+        };
+        assert_eq!(way_off(&p, &|_| {}, &off), Ok(()));
+        assert!(!p.transmitter_on.get(), "the transmitter ends up off");
+        assert_eq!(
+            p.get(OTG_CLOCK_CONTROL) & (1 << 16),
+            0,
+            "and the generator idle"
+        );
+    }
+
+    #[test]
+    fn a_transmitter_that_stays_on_leaves_the_old_mode_running() {
+        let p = Pipe::new();
+        assert_eq!(
+            way_off(&p, &|_| {}, &|| false),
+            Err(Error::TransmitterStayedOn)
+        );
+        assert_eq!(p.get(OTG_CONTROL) & 1, 1);
+        assert_eq!(p.get(ODM_DATA_SOURCE), ODM_RUNNING);
+        assert_eq!(p.get(DCHUBP_CNTL) & 1, 0, "unblanked");
     }
 
     fn cta(code: u8) -> Mode {

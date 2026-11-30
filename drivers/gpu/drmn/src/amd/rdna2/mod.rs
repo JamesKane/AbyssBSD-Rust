@@ -1023,21 +1023,22 @@ impl Amd {
             if front_end != 0 || self.link_saved.lock().is_none() {
                 *self.link_saved.lock() = Some((front_end, w.read32(hdmi::DIG_BE_CNTL)));
             }
-            // The way off (08 section 3.7.7): the packets stopped, the plane
-            // blanked, the transmitter off, then the generator stopped.
+            // The way off (08 section 3.7.5, in the order of
+            // [`modeset::way_off`]): the packets stopped, the plane blanked,
+            // the generator stopped, then the transmitter off.
             self.link_state(&w, "before");
             hdmi::stop_packets(&w);
-            modeset::blank(&w);
-            if !command("transmitter off", &dmcub::transmitter_disable()) {
-                modeset::unblank(&w);
-                self.log(format_args!(
-                    "mode: nothing else was changed; the plane is unblanked again"
-                ));
-                return Err(Errno::EIO);
-            }
         }
-        if let Err(e) = modeset::stop(&w, &pause) {
+        let stopped = if clock_change {
+            modeset::way_off(&w, &pause, &|| {
+                command("transmitter off", &dmcub::transmitter_disable())
+            })
+        } else {
+            modeset::stop(&w, &pause)
+        };
+        if let Err(e) = stopped {
             self.log(format_args!("mode: stop: {e:?}"));
+            self.irq.rearm_frame_start();
             return Err(Errno::EIO);
         }
         self.log(format_args!("mode: generator stopped"));

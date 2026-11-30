@@ -900,7 +900,8 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
   (live registers must be as 08 section 3.7 says), `plan`/`plan_retimed`, `stop`, `apply`, `start`;
   `snapshot`/`plan_restore` put the firmware's own values back exactly. With no pixel-clock change (1080p50,
   576p) only timing registers and the request fields change. With a clock change the sequence is the reference's:
-  packets stopped, plane blanked, transmitter off (firmware command), generator stopped, new pixel clock
+  packets stopped, plane blanked, generator stopped, transmitter off (firmware command; over HDMI the generator counts with
+  the transmitter's clock, so it stops first, as in AMD's driver), new pixel clock
   (`dmcub::set_pixel_clock`, header `0x10000280`, window 3 holding the video BIOS copy), timing and request
   registers, generator started with the plane still blanked, encoder in HDMI mode, encoder stream setup, stream
   controls, AVI frame, packet controls, transmitter on, **the encoder's front end reconnected after the
