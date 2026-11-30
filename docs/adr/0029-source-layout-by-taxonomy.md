@@ -82,9 +82,12 @@ and an `aarch64` boot case: the directory moves with the manifests and the tools
 documents; `amdgpu`'s split; `drmn`'s split. The first is renames only, so that history follows the
 files.
 
-**Timing.** A branch that edits a moved file still merges, since Git follows renames, but a new file
-added under an old path does not move by itself. The moves are best merged when no other branch has
-drivers or libraries in progress.
+**Timing.** A branch that edits a moved file still merges, since Git follows renames. A file added
+under an old directory is placed in the new one and reported as a conflict ("file location") to be
+confirmed (tried with Git 2.56). What merges without a word is a **relative path written for the old
+depth**: a test that skips when its file is missing then passes. So after such a merge, check that
+every relative path reaches something. The moves are best merged when no other branch has drivers or
+libraries in progress.
 
 ## The mapping
 
