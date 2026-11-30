@@ -16,7 +16,7 @@
 | # | Criterion | Now | Left |
 |---|---|---|---|
 | C1 | Boots on QEMU, bhyve, a physical AMD64 and a physical ARM64 machine | Met (P8-P10) | Kept at exit |
-| C2 | `base.txz` multi-user from UFS2 on NVMe, ESP as msdosfs | Met | The damage found on the X870E's ESP is open, cause unknown; the owner paused the hunt (2026-11-30). A second mount of a disk is now refused |
+| C2 | `base.txz` multi-user from UFS2 on NVMe, ESP as msdosfs | Met | The damage found on the X870E's ESP is explained and fixed ([ROADMAP.md](ROADMAP.md), P10's carried item): a second mount, now refused, and a firmware that refuses some large writes, which the loader now avoids. The Orange Pi still has the old loader |
 | C3 | `sshd` reachable, `pkg install` works | Met in QEMU and bhyve (the networked boot cases install a package) | Confirm on both machines at exit |
 | C4 | AbyssBSD builds itself, with the pinned toolchain from `rustup-init` (§2) | **Not started** | P11.1, P11.2, P11.8 |
 | C5 | At least 90% of FreeBSD's kyua suite for supported subsystems, **every failure triaged** | amd64 bhyve on `feb26ffe`: the four target areas 98.4-99.3%; all areas together about 90.8% of FreeBSD's passes (8,021 of 8,835). **708 failures outside the target areas are not triaged.** arm64 last ran at P9 | P11.6 |
@@ -217,8 +217,7 @@ them. Defects 1-3 are memory pressure and write-back: P11.3's ground, needed her
   invariant each cluster relies on, and what was found. Define a check that flags modules whose
   `unsafe` changed since their review.
 - **Known-bug list:** every open crash, hang, corruption, or leak, each fixed or shown not to be a
-  memory-safety bug. Seeds (confirm each is still open): **the lost clusters on the X870E's
-  ESP** (cause unknown; the hunt is paused), the panthor shutdown leak, the arm64
+  memory-safety bug. Seeds (confirm each is still open): the panthor shutdown leak, the arm64
   `virtio` reset external abort and the NVMe controller-fatal boot failure (each seen once), and
   the board's occasional failure to return from a reboot.
 - **Exit:** the review record covers every module with `unsafe`, and the bug list has no open
