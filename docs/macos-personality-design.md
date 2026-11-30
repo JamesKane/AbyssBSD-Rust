@@ -2,7 +2,7 @@
 
 - Status: **Exploratory / Non-committed Forward Design**. A high-level architectural assessment for running unmodified 64-bit macOS applications and games on AbyssBSD, and for developing Cocoa applications on it, positioned as a third compatibility personality alongside [LINUXULATOR.md](file:///home/jkane/Projects/OS/AbyssBSD-Rust/docs/LINUXULATOR.md) (`Abi::Linux64`) and [WINDOWS-GAMES.md](file:///home/jkane/Projects/OS/AbyssBSD-Rust/docs/WINDOWS-GAMES.md) (`Abi::Nt64`).
 - Date: 2026-11-24; revised 2026-11-30 (target release, on-device development, languages, exclusions)
-- Scope: applications and games built for **macOS 14 (Sonoma) or earlier**, written in **C, C++, Objective-C (including Objective-C++), or Swift**, and **development of Cocoa applications on the AbyssBSD machine itself**; excluding all Apple digital rights management and cloud APIs (§1.2). This covers an in-kernel Darwin/XNU 64-bit personality on `x86_64` and `aarch64` (Mach IPC/ports, Mach traps, XNU BSD syscall edge translation, commpage, `ulock`/`workqueue`/`kevent_qos`, `IOSurface`), the user runtime (Mach-O loader, `dyld`, Objective-C and Swift ABIs, `libSystem`, `libdispatch`, Metal-to-Vulkan translation, minimal AppKit/CoreAudio/GameController over Wayland/`sound(4)`/`evdev`), and immutable runtime bundles.
+- Scope: applications and games built for **macOS 14 (Sonoma) or earlier**, written in **C, C++, Objective-C (including Objective-C++), or Swift**, and **development of Cocoa applications on the AbyssBSD machine itself**; excluding all Apple digital rights management and cloud APIs (§1.2). This covers an in-kernel Darwin/XNU 64-bit personality on `x86_64` and `aarch64` (Mach IPC/ports, Mach traps, XNU BSD syscall edge translation, commpage, `ulock`/`workqueue`/`kevent_qos`, `IOSurface`), the user runtime (Mach-O loader, `dyld`, the C++ runtime, Objective-C and Swift ABIs, `libSystem`, `libdispatch`, Metal-to-Vulkan translation, Foundation, AppKit (minimal for games first, then the wider Cocoa surface), CoreAudio/GameController over Wayland/`sound(4)`/`evdev`), the developer toolchain and SDK, and immutable runtime bundles.
 - Inputs: [LINUXULATOR.md](file:///home/jkane/Projects/OS/AbyssBSD-Rust/docs/LINUXULATOR.md), [WINDOWS-GAMES.md](file:///home/jkane/Projects/OS/AbyssBSD-Rust/docs/WINDOWS-GAMES.md), [VISION.md](file:///home/jkane/Projects/OS/AbyssBSD-Rust/docs/VISION.md), [ADR-0005](file:///home/jkane/Projects/OS/AbyssBSD-Rust/docs/adr/0005-monolithic-static-kernel.md), [ADR-0007](file:///home/jkane/Projects/OS/AbyssBSD-Rust/docs/adr/0007-license-and-clean-implementation.md), [ADR-0011](file:///home/jkane/Projects/OS/AbyssBSD-Rust/docs/adr/0011-performance-parity.md), [ADR-0014](file:///home/jkane/Projects/OS/AbyssBSD-Rust/docs/adr/0014-performance-parity-per-component.md), and Apple's published Darwin/XNU interfaces.
 
 > [!IMPORTANT]
@@ -61,7 +61,7 @@ SwiftUI (§10 Q4), WebKit, a local-only Keychain (needed by many applications; h
 
 - **Today the ceiling is macOS 14 (Sonoma).** Its last release listed on [Apple's security releases page](https://support.apple.com/en-us/100100) is 14.8.9 (August 2026). As of 2026-11-30 Apple is updating macOS 15, 26, and 27.
 - **"Up to 14"** means a binary runs if its declared minimum OS (`LC_BUILD_VERSION` `minos`, or the older `LC_VERSION_MIN_MACOSX`) is 14.x or lower. The SDK it was built with does not decide this: an app built with a newer SDK that still deploys to 14 is in scope. Weak-linked symbols newer than the ceiling resolve to null, and `@available` checks answer for the presented version.
-- **Presented identity**: Darwin processes see the final macOS 14 release consistently in `sysctl` (`kern.osproductversion`, `kern.osrelease` = Darwin 23.x), `uname`, `SystemVersion.plist`, and framework availability checks. Native FreeBSD processes see no change.
+- **Presented identity**: Darwin processes see the final macOS 14 release consistently in `sysctl` (`kern.osproductversion`, `kern.osrelease` = Darwin 23.x; confirm the exact number for the final release at D0), `uname`, `SystemVersion.plist`, and framework availability checks. Native FreeBSD processes see no change.
 - **Build baseline**: the macOS 14 API surface. The 14.5 SDK that shipped with [Xcode 15.4](https://developer.apple.com/support/xcode/) (Swift 5.10) is the *reference point for API coverage*, not something we redistribute (§8). A newer Swift compiler that can still deploy to macOS 14 is allowed.
 - **Moving the ceiling**: when Apple stops servicing macOS 15, it becomes the next candidate. Apple publishes no end dates; third-party estimates put this around autumn 2027. A move is a deliberate step with its own ADR, API gap survey, and new runtime bundle. It is not automatic, and older bundles stay available for rollback (G5).
 
@@ -92,7 +92,7 @@ Prior art in this space—chiefly **Darling** (Linux) and **ravynOS/Airyx** (Fre
 flowchart TB
     subgraph User["macOS Process Address Space (Abi::Darwin64)"]
         App["Mach-O App / Game (.app bundle)<br/>ObjC / Swift / C++ / Metal / Vulkan"]
-        Frameworks["Darwin Runtime Bundle (read-only)<br/>dyld · libSystem · libobjc · libdispatch · libswiftCore<br/>Foundation · Metal (→Vulkan) · Minimal AppKit · CoreAudio · GameController"]
+        Frameworks["Darwin Runtime Bundle (read-only)<br/>dyld · libSystem · libc++ · libobjc · libdispatch · libswiftCore<br/>Foundation · Metal (→Vulkan) · AppKit (minimal first) · CoreAudio · GameController"]
         Thunks["Thin Native Bridge (libdarwinrt.so)<br/>Reflected syscalls · Wayland · Vulkan loader · sound(4) · evdev/hid"]
     end
 
@@ -221,7 +221,7 @@ Other languages that compile to Mach-O may well work (G1 is about binaries), but
 | C-family compiler | Clang | Exists upstream |
 | Swift compiler | `swiftc` with the Darwin targets, hosted on AbyssBSD | Exists upstream; this host and target combination must be proven (D0 spike) |
 | Linker and binary tools | LLVM `lld` (Mach-O), `llvm-lipo`, `llvm-ar`, `dsymutil` | Exists upstream; verify chained fixups and Swift/Objective-C metadata handling at D0 |
-| **macOS SDK** (headers, module maps, Swift interfaces, `.tbd` link stubs) | **Our own SDK**, describing what the runtime bundle implements (§8) | **Large new work**, growing with each framework |
+| **macOS SDK** (headers, module maps, Swift interfaces, `.tbd` link stubs) | Recommended: **our own SDK**, describing what the runtime bundle implements (§8, §10 Q5) | **Large new work**, growing with each framework |
 | Build systems | `make`, CMake, Swift Package Manager; an `.app` bundling step | `.xcodeproj` / `xcodebuild` compatibility is open (§10 Q3) |
 | Interface and resource compilers | Replacements for `ibtool` (XIB/storyboard → nib), `actool` (asset catalogs), and `momc` (Core Data models), plus the matching loaders in the frameworks | Apple's are closed; assume **new work** (survey at D0) |
 | Metal shader compiler | The MSL pipeline of §6, used ahead of time | Follows D4/D5 |
@@ -298,7 +298,7 @@ Modern native macOS games (Unity, Unreal Engine 4/5, Resident Evil / Capcom RE E
 | `libdispatch`, `libswiftCore`, `swift-corelibs-foundation`, `swift-corelibs-xctest` | Apple / Swift upstream | **Apache-2.0** (with Runtime Exception) | Permissive; compatible for shipping in runtime bundles (confirm each at D0) |
 | Clang, `lld`, LLDB, `libc++`, `libc++abi`, `libunwind`, `compiler-rt` | LLVM | **Apache-2.0 with LLVM Exception** | Permissive (confirm at D0) |
 | Swift compiler, Swift Package Manager | Swift upstream | **Apache-2.0** (with Runtime Exception) | Permissive (confirm at D0) |
-| Apple's macOS SDK (from Xcode) | Apple | **Proprietary** (Xcode and Apple SDKs Agreement) | **Do not ship, require, or build against.** The agreement limits use to Apple-branded hardware (confirm the current text at D0) |
+| Apple's macOS SDK (from Xcode) | Apple | **Proprietary** (Xcode and Apple SDKs Agreement) | **Recommended: do not ship or require it** (policy open, §10 Q5). The agreement appears to limit use to Apple-branded hardware (confirm the current official text at D0) |
 | AbyssBSD macOS SDK | Written by us from public documentation, plus headers whose licences policy allows | **BSD-2-Clause**, other files keeping their own licences | Provenance rules needed before the first header (§10 Q5) |
 | `dyld`, `objc4`, `CoreFoundation`, `libsystem` | Apple Open Source (Darwin) | **APSL-2.0** (weak file-level copyleft, FSF/OSI approved, *not* GPL) | **Policy decision required** (§10 Q1): ship unmodified in bundles vs. clean-room Rust/C reimplementation |
 | Cocotron (Cocoa/AppKit reference/subset) | Cocotron | **MIT** | Permissive |
@@ -330,6 +330,8 @@ Modern native macOS games (Unity, Unreal Engine 4/5, Resident Evil / Capcom RE E
 | Mapping-origin dual-ABI dispatch, case-insensitive `namei`, `imgact_binmisc`, bundle/jail machinery | `WINDOWS-GAMES.md` W1–W5 | D1 / D5 |
 | Vulkan in QEMU (Venus), `dma-buf`, explicit sync, RADV/panvk | `GRAPHICS.md` M-G.3 / M-G.5 / M-G.6 | D3 / D4 |
 | `sound(4)` + native audio streams | `AUDIO.md` A2–A4 | D4 |
+| Self-hosted native development: Clang/LLVM running on AbyssBSD | `ROADMAP.md` Phase 11 (its self-hosting item names Rust) | D2 |
+| A Swift compiler hosted on AbyssBSD that targets macOS | **No existing phase provides this**; D0 spike, then D2 work | D2 / D7 |
 
 ### 9.3 Proposed Phasing (D0–D7)
 
@@ -352,7 +354,7 @@ Modern native macOS games (Unity, Unreal Engine 4/5, Resident Evil / Capcom RE E
 2. **Runtime MSL (`newLibraryWithSource:`) Strategy**: How prevalent is runtime MSL compilation vs. precompiled `.metallib` (AIR) across the target macOS game corpus? If most target games compile MSL at runtime, embedding a Clang/LLVM MSL frontend in the bundle is far more realistic than writing a C++14 MSL parser in Rust from scratch.
 3. **Xcode.app and Xcode Projects**: Does "development on device" require running **Xcode.app** itself, or the toolchain of §5.4 with any editor? This document assumes the latter. Xcode.app is a very large AppKit application that leans on private frameworks and is licensed for Apple-branded hardware. Separately: must `.xcodeproj` projects build (an `xcodebuild` replacement), or are Swift Package Manager, CMake, and `make` enough at first?
 4. **SwiftUI**: Swift the language is a goal; SwiftUI the framework is not yet. macOS 14 applications use it increasingly, and it is closed-source, so it would be written from nothing. Is it a goal after D7, or a non-goal?
-5. **SDK Provenance**: What may the AbyssBSD SDK be written from? Settle which sources are allowed (public documentation, APSL-2.0 and Apache-2.0 headers, MIT projects), whether symbol and selector lists observed from application binaries or a Mac may be used, and how each file's origin is recorded. This depends on Q1.
+5. **SDK Choice and Provenance**: This document recommends an AbyssBSD-written SDK. The alternative is that the user supplies a copy of Apple's SDK, which is far less work, but Apple's licence appears not to permit using it on non-Apple hardware (§8), and on-device development would then depend on a Mac or an Apple download. If we write our own, what may it be written from? Settle which sources are allowed (public documentation, APSL-2.0 and Apache-2.0 headers, MIT projects), whether symbol and selector lists observed from application binaries or a Mac may be used, and how each file's origin is recorded. This depends on Q1.
 6. **macOS Ground-Truth Test Oracle**: `WINDOWS-GAMES.md` can run Windows in a bhyve VM on the build server. Apple's macOS licence restricts virtualization to Apple hardware, so recording ground truth (and the D7 run-on-a-Mac check) needs a Mac running macOS 14 in the developer/CI loop, for each ISA we compare. A Mac Pro (2013) is in hand, but Apple's last release for it is macOS 12 (confirm).
 7. **16 KiB `aarch64` Edge Cases**: Verify whether any macOS `arm64` games rely on 16 KiB hardware fault granularity (e.g., guard pages or `mprotect` write-barriers in JITs/GCs) that would behave subtly differently if emulated over 4 KiB pages without enforcing 16 KiB protection grouping in `sys/vm`.
 8. **Reference Applications**: Which games (D3–D5) and Cocoa applications (D6–D7) define done? They should be redistributable or obtainable without the Mac App Store, and the Cocoa set should include some with source.
