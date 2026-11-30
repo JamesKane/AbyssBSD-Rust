@@ -780,11 +780,49 @@ stock 15.1. Open:
   `fsck_ffs` on the media NVMe; the device tree against FreeBSD's `devinfo`, each difference fixed or
   recorded in compat-deviations; every suite so far within 2% of FreeBSD on the machine, P7's over its
   physical NIC (`p3` and `syscall` as [ADR-0028](adr/0028-x870e-p10-exit-syscall-and-p3.md) decides).
-- **Exit status (2026-11-30). Not closed: the final runs are to be made again.** CI's failures of 11-29,
-  below, are fixed, and it passed whole at `5c6b600f` (27 boot cases). `kyua` on that kernel then found two
-  more faults, fixed since, so CI, `kyua`, the bhyve performance suites and every X870E run are owed again
-  on the kernel with them. (On `5c6b600f`: `fsx` on the NVMe and both `fsck_ffs` passed, and `p2` and
-  `p4`-`p6` passed all components.)
+- **Exit status (2026-11-30, the kernel of `feb26ffe`): the checks have run; closing P10 is the
+  owner's call.** CI needs a tag, so `exit/p10` is on the build server's repository at `feb26ffe`.
+  Later commits are results, test scripts and documents; the kernel on the machine (`1acc30d4…`) is
+  `feb26ffe`'s.
+  - **CI:** passes whole (27 boot cases).
+  - **`kyua`:** one boot, no hang or panic. The four target areas meet ADR-0016: `bin` 755 of 767
+    (98.4%), `lib/libc` 1,725 of 1,738 (99.3%), `sys/kern` 957 of 970 (98.7%), `usr.bin` 1,049 of
+    1,057 (99.2%), with no unlisted failure in them (82.2% elsewhere; 708 unlisted there). Not on
+    `271f374a`'s list of failures and failing now: `pgrep-t_test` and the `cputime` limits (both
+    listed), and, outside the target areas and not investigated, `mdconfig`'s
+    `attach_with_specific_unit_number`, `nvmecontrol`'s `devlist` and `netinet6`'s
+    `valid_redirect`.
+  - **X870E:** `fsx` on the NVMe (12 runs) passed; `fsck_ffs` found the UFS file systems clean, and
+    stock's mounted the root. `p2`: all 10 components pass, geometric mean 0.600. `p4`-`p7`: all
+    pass but **`syscall`, 1.040**, which
+    [ADR-0028](adr/0028-x870e-p10-exit-syscall-and-p3.md) accepts (`getpid` 67.8, 66.8 and 59.8 ns
+    against stock's 64.4, 64.2 and 63.9); `p7`: `sendfile` 1.002, `tcp` 0.834, `udp` 0.997. `p3` is
+    exempt here (ADR-0028). Reports: `tests/perf/x870e/results/2026-11-30-feb26ff-*`.
+  - **bhyve:** `p2`-`p7` pass all components. **`p2` is a second run:** the first failed `tlb`
+    (1.253) with outlying samples on both sides, and it passed in the rerun (0.966), where both sides
+    still had outliers. Other builds ran on the server off and on during the rerun; they have not
+    been matched to samples. `p3` passed in the first run and was not repeated. **`wakeup` is weak
+    evidence here:** AbyssBSD's `p99` stays near 9.1 µs while stock's takes about 7.7 or 9.2-9.5 µs
+    from run to run, so the component follows stock's level (1.053, failing, on `271f374a`; 1.012
+    now). Neither the gate nor the benchmark has been changed.
+  - **Found by these runs and fixed before the results above:**
+    - **An IPI could go to the wrong CPU in xAPIC mode** (`ba8f80ec`; the code dates from P2). The
+      ICR is two registers, written with interrupts on, so an interrupt that sent its own IPI between
+      them changed the first one's destination. Seen as a hang in 2 of about 30 bhyve `p2` boots;
+      a ktest that sends from an interrupt in that gap hung the old kernel. xAPIC is bhyve's mode
+      here; QEMU's cases use x2APIC. The `kyua` hang below was under bhyve too, so `75b89e87` cannot
+      be credited with it alone. The x2APIC's write is now fenced as well (by reading only).
+    - `vfs.root_mount_hold` was always empty (`feb26ffe`). It lists the holds now, and the shell
+      boot case waits for it, so USB attach messages no longer split the output it expects.
+  - **Open: the ESP can be mounted twice.** AbyssBSD lets a mounted file system's device be mounted
+    again. The X870E harnesses did so with the ESP mounted on `/boot/efi`; stock's `fsck_msdosfs` found
+    12 lost cluster chains there (old copies of `PREVLOG.TXT` and `CMDLINE`; it listed no damage to
+    the live files). The "`fsck` clean" results, here and above, are of UFS. With the harnesses
+    writing through `/boot/efi`, a `p7` run added no lost chain, and the old ones were cleared. That
+    the second mount made them is likely, not reproduced on this machine. A fix (`EBUSY`) is on an
+    unmerged branch.
+  - **Earlier on 2026-11-30, on `5c6b600f`** (CI passed whole, `fsx` and `fsck_ffs` passed, `p2` and
+    `p4`-`p6` passed all components), before the fixes that followed:
   - **`kyua` on `5c6b600f`:** the four target areas meet ADR-0016 (98.6% to 99.3% of FreeBSD's passes, no
     unlisted failure in them), in three boots:
     - **A hang** after `sys/netinet/so_reuseport_lb_test:basic_ipv6`: five CPUs in `cross_call`, one on an
@@ -839,7 +877,7 @@ stock 15.1. Open:
       thread says it is about to exit. Stock 15.1 fails it 3 of 3 with a slow thread-specific destructor
       added (unchanged, 0 of 3); upstream fixed it (`56a490f9c5e6`). It is a `timing:` case now, and
       `tests/user/threads.c` checks `tryjoin` without timing (`180ad579`).
-  - **Not run:** `kyua`, and the bhyve performance suites: held until the kernel stops changing.
+  - **Not run then:** `kyua`, and the bhyve performance suites: held until the kernel stopped changing.
   - **Earlier in the day:**
   - **Framebuffer and USB keyboard: met** (the owner's report, 2026-11-29; it had not been recorded): at the
     machine's screen and USB keyboard they have logged in as root, rebooted and shut down.
