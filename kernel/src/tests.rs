@@ -1651,7 +1651,8 @@ pub(crate) mod bus_test {
     }
 
     pub(crate) struct TestDev {
-        regs: MmioGrant<Fake>,
+        regs: alloc::sync::Arc<MmioGrant<Fake>>,
+        unit: u32,
     }
 
     impl Driver for TestDev {
@@ -1664,9 +1665,34 @@ pub(crate) mod bus_test {
             "Test device".into()
         }
         fn attach(cx: &mut AttachCx<'_>) -> Result<Self, AttachError> {
-            let regs = cx.mmio::<Fake>(0)?;
+            let regs = alloc::sync::Arc::new(cx.mmio::<Fake>(0)?);
             regs.write(Fake::VALUE, 0xabcd_0000 | cx.unit());
-            Ok(Self { regs })
+            Ok(Self {
+                regs,
+                unit: cx.unit(),
+            })
+        }
+        fn start(&self, cx: &mut StartCx<'_, Self>) -> Result<(), AttachError> {
+            // A sysctl that reads a register holds the grant: the
+            // framework frees a device's sysctls before it counts what a
+            // detach left outstanding.
+            let (regs, unit) = (alloc::sync::Arc::clone(&self.regs), self.unit);
+            bus::manager().sysctl(cx.sleepable(), &mut |t| {
+                let Some(node) = bus::device_node(t, Self::NAME, unit) else {
+                    return;
+                };
+                let regs = alloc::sync::Arc::clone(&regs);
+                let _ = t.add_value(
+                    node,
+                    sysctl::Number::Auto,
+                    "value",
+                    "A register",
+                    sysctl::Value::Int(alloc::boxed::Box::new(move || {
+                        regs.read(Fake::VALUE) as i32
+                    })),
+                );
+            });
+            Ok(())
         }
         fn stop(&self, _: &mut StopCx<'_>, _: StopReason) {
             self.regs.write(Fake::VALUE, 0x5709);

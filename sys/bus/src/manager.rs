@@ -1751,9 +1751,8 @@ impl Manager {
             self.platform.log(format_args!("{line}"));
         }
         if let Err(e) = binding.start(self, s) {
-            let report = binding.detach(DetachReason::StartFailed, s);
+            let report = binding.detach(DetachReason::StartFailed, s, &mut || drop_node());
             self.check_ledger(decl.name, unit, report.leaked_grants);
-            drop_node();
             self.attach_failed(id, decl_index, e, s);
             return;
         }
@@ -1957,7 +1956,7 @@ impl Manager {
         s: &Sleepable,
     ) -> Result<(), DetachError> {
         // Take the binding out under the lock; the node becomes ours.
-        let (binding, children, name, unit, provides) = {
+        let (binding, children, name, unit, provides, mut sysctl) = {
             let mut t = self.topo.write(s);
             let Some(n) = t.node(id) else {
                 return Err(DetachError::NoSuchDevice);
@@ -1979,6 +1978,7 @@ impl Manager {
             let binding = n.binding.take();
             // No consumer finds its providers from now on.
             let provides = core::mem::take(&mut n.provides);
+            let sysctl = n.sysctl.take();
             // Graph consumers that wait on it (required, power, and settle
             // edges) detach before it too.
             for e in t.graph.consumers(id.index) {
@@ -1989,7 +1989,7 @@ impl Manager {
                     children.push(c);
                 }
             }
-            (binding, children, name, unit, provides)
+            (binding, children, name, unit, provides, sysctl)
         };
         // 2. Children and consumers first, newest first; then its
         // providers stop, before its instance goes.
@@ -2010,7 +2010,15 @@ impl Manager {
             for c in b.children() {
                 self.delete(c, s);
             }
-            let report = b.detach(why, s);
+            // The device's sysctls go once the driver has stopped, as
+            // `device_detach` has `device_sysctl_fini` follow
+            // `DEVICE_DETACH` (kern/subr_bus.c). What their handlers
+            // hold goes with them, before the ledger is read.
+            let report = b.detach(why, s, &mut || {
+                if let Some(n) = sysctl.take() {
+                    crate::sysctl::remove_device(self, s, n);
+                }
+            });
             self.check_ledger(name, unit, report.leaked_grants);
         }
         // 8. Release.
@@ -2018,16 +2026,15 @@ impl Manager {
         let line = t
             .node(id)
             .map(|_| self.device_line(&t, '-', &alloc::format!("{name}{unit}"), id.index));
-        let mut node = None;
         if let Some(n) = t.node_mut(id) {
             n.state = NodeState::NotPresent;
             n.driver = None;
             n.unit = None;
-            node = n.sysctl.take();
         }
         t.units.release(name, unit);
         drop(t);
-        if let Some(n) = node {
+        // A node that had no binding still has its sysctls here.
+        if let Some(n) = sysctl {
             crate::sysctl::remove_device(self, s, n);
         }
         if let Some(l) = line {
