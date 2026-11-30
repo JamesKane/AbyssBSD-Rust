@@ -936,6 +936,10 @@ stock 15.1. Open:
 
 ## Phase 11: Self-hosting and hardening = **v1.0 / Day 1 complete** (L)
 
+**Detailed plan:** [PHASE11.md](PHASE11.md) (draft, 2026-11-30). It works back from the v1.0
+criteria and asks for rulings that would change the list below; until they are made, the list
+stands.
+
 - **Self-hosting:** `pkg install rust` on AbyssBSD, then build AbyssBSD on AbyssBSD (amd64 and
   arm64) and boot the result.
 - UFS2 **SU+J**, `fsck` on unclean boot, and swap (swap pager on a GPT partition).

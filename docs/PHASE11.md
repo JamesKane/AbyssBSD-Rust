@@ -1,0 +1,287 @@
+# Phase 11: self-hosting and hardening (v1.0)
+
+- Status: **Draft** (2026-11-30). The rulings in §2 are open. VISION and the ADRs are not changed
+  until they are made.
+- Baseline: Phase 10 closed on the kernel of `feb26ffe` ([ROADMAP.md](ROADMAP.md)). The phase
+  starts from `main` at `2d288046`, which adds the source reorganisation
+  ([ADR-0029](adr/0029-source-layout-by-taxonomy.md)) and later work. **That tree has had no kyua
+  run and no X870E run;** the numbers below are `feb26ffe`'s.
+- Phase 11's exit is v1.0: the [success criteria](VISION.md#success-criteria-for-day-1-v10).
+  This plan works back from those. ROADMAP's list of Phase 11 bullets differs from them: it has
+  work they do not need, lacks work they do, and lists some work already done.
+
+## 1. Where the criteria stand
+
+| # | Criterion | Now | Left |
+|---|---|---|---|
+| C1 | Boots on QEMU, bhyve, a physical AMD64 and a physical ARM64 machine | Met (P8-P10) | Kept at exit |
+| C2 | `base.txz` multi-user from UFS2 on NVMe, ESP as msdosfs | Met | The damage found on the X870E's ESP is open, cause unknown; the owner paused the hunt (2026-11-30). A second mount of a disk is now refused |
+| C3 | `sshd` reachable, `pkg install` works | Met in QEMU and bhyve (the networked boot cases install a package) | Confirm on both machines at exit |
+| C4 | AbyssBSD builds itself, "using FreeBSD's `rust` package" | **Not started, and not possible as worded** (§2, R1) | P11.1, P11.2, P11.8 |
+| C5 | At least 90% of FreeBSD's kyua suite for supported subsystems, **every failure triaged** | amd64 bhyve on `feb26ffe`: the four target areas 98.4-99.3%; all areas together about 90.8% of FreeBSD's passes (8,021 of 8,835). **708 failures outside the target areas are not triaged.** arm64 last ran at P9 | P11.6 |
+| C6 | No known memory-safety bugs; all `unsafe` documented **and reviewed** | Documented: Clippy denies an `unsafe` block without `SAFETY:`. Reviewed: no record of a review. About 1,400 lines declare or open `unsafe` (arch 466, kernel 410, sys 375, boot 131, drivers, lib and platform 44; a line count, not an audit) | P11.5 |
+| C7 | No benchmark more than 2% slower than FreeBSD, in bhyve and on both machines | P10's gates passed with exceptions that do not carry (below). The Orange Pi last gated at P9 | P11.7 |
+
+C7's wording predates [ADR-0014](adr/0014-performance-parity-per-component.md), which gates each
+component's geometric mean, not each benchmark. VISION should say so.
+
+**Owed from P10:**
+- X870E `syscall` (1.040) and `p3`: [ADR-0028](adr/0028-x870e-p10-exit-syscall-and-p3.md) accepts
+  both for P10's exit only. `p3` as written reads `nda0`, which on this machine is Fedora's disk.
+- bhyve `wakeup` follows which of two levels stock's `p99` takes, so its pass is weak evidence.
+- bhyve `p2` passed on its second run; `tlb` is noisy on both systems.
+
+### Already done, though ROADMAP lists it
+
+- **SMEP and SMAP** (amd64) and **PAN** (arm64) are turned on.
+- **KASLR:** the kernel is a static PIE and the loader applies a random slide.
+- **Kernel W^X:** the kernel's own page tables are W^X.
+- **CPPC and ACPI thermal zones** (P8.4).
+
+P11.5 owes these tests that would fail if one were turned off, not new code.
+
+## 2. Rulings needed
+
+### R1. Which Rust toolchain does AbyssBSD build itself with?
+
+FreeBSD 15.1's `rust` package (quarterly, 2026-11-30) is **1.98.1**; the tree pins **1.99.0**. On
+both architectures it carries the standard library for its host and `wasm32` only, so **none of
+`x86_64-unknown-none`, `aarch64-unknown-none-softfloat`, or the two UEFI targets**. It does carry
+the library sources, but building them needs `-Zbuild-std`, which
+[ADR-0003](adr/0003-stable-rust-builtin-targets.md) rules out. No FreeBSD package with those
+targets turned up in a search of the amd64 repository.
+
+| Option | For | Against |
+|---|---|---|
+| **A. FreeBSD's `rustup-init` package, then the pinned upstream toolchain** (recommended) | Exactly the toolchain both build hosts use today (BUILD-AND-TEST.md). Rust's 1.99.0 manifest lists `rustc` and `cargo` for both `x86_64-` and `aarch64-unknown-freebsd`, and all four targets. No ADR-0003 change | VISION's wording changes. The toolchain is downloaded from rust-lang.org, not FreeBSD. Not yet run on AbyssBSD, or on stock arm64 FreeBSD |
+| B. Our own package of `lang/rust` with the four targets | Built from FreeBSD's port | We maintain a package and rebuild Rust for each version. Not tried |
+| C. FreeBSD's `rustc` with upstream's `rust-std` unpacked beside it | Small | The versions differ today, and `rustc` is not expected to load libraries from another build even of the same version (not tested) |
+| D. `-Zbuild-std` for the self-hosted build only | Uses the package as it is | Needs a nightly feature on a stable compiler; supersedes ADR-0003 |
+
+Recommended: **A**, with C4 reworded to "using the pinned Rust toolchain, installed by FreeBSD's
+`rustup-init` package". Independently, keep FreeBSD's `rust` package working as an application: it
+should build and run host programs.
+
+### R2. What is in v1.0?
+
+| Item | Recommendation | Why |
+|---|---|---|
+| Self-hosting | **In** | C4 |
+| Kernel text dumps (ADR-0030) | **Not decided here** | An accepted design of its own; no criterion needs it. P11.3 only keeps room for its device |
+| Swap, page queues, out-of-memory handling | **In** | Not named by a criterion, but there is no swap at all: a build that outgrows RAM fails. `swapon`'s kyua cases fail |
+| SU+J and the unclean-boot path | **In** | VISION goal 4. A stock install's UFS has SU+J, and today our mount turns the journal off |
+| Speculation mitigations to FreeBSD's defaults | **In** | None found in the kernel. Also a fairness matter for C7: the same security posture on both sides |
+| `unsafe` review, known-bug list | **In** | C6 |
+| kyua triage | **In** | C5 |
+| CPU idle states (`_CST`, `_LPI`, the broadcast timer) | **Out**, unless idle power matters for v1.0 | No criterion needs them. Idle CPUs already wait in `MWAIT` or `WFI` |
+| x86 IOMMU and interrupt remapping | **Out** | FreeBSD amd64 leaves DMAR off by default |
+| SMMUv2 (SC8280XP) | **Out** | Not a v1.0 machine |
+| HWP (Intel) | **Out** | Neither reference machine is Intel |
+| SCMI clients over PCC | **Out** | No v1.0 need found |
+| Suspend and resume, runtime PM, hotplug | **Out** | Stretch or desktop work |
+| Hybrid-core scheduler tuning, lock contention pass | **Only where a gate fails** | C7 asks for parity |
+| Loader stack canaries; arm64 PAC and BTI | **Out if stable Rust cannot** | The compiler flags we know for them are nightly (check at P11.5); ADR-0003. Recorded as deviations |
+| Installed manuals (MANUALS.md D1-D2) | **Out**; the three documents in P11.9 are in | MANUALS.md says D1 starts at the latest with P11's documentation item, so this moves it |
+
+"Out" means moved to a post-v1.0 list in ROADMAP, with each design document's "P11" tag updated
+(§5).
+
+### R3. How are P10's exceptions closed?
+
+Recommended: v1.0 gets **no standing exception in advance**.
+- X870E `syscall`: find why a boot takes the slower level. If that fails, bring the evidence for a
+  ruling at P11.7.
+- X870E `p3`: make it safe to run there: reads only, the disk chosen by serial number, never the
+  Fedora or data disks.
+- bhyve `wakeup`: first learn why stock has two levels. Any change to the benchmark or the bound
+  is a separate ruling.
+
+## 3. Milestones
+
+Each ends with its own targeted tests. Full CI, kyua, and the performance gates run at the phase's
+exit, not at each milestone. Both architectures build at every step. QEMU and bhyve come first;
+hardware follows when a milestone says so.
+
+### P11.0 Groundwork
+- Work on the `p11` branch, from `main` after the reorganisation.
+- Still unmerged and touching Phase 11's areas or neighbors: `gctl-mbr`, `geom-nest-fix`,
+  `usb-order`, `fix-layers-busy`, and the `amd-*` branches. See what each needs before editing
+  the same code.
+- Record the rulings: ADRs from the next free number, VISION and ROADMAP.
+- `cargo xtask syscallgen --check` fails on `main`: `generated.rs` is stale (confirmed). The other
+  session traced it to a change in `../freebsd-src`'s `syscalls.master` on 2026-11-25. Read the
+  difference before regenerating: the ABI target is 15.x, and that tree is 16.0-CURRENT.
+- After the directory moves, an incremental build may fail to link with "undefined hidden
+  symbol" (reported); delete `target/*/*/debug/incremental`.
+- **Exit:** the worktree builds both architectures and passes the unit and boot tiers.
+
+### P11.1 Self-hosting spike (amd64, bhyve)
+The best bug finder in the phase, so it comes first. Its first half needs no ruling.
+- Install FreeBSD's `rust` package on AbyssBSD. Build and run a host program, then as much of the
+  tree's host-only code as 1.98.1 accepts. No crates are fetched: every dependency is in the tree.
+- With R1's toolchain: `cargo xtask test --tier unit`, then `cargo xtask build --arch all`.
+- Run every step on stock 15.1 in the same VM shape too. It is the oracle, and it gives the peak
+  memory, disk space, and time a build needs.
+- Fix what AbyssBSD gets wrong, each with a test. List what is missing.
+- **Exit:** AbyssBSD builds both architectures' loader and kernel in a guest with RAM enough not
+  to need swap. The list of defects found is in this document.
+
+### P11.2 A self-built system boots (amd64)
+- `cargo xtask image` runs on AbyssBSD (`makefs`, `newfs_msdos`).
+- Install the self-built loader and kernel on the guest's own ESP and root, and reboot into them.
+- Do it twice over: the self-built system builds the next one.
+- `cargo xtask check` passes on AbyssBSD.
+- **Exit:** stage 2 boots and passes the unit tier. A scripted boot case or `xtask` command does
+  the whole cycle.
+
+### P11.3 Swap and memory pressure
+- First an audit against `sys/vm/vm_pageout.c`, `swap_pager.c`, and `vm_swapout`, written down:
+  today the page daemon frees only clean file pages, and there are no inactive or laundry queues.
+- Then: page queues, laundry, the swap pager on a GPT `freebsd-swap` partition, `swapon`,
+  `swapoff`, `swapctl`, `vm.swap_info`, `RLIMIT_SWAP`, swap-backed `tmpfs` and `md`, and
+  FreeBSD's out-of-memory kill.
+- Dump devices: kernel text dumps ([DUMP.md](DUMP.md),
+  [ADR-0030](adr/0030-kernel-text-dumps.md)) are accepted and not built, and their partition is
+  also of type `freebsd-swap`. Design the device once.
+- Tests: a pattern check of anonymous memory pushed through swap on both architectures; allocation
+  past RAM plus swap kills as FreeBSD kills, with no hang; kyua `sbin/swapon` and `sys/vm`;
+  `fsck_ffs` clean afterwards.
+- **Disk rule:** on the machines, swap goes only on a partition of AbyssBSD's own disk, chosen by
+  serial number. The X870E's other disks stay read-only: HARDWARE.md says "until P11", and this
+  plan keeps them so through v1.0.
+- **Exit:** P11.1's build completes in a guest too small to hold it in RAM, if stock 15.1 completes
+  it there.
+
+### P11.4 SU+J and unclean boot
+- Audit `ffs_softdep.c`'s journal against `lib/fs/ufs` and the kernel's soft updates first. FreeBSD's
+  kernel writes the journal and its `fsck_ffs` replays it, so stock `fsck_ffs` is the judge.
+- Keep `FS_SUJ`, write journal records with FreeBSD's ordering, and boot an unclean SU+J root as
+  FreeBSD does (`fsck -p` from `rc`).
+- Tests: host tests of the record formats against file systems stock made and replayed; crash
+  injection (cut the VM mid-write, many seeds), then stock `fsck_ffs -p`, then `-f -n` finds
+  nothing and data that was `fsync`ed is there. Both directions: AbyssBSD recovers a file system
+  stock crashed on.
+- **Exit:** a stock-installed SU+J root keeps its journal under AbyssBSD, and the crash set passes
+  on both architectures.
+
+### P11.5 Hardening and the `unsafe` review
+- **Prove what exists:** tests that fail without SMEP, SMAP or PAN; a ktest that walks the kernel
+  page tables and finds no page both writable and executable, the direct map included; KASLR gives
+  different slides, and a list of what shows kernel addresses to unprivileged programs, compared
+  with FreeBSD's.
+- **Mitigations:** read stock's defaults on each gating machine and guest (sysctls and
+  boot messages; do not assume them). Implement what stock applies there, with FreeBSD's tunables
+  and sysctls. Do this before any final performance baseline.
+- **Canaries, PAC, BTI:** a short check of what stable 1.99 can do; implement or record.
+- **`unsafe` review:** by crate, largest risk first (user memory, DMA, page tables, interrupt and
+  lock internals). The record says, per module: who or what reviewed it, at which commit, what
+  invariant each cluster relies on, and what was found. Define a check that flags modules whose
+  `unsafe` changed since their review.
+- **Known-bug list:** every open crash, hang, corruption, or leak, each fixed or shown not to be a
+  memory-safety bug. Seeds (confirm each is still open): the panthor shutdown leak, the arm64
+  `virtio` reset external abort and the NVMe controller-fatal boot failure (each seen once), and
+  the board's occasional failure to return from a reboot.
+- **Exit:** the review record covers every module with `unsafe`, and the bug list has no open
+  memory-safety item.
+
+### P11.6 kyua
+- Write down the "supported subsystems": the definition C5 depends on. It is a ruling: an
+  unsupported subsystem is one VISION or compat-deviations already excludes.
+- List in bulk, with reasons, what only needs a reason. Of the 708 on `feb26ffe`: 423 need
+  `/dev/auditpipe` (security audit), about 100 need GEOM classes we do not have, about a dozen
+  need ZFS, and about 20 netgraph. Confirm each group before listing it.
+- That leaves roughly 140 to work one by one; the largest groups are netlink (26), `makefs` (35),
+  and `sys/file` (19). `swapon` goes with P11.3.
+- Also triage the `broken` results, and run the suite on arm64 (the board).
+- **Exit:** both architectures have no unlisted failure, and at least 90% of FreeBSD's passes in
+  supported subsystems.
+
+### P11.7 Performance
+After P11.3-P11.5, which all change what is measured.
+- **The P11 suite** (PERFORMANCE.md §5): the AbyssBSD build, clean and incremental, on both
+  systems; `make buildkernel`; SU+J metadata workloads; swap in and out under pressure. Idle power
+  and wake latency are recorded where measurable, and do not gate unless R2 brings idle states in.
+- Say how each new benchmark maps to components, and audit each path against FreeBSD's design
+  before tuning.
+- Close R3's items.
+- Run the cumulative suite in bhyve, on the X870E, and on the Orange Pi. The board runs early in
+  this milestone, since it is the longest since gated.
+- **Exit:** every component within 2% on all three, or a ruling with its evidence.
+
+### P11.8 arm64 self-hosting, on the board
+- P11.1 and P11.2 on the Orange Pi's own AbyssBSD disk. Emulation is too slow for this.
+- Start it as soon as P11.2 passes, so that arm64 defects do not wait for the end.
+- The board's boot disk is never written; a self-built kernel is installed as `xtask deploy`
+  installs one.
+- **Exit:** the board builds, boots, and rebuilds AbyssBSD.
+
+### P11.9 Documents
+- **Installation guide:** how to put v1.0 on a disk with what exists. INSTALLER.md is the design
+  of the graphical installer, which belongs to M-D.5.
+- **Supported hardware list:** from HARDWARE.md's driver matrix, with each entry's evidence.
+- **compat-deviations:** a pass over every row; drop what is no longer so.
+- **Exit:** someone following the guide installs AbyssBSD on a fresh VM disk (scripted).
+
+### P11.10 v1.0 exit runs
+On one kernel; a kernel change means they run again.
+- CI, whole, on both architectures; the stress tier. No day-long soaks.
+- kyua on both architectures.
+- The performance gates on all three platforms.
+- Self-build and boot on both architectures; `sshd` and `pkg install` on both machines.
+- fsx with `fsck_ffs`, and `fsck_msdosfs` of each ESP from the other system.
+- **Exit:** C1-C7, each with its evidence in ROADMAP. Closing the phase is the owner's call.
+
+## 4. Order
+
+```
+P11.0 -> P11.1 -> P11.2 -> P11.8 (arm64, the board)
+            |
+            +--> P11.3 swap ---------+
+            +--> P11.4 SU+J ---------+--> P11.7 performance --> P11.10 exit
+            +--> P11.5 hardening ----+          ^
+            +--> P11.6 kyua triage -------------+
+                                     P11.9 documents ----------^
+```
+
+P11.3 to P11.6 can run side by side. P11.3 and P11.4 both touch the VM and UFS write paths, so
+their integration is serial. The bulk part of P11.6 and the `unsafe` review need no new kernel
+features and suit parallel work.
+
+## 5. Every other "P11" tag
+
+To be moved or kept as R2 rules.
+
+| Where | What it defers to P11 | Proposed |
+|---|---|---|
+| ROADMAP P11, IOMMU.md §9, DRIVER-MODEL.md §8.4 and §16, ADR-0022, HARDWARE.md, BHYVE.md §508, GRAPHICS.md | DMAR, AMD-Vi, interrupt remapping, SMMUv2, IOMMU groups, bhyve passthrough | Post-v1.0 |
+| DRIVER-MODEL.md §8.5, §9.3, §14, GRAPHICS.md, DESKTOP.md §11.3, BOOTSPLASH.md | Suspend and resume, runtime PM, `PerfDomain`, hotplug, ACPI buttons and lid, suspend animations | Post-v1.0 (M-D lists its own needs) |
+| compat-deviations (`cpuN`), HARDWARE.md (idle and timer rows), `cdns-gpio` | Idle states, broadcast timer, GPIO wake | Post-v1.0 (R2) |
+| MACPRO.md | `_CST` | Post-v1.0; its own track |
+| VFS.md §1.2 | SU+J | P11.4 |
+| BOOTSPLASH.md | `fsck` after an unclean shutdown | P11.4 |
+| MULTIUSER.md §1.2, ROADMAP P9 | Swap, pageout, dump devices | P11.3 |
+| HARDWARE.md §5 | The X870E's other disks read-only until P11 | Kept read-only through v1.0 |
+| PERFORMANCE.md §5 | The P11 suite | P11.7 |
+| MANUALS.md | D1 by P11's documentation item | Post-v1.0 (R2) |
+| VISION goal 5 and C3 | `pkg`, `sshd` | Met |
+
+## 6. Rules carried into the phase
+
+- The X870E: AbyssBSD writes only its own NVMe, chosen by serial number. Never Fedora's disk, ESP
+  or boot entry, nor the data disks.
+- The Orange Pi: never write its boot NVMe.
+- No timing-dependent tests (`timing:` takes a case out). No day-long soaks.
+- Performance: audit the path against FreeBSD's design before tuning; gates are by component.
+- FreeBSD is the behavioral reference, never transliterated. No GPL sources. No external crates.
+
+## 7. Risks
+
+| Risk | Why it matters | What is done about it |
+|---|---|---|
+| The build finds deep VM, thread or file-system bugs | C4 and C6 | P11.1 first, with stock as the oracle for each step |
+| Swap changes the VM's hot paths | C7 | Audit first; P11.7 after; the `vm` and `p2` components rerun when it merges |
+| SU+J loses data | Trust | Stock `fsck_ffs` as judge, crash injection both directions, never on a disk with data we care about |
+| Mitigations cost more than FreeBSD's | C7 | Match stock's choice per machine; measure each |
+| `unsafe` review becomes a rubber stamp | C6 | The record names invariants and findings; a check reopens changed modules; reviews not anchored on the author's reasoning |
+| The board's occasional failed reboot needs a power cycle | P11.8 and the exit runs | Plan board runs where someone can power-cycle it |
+| Parallel work on unmerged branches collides with this phase | Lost time | Check P11.0's list before editing shared code; settle who builds kernel dumps before P11.3 |
