@@ -811,6 +811,11 @@ impl Vm {
                 Err(e) => writeln!(logfile, "xtask: timed out; no registers ({e})")?,
             }
         }
+        // bhyve has no monitor: an NMI has the kernel print where each CPU
+        // is, which the wait below logs.
+        if matches!(verdict, Some(Outcome::TimedOut)) && self.nmi() {
+            writeln!(logfile, "xtask: timed out; NMI sent to every CPU")?;
+        }
         // Give the image a moment to power off by itself, then make sure;
         // what it prints meanwhile (how it powered off) is logged too.
         let grace = Instant::now() + Duration::from_secs(5);
