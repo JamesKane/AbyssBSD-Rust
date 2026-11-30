@@ -780,10 +780,21 @@ stock 15.1. Open:
   `fsck_ffs` on the media NVMe; the device tree against FreeBSD's `devinfo`, each difference fixed or
   recorded in compat-deviations; every suite so far within 2% of FreeBSD on the machine, P7's over its
   physical NIC (`p3` and `syscall` as [ADR-0028](adr/0028-x870e-p10-exit-syscall-and-p3.md) decides).
-- **Exit status (2026-11-29). Not closed: CI fails.** The day's runs below were on the kernel of
-  `27b58b6` (`a061f574…`) unless they name another. The UFS fix below changed the kernel since: the
-  performance runs, the NVMe `fsx` (repeated on the fix, passing) and stock's `fsck_ffs` are to be redone
-  on the final kernel, once CI's other failures are settled.
+- **Exit status (2026-11-30). Not closed: the final runs are to be made again.** CI's failures of 11-29,
+  below, are fixed, and it passed whole at `5c6b600f` (27 boot cases). `kyua` on that kernel then found two
+  more faults, fixed since, so CI, `kyua`, the bhyve performance suites and every X870E run are owed again
+  on the kernel with them. (On `5c6b600f`: `fsx` on the NVMe and both `fsck_ffs` passed, and `p2` and
+  `p4`-`p6` passed all components.)
+  - **`kyua` on `5c6b600f`:** the four target areas meet ADR-0016 (98.6% to 99.3% of FreeBSD's passes, no
+    unlisted failure in them), in three boots:
+    - **A hang** after `sys/netinet/so_reuseport_lb_test:basic_ipv6`: five CPUs in `cross_call`, one on an
+      address space's map lock, two idle. Nothing held a thread on its CPU through a cross-call, so the
+      holder of the one call slot could be switched out and never run again behind a spinner (`75b89e87`,
+      with a ktest that stopped the old kernel). The same gap let a thread move between flushing its own
+      TLB and leaving "this CPU" out of the shootdown, which would leave stale translations to freed
+      pages (found by reading; no failure is known to come of it).
+    - **A panic any program could cause:** a netlink request ending its datagram off a four-byte boundary
+      underflowed the parser's length (`9c1a9893`).
   - **Runs on the X870E, on `a061f574…`:** `p2` all 10 components pass, geometric mean 0.596
     (clocks not measured); `p4`-`p7` all 16 pass, `syscall` 0.967 (`getpid` 62.5, 65.2 and 59.2 ns against
     stock's 64.6, 64.1 and 71.0), clocks measured; `fsx` on the NVMe as below, 12 runs, passed; stock's
