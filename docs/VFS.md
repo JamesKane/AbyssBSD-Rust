@@ -488,9 +488,11 @@ listings of it were made, and `ls -aliRnT` and `md5 -r` must print what FreeBSD'
   `vfs_unmountall`), so a read-write UFS2 root is left clean.
 - A disk has at most one mount, read-only ones included: a second, under any of the disk's names,
   fails with `EBUSY`, as FreeBSD's file systems claim the device's `si_mountpt`
-  (`Disk::claim_for_mount`). Two mounts would each cache the same blocks and undo each other's
-  writes. On the Orange Pi (2026-11-30) a second `mount_msdosfs` of the mounted ESP left it with
-  a broken cluster chain and lost clusters.
+  (`Disk::claim_for_mount`), given up at the end of the unmount, forced ones included. Two mounts
+  would each cache the same blocks and undo each other's writes: this is the evident cause of the
+  broken cluster chain and lost clusters the Orange Pi's ESP had (2026-11-30) after a second
+  `mount_msdosfs` of it while it was on `/boot/efi` (the damage was not reproduced). Read a
+  mounted ESP through `/boot/efi`.
 - A mount is busy while lookups cross it. `unmount` without `MNT_FORCE` fails with `EBUSY` while
   vnodes are in use. With `MNT_FORCE`, it dooms them.
 

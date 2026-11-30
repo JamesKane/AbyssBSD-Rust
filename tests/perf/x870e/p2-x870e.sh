@@ -122,7 +122,7 @@ for run in $(seq 0 $((RUNS - 1))); do
 			[ -n "$up" ] || { log "AbyssBSD did not come back after its suite"; exit 1; }
 			echo "kbench class workers $CPUS" >> "$out.tmp"
 			ab "echo \"kbench env side=abyss ident=\$(sysctl -n kern.ident) freq=\$(sysctl -n dev.cpu.0.freq)\"" >> "$out.tmp"
-			ab 'mount -t msdosfs -o ro /dev/gpt/abyssefi /mnt && cat /mnt/EFI/ABYSS/PREVLOG.TXT; umount /mnt' |
+			ab 'cat /boot/efi/EFI/ABYSS/PREVLOG.TXT' |
 				tr -d '\r' | grep -a 'kbench ' | sed 's/^.*\(kbench \)/\1/' | sed -n '/^kbench begin p2/,/^kbench end p2/p' >> "$out.tmp"
 		fi
 		if [ "$(grep -c '^kbench end p2$' "$out.tmp")" -ne 1 ]; then

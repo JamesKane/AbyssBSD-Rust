@@ -554,6 +554,7 @@ impl FileSystem for MsdosFs {
             shared.fat.io().cache.sync(s).map_err(|_| Errno::EIO)?;
         }
         shared.fat.io().cache.invalidate();
+        shared.fat.io().release();
         Ok(())
     }
 

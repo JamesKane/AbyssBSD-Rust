@@ -64,4 +64,4 @@ for i in $(seq 360); do
 	sleep 10
 done
 [ -n "$up" ] || { log "AbyssBSD did not come back"; exit 1; }
-ab 'mount -t msdosfs -o ro /dev/gpt/abyssefi /mnt && cat /mnt/EFI/ABYSS/PREVLOG.TXT; umount /mnt' | tr -d '\r' | tee "$S/last-$SUITE.log" | grep -a 'kbench '
+ab 'cat /boot/efi/EFI/ABYSS/PREVLOG.TXT' | tr -d '\r' | tee "$S/last-$SUITE.log" | grep -a 'kbench '

@@ -1207,6 +1207,7 @@ impl FileSystem for UfsFs {
         // A read-only disk may refuse a flush (bhyve's does): a read-only
         // mount only lets its buffers go.
         shared.ufs.io().cache.invalidate();
+        shared.ufs.io().release();
         Ok(())
     }
 

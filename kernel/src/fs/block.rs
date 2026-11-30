@@ -171,7 +171,7 @@ pub(crate) fn cache(disk: Arc<storage::Disk>, limits: Limits) -> BufCache {
 /// straight to the disk (the page cache holds it).
 pub(crate) struct DiskIo {
     /// Held while the file system on the disk is mounted.
-    _claim: storage::disk::MountClaim,
+    claim: SpinLock<Option<storage::disk::MountClaim>>,
     pub(crate) cache: BufCache,
     pub(crate) disk: Arc<storage::Disk>,
     /// With soft updates (UFS), the tracker its writes report to.
@@ -190,7 +190,7 @@ impl DiskIo {
     pub(crate) fn new(disk: Arc<storage::Disk>) -> Result<Self, Errno> {
         let claim = disk.claim_for_mount().ok_or(Errno::EBUSY)?;
         Ok(Self {
-            _claim: claim,
+            claim: SpinLock::new(Some(claim)),
             cache: cache(Arc::clone(&disk), limits()),
             disk,
             deps: sync::Once::new(),
@@ -198,6 +198,14 @@ impl DiskIo {
             gone: sync::Once::new(),
             failed_async: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    /// Gives the disk up, at the end of an unmount: another mount may have
+    /// it at once, though files a forced unmount left open still hold this
+    /// file system (its vnodes are reclaimed by then).
+    pub(crate) fn release(&self) {
+        let claim = self.claim.lock().take();
+        drop(claim);
     }
 
     /// Whether a write started without waiting has failed.

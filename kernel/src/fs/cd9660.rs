@@ -252,6 +252,11 @@ impl FileSystem for Cd9660Fs {
     fn as_any(&self) -> &dyn Any {
         self
     }
+
+    fn unmount(&self, _: &Sleepable) -> Result<(), Errno> {
+        self.shared.io.release();
+        Ok(())
+    }
 }
 
 /// A file of the volume.
