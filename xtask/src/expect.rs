@@ -74,6 +74,15 @@ pub(crate) const PROMPT: &str = "@sh> ";
 /// prompt of `/rescue/sh`, with `/rescue` holding the commands.
 pub(crate) const SHELL: &[Step] = &[
     step("PS1='@''sh> ' PATH=/rescue\n", "\n", "set the prompt"),
+    // A shell on a root that is already there starts while USB is still
+    // finding what is plugged in, and the kernel's lines about it land in
+    // the middle of what commands print. Nothing below is compared until
+    // no one holds the root mount for that any more.
+    step(
+        "while [ -n \"$(sysctl -n vfs.root_mount_hold)\" ]; do sleep 1; done; echo 'bus ''quiet'\n",
+        "\nbus quiet\r\n",
+        "the boot's USB discovery is done",
+    ),
     step("echo $((6 * 7))\n", "\n42\r\n", "arithmetic"),
     step("echo pipe | cat | cat\n", "\npipe\r\n", "a pipeline"),
     step("ls /rescue\n", "sysctl", "ls"),

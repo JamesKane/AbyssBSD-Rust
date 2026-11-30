@@ -38,6 +38,17 @@ impl Drop for RootHold {
     }
 }
 
+/// Appends who holds the root mount, in the order the holds were taken,
+/// spaces between (FreeBSD's `sysctl_vfs_root_mount_hold`).
+pub fn root_mount_holders(out: &mut String) {
+    for (i, (_, who)) in HOLDS.lock().iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push_str(who);
+    }
+}
+
 /// Waits until nothing holds the root mount, saying once a second (after
 /// the first) who does (`vfs_mountroot_wait`).
 pub fn root_mount_wait(s: &Sleepable) {

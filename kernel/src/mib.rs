@@ -100,13 +100,14 @@ pub(crate) fn sysctl_init(s: &Sleepable) {
             }),
         )
         .expect("debug.bootverbose");
-        // Nothing holds the root mount once init runs.
+        // USB's buses hold it while they find what the boot has plugged
+        // in, which can outlast the root's mount.
         t.add_value(
             vfs,
             Number::Auto,
             "root_mount_hold",
             "List of root mount hold tokens",
-            Value::text(""),
+            Value::Str(Box::new(bus::root_mount_holders)),
         )
         .expect("vfs.root_mount_hold");
 
