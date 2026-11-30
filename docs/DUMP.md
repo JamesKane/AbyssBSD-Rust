@@ -30,7 +30,7 @@ FreeBSD 15.1's tools run unchanged. The kernel provides what they use:
 
 | Piece | Behavior |
 |---|---|
-| `DIOCSKERNELDUMP` on a disk node | Sets or removes the dump device (`PRIV_SETDUMPER`). One device at a time. Encryption: `EOPNOTSUPP`. Compression: `EINVAL`, after which `dumpon` asks again without it. A network dump (`kda_iface` set): `ENODEV`. The sector size must be 512 (`textdump_dumpsys` requires it) |
+| `DIOCSKERNELDUMP` on a disk node | Sets or removes the dump device (`PRIV_SETDUMPER`). One device at a time. Asked for encryption or compression, it answers as a FreeBSD kernel built without them (`dumper_create`): `EOPNOTSUPP` and `EINVAL`; `dumpon` then asks again without compression. A network dump is configured through `/dev/netdump`, which does not exist. The sector size must be 512 (`textdump_dumpsys` requires it) |
 | `DIOCGKERNELDUMP`, `kern.shutdown.dumpdevname` | What `dumpon -l` and the plain listing read |
 | `debug.minidump` = 1 | FreeBSD's default. `dumpon`'s `check_size` refuses a device smaller than RAM unless it is 1 |
 | `/dev/dumpdev` | The link `rc.d/dumpon` makes and `rc.d/savecore` follows (devfs makes symbolic links already) |
@@ -49,7 +49,12 @@ reads it:
 - `struct kerneldumpheader`, magic `FreeBSD Text Dump`, version 4, with its parity word.
 - Files: `msgbuf.txt` (this boot's messages, the panic report and backtrace among them),
   `panic.txt`, `version.txt`.
-- Nothing is written in the partition's first 64 KiB (`SIZEOF_METADATA`).
+- Nothing is written in the partition's first 64 KiB (`SIZEOF_METADATA`, `db_textdump.c` and
+  `kern_shutdown.c`).
+- The header's fields are readable with no lock in a panic: the host name is copied when the
+  device is configured (and again when it is set), the version string is fixed, the time comes
+  from the counter and the boot time's atomics, and the panic string is formatted into memory
+  set aside at configure time.
 
 `savecore` writes `textdump.tar.N` to `/var/crash` and marks the header cleared. All of that is
 userland's work.
@@ -74,8 +79,13 @@ an update.
 
 The dump uses nothing the running kernel uses:
 
-- At attach the NVMe driver asks for one queue pair more than it uses for I/O. A controller that
-  grants fewer gives up one I/O queue; one that grants a single queue cannot dump (`ENODEV`).
+- At attach the NVMe driver asks for one queue pair more than it uses for I/O, and reserves it
+  only if it is **granted beyond those**: the I/O queues are what they would have been, whether
+  or not a dump device is ever set, so the performance gate is not touched. Without a spare,
+  that disk cannot dump (`ENODEV`). What each reference machine's controller grants against its
+  CPU count is not recorded yet; stage 3 records it. Taking an I/O queue on a controller with
+  no spare would change the I/O path, and is not done unless a machine needs it and the change
+  is measured.
 - At `dumpon` time, in a thread that may sleep, the driver creates the extra pair (completion
   interrupts off) and allocates everything a dump needs: the rings, one coherent **bounce buffer**
   of 64 KiB, and its PRP list. Coherent memory is mapped through the IOMMU once, for its life
@@ -89,7 +99,7 @@ The interface, in `sys/storage`:
 
 ```rust
 /// A disk's way to be written in a panic. No method takes `&Sleepable`,
-/// so none can take a sleeping lock: the compiler holds that.
+/// so none can take a sleeping lock.
 pub trait DumpTarget: Send + Sync {
     /// Writes whole sectors from `data` (at most the bounce buffer).
     fn write(&self, lba: u64, data: &[u8]) -> Result<(), DumpError>;
@@ -104,13 +114,13 @@ pub trait DumpTarget: Send + Sync {
 
 | Rule | How it is held |
 |---|---|
-| No sleeping | By type: no `&Sleepable` anywhere below the entry point |
+| No sleeping | By type: no `&Sleepable` anywhere below the entry point. The type rules out sleeping locks only: the two rules below are held by review and tests |
 | No allocation (a stopped CPU may hold the heap's lock) | All memory comes at `dumpon` time. In tests the allocator panics if called during a dump |
 | No waiting for a lock | `try_lock` only. A lock that is held skips the dump |
 | Every wait ends | A deadline per command and one for the whole dump, by the counter, with a spin bound if the clock is not up |
 | A failure reboots anyway | Today a second panic halts for good, which on the Pi needs a power cycle. A panic, a fault or a timeout **during a dump** goes straight to the reset |
 | Once | A flag set before the first register access |
-| The watchdog | Patted before the dump and between commands, from its list under `try_lock`. Each watchdog's `pat` must be checked for locks of its own (stage 4) |
+| The watchdog | **Armed** before the dump, for its whole deadline and the reboot wait, so that a hard hang in it still resets the machine, and patted between commands; from the list under `try_lock`. Each watchdog's `arm` and `pat` must be checked for locks of their own (stage 4) |
 
 ### When it cannot work
 
@@ -157,9 +167,14 @@ the Pi the same disk holds AbyssBSD's root and VectraOS's partitions.
   only place a partition offset becomes a disk address.
 - **A mounted disk is refused**, and a configured one cannot be mounted: the dumper holds the
   claim a mount takes (`Disk::claim_for_mount`, [VFS.md §11](VFS.md#11-mounting)). FreeBSD does
-  not check this. `savecore` still opens the node to read it and clear the header.
-- **The table cannot change under it**: a configured dumper counts as an open, so the partition
-  cannot be deleted or resized. A disk that goes away takes its dumper with it.
+  not check this.
+- **It holds nothing against opens.** `rc` runs `savecore` after `dumpon`, and `savecore` opens
+  the configured device for writing to clear the header. So the dumper adds no read, write or
+  exclusive count to the GEOM provider: the claim is not one (the mesh's counts come from opens,
+  mounts and tables), as FreeBSD's `g_dev_setdumpdev` only records the dumper.
+- **A partition that goes or changes takes its dumper with it.** FreeBSD removes the dumper when
+  the provider is destroyed. Here it is removed when the disk or partition is withdrawn, and
+  when it is resized, before the new table is published, with a line saying so.
 - **Against a corrupted descriptor** (a panic may follow stray writes): the range, namespace and
   bus addresses carry a checksum taken at configure time and verified before the first command.
   It lowers the risk and cannot remove it. FreeBSD has no such check.
@@ -181,8 +196,10 @@ the Pi the same disk holds AbyssBSD's root and VectraOS's partitions.
   that could panic; that is a separate piece of work.)
 - **Messages after `syslogd` stops in a clean reboot.** No panic, no dump. **Proposed follow-up:**
   a tunable, off by default and an extension FreeBSD does not have, that writes the same textdump
-  just before an ordinary reset, over the same path; `savecore` would then collect it like any
-  other.
+  during an ordinary reboot; `savecore` would then collect it like any other. By the time of
+  the reset the disk is gone (§6 only makes it last), so it would be written after the file
+  systems are unmounted and **before** the devices are detached, with the system still running.
+  What is printed while they detach would still be missed, unless it panics (§6).
 - A memory dump for a debugger, compression, encryption, network dumps, more than one device.
 - Panics before `rc.d/dumpon` has run, as on FreeBSD without an early dump device.
 - Disks other than NVMe. AHCI (the Z690-A) and virtio-blk can add a `DumpTarget` later.

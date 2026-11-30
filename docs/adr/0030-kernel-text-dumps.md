@@ -20,7 +20,8 @@ sleep token, so that code in it cannot take a sleeping lock. [DUMP.md](../DUMP.m
 ## Consequences
 
 - A second way to write a disk, around the file systems and GEOM's checks, with guards of its own.
-- NVMe gives up one I/O queue on a controller that grants no spare.
+- A dump needs a queue the NVMe controller grants beyond the I/O queues; without one that disk
+  cannot dump. The I/O path does not change.
 - Textdump only, one dump device: deviations from FreeBSD, to be listed when built.
 - Hangs, and messages late in a clean reboot, are not covered.
 - Each further disk driver (AHCI, virtio-blk) implements `DumpTarget` to have dumps.
