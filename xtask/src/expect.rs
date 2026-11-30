@@ -335,8 +335,11 @@ pub(crate) const SYSINFO: &[Step] = &[
         "\niostat-42\r\n",
         "iostat",
     ),
+    // One line for the one provider the filter passes: its row, or `*`
+    // where gstat's snapshot caught its statistics being updated (a busy
+    // disk's; FreeBSD's gstat too), so the count does not hang on that.
     step(
-        "gstat -b -I 100ms -f \"^$d\\$\" | grep -c \" $d\\$\"\n",
+        "gstat -b -I 100ms -f \"^$d\\$\" | grep -c -e \" $d\\$\" -e '^\\*$'\n",
         "\n1\r\n",
         "gstat lists the disk",
     ),
