@@ -832,7 +832,10 @@ stock 15.1. Open:
     - something else, as AbyssBSD's `msdosfs` or a reset.
 
     The owner paused the hunt on 2026-11-30 and took it up again the same day. The `PREVLOG.TXT`
-    chains' cause is still open.
+    chains' cause is still open. In QEMU (`x86_64`, EDK2, 4 KiB clusters) 25 boots had the loader
+    replace the log 24 times, from 7 to 232 KiB, with no cluster lost: with that firmware its
+    delete-and-create does not leak. The X870E's firmware (AMI, 512-byte clusters) has not been
+    tried this way. A guess to test there: it does not write out the FAT entries a delete freed.
   - **Earlier on 2026-11-30, on `5c6b600f`** (CI passed whole, `fsx` and `fsck_ffs` passed, `p2` and
     `p4`-`p6` passed all components), before the fixes that followed:
   - **`kyua` on `5c6b600f`:** the four target areas meet ADR-0016 (98.6% to 99.3% of FreeBSD's passes, no
