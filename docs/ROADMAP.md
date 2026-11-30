@@ -809,14 +809,25 @@ stock 15.1. Open:
       (`ufs_workload`) now grows a file by `ftruncate` with one block free, and fails without the fix. Its
       `write` half passes with the old `write` too: **the `write` change is by reading only** (the path
       needs the second try to grow the fragment and then fail).
-    - `x86_64`: `tests/user/aio.c`'s `lio_listio(LIO_NOWAIT)` check (no `EVFILT_LIO` event, or not the
-      group's). Confirmed in 3 of 7 runs on `f8d0d9c` (a fourth failed at the same assertion, its test not
-      kept). On `8cd60a5`, one such failure in 14 whose test was not kept: whether its rate changed is open.
-      The guest has no SMT, so the day's scheduler change does not alter its choices.
-    - `x86_64-bhyve`: the `devinfo -u` test compares bhyve's resource managers with QEMU's recording (the
-      bhyve one is in the corpus, unused). Fails on `8cd60a5` too; the test is newer than `exit/p8`.
-    - `x86_64-shell`: stalls, at different steps: `gstat` in CI (a rerun passed), and on `8cd60a5` the
-      dynamically linked user tests (900 s).
+    - **`aio`: a group's report was lost** (`x86_64`, `tests/user/aio.c`'s `lio_listio(LIO_NOWAIT)`: no
+      `EVFILT_LIO` event). **A kernel race, fixed 2026-11-29** (`e1ed106d`): `lio_listio` looked whether every
+      request had finished under one hold of the lock and let go of its extra count under another; the last
+      request ending between the two left neither side to send the group's kevent or signal. With a 20 ms
+      sleep put between the holds the test failed 5 of 5 on the X870E with CI's symptom; fixed, with the same
+      sleep, 0 of 20. A host test ends the last request at each point around the submission's end.
+    - **`x86_64-bhyve`: two failures, one behind the other**, both fixed. The `devinfo -u` ktest compared
+      bhyve's resource managers with QEMU's recording (a test fault, `c5100ad3`). Past it, `pci_bus_children`
+      found `amdsmn` under bhyve's host bridge, which FreeBSD's tree has not: **a kernel fault**, `hostb`
+      added `amdsmn` and `amdtemp` under every host bridge where FreeBSD's `identify` routines look at the
+      bridge's IDs first (`6736f1ab`).
+    - **`x86_64-shell`:** not stalls, as this said before: the harness waits for the output a step expects,
+      so any other result ends at its time limit. On `8cd60a5` the 900 s one was the `aio` failure. CI's
+      was the `gstat` step, a test fault: `gstat` prints `*` for a disk whose statistics it caught being
+      updated, as FreeBSD's does (`f53e1957`). Rerunning the case then showed FreeBSD's
+      `pthread_tryjoin_test` failing, 2 of 5 runs: **a test fault** of 15.1's, which joins as soon as the
+      thread says it is about to exit. Stock 15.1 fails it 3 of 3 with a slow thread-specific destructor
+      added (unchanged, 0 of 3); upstream fixed it (`56a490f9c5e6`). It is a `timing:` case now, and
+      `tests/user/threads.c` checks `tryjoin` without timing (`180ad579`).
   - **Not run:** `kyua`, and the bhyve performance suites: held until the kernel stops changing.
   - **Earlier in the day:**
   - **Framebuffer and USB keyboard: met** (the owner's report, 2026-11-29; it had not been recorded): at the
