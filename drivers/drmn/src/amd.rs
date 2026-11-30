@@ -327,10 +327,10 @@ impl Amd {
         // Frames come from the display's interrupt when the function has a
         // vector; without one the core times them.
         let frames = Arc::clone(&card);
-        self.irq.set_on_frame(alloc::boxed::Box::new(move |now| {
+        self.irq.set_on_frame(alloc::boxed::Box::new(move |s, now| {
             use drm::DrmDriver;
             if let Some(kms) = frames.kms() {
-                kms.vblank(0, now);
+                kms.vblank(s, 0, now);
             }
         }));
         // The interrupt ring is in system memory, which the engine reaches

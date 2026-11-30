@@ -456,14 +456,14 @@ pub fn create(dpu: Dpu, plat: Arc<dyn Platform>, outputs: Vec<Output>) -> Result
 }
 
 impl Card {
-    /// Handles the device's interrupt: frames complete commits and wake
-    /// waiters. Whether the device raised it.
-    pub fn interrupt(&self) -> bool {
+    /// Handles the device's interrupt, on its thread: frames complete
+    /// commits and wake waiters. Whether the device raised it.
+    pub fn interrupt(&self, s: &Sleepable) -> bool {
         let ev = self.inner.dpu.interrupt();
         let now = self.inner.plat.now_ns();
         for p in 0..2 {
             if ev.frame[p] {
-                self.kms.vblank(p, now);
+                self.kms.vblank(s, p, now);
             }
         }
         ev != crate::hw::Events::default()
