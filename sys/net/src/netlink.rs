@@ -273,23 +273,34 @@ struct Outcome {
     done: bool,
 }
 
+/// A written buffer's messages, in order, each with its header, up to the
+/// first whose length is not one (`nl_process_nbuf`). The last may end the
+/// buffer short of its length rounded up.
+fn requests(packet: &[u8]) -> impl Iterator<Item = (Hdr, &[u8])> {
+    let mut at = 0;
+    core::iter::from_fn(move || {
+        let rest = packet.get(at..).filter(|r| r.len() >= 16)?;
+        let h = Hdr {
+            len: rd32(rest, 0) as usize,
+            ty: rd16(rest, 4),
+            flags: rd16(rest, 6),
+            seq: rd32(rest, 8),
+        };
+        if h.len < 16 {
+            return None;
+        }
+        let msg = rest.get(..h.len)?;
+        at += align(h.len);
+        Some((h, msg))
+    })
+}
+
 /// Processes one written buffer of requests (`nl_process_nbuf`): every
 /// reply, in order, in one buffer.
 #[must_use]
 pub fn handle(ctx: &Ctx, net: &NetLock, packet: &[u8], now_s: u64) -> Vec<u8> {
     let mut out = Vec::new();
-    let mut at = 0;
-    while packet.len() - at >= 16 {
-        let h = Hdr {
-            len: rd32(packet, at) as usize,
-            ty: rd16(packet, at + 4),
-            flags: rd16(packet, at + 6),
-            seq: rd32(packet, at + 8),
-        };
-        if h.len < 16 || h.len > packet.len() - at {
-            break;
-        }
-        let msg = &packet[at..at + h.len];
+    for (h, msg) in requests(packet) {
         let mut o = Outcome::default();
         if h.flags & nlm::REQUEST != 0 && h.ty >= ty::MIN_TYPE {
             dispatch(ctx, net, &h, msg, &mut out, &mut o, now_s);
@@ -298,7 +309,6 @@ pub fn handle(ctx: &Ctx, net: &NetLock, packet: &[u8], now_s: u64) -> Vec<u8> {
         if !o.done && (h.flags & nlm::ACK != 0 || error.is_some()) {
             ack(ctx, &h, msg, error, o.msg, &mut out);
         }
-        at += align(h.len);
     }
     out
 }
@@ -1465,18 +1475,7 @@ fn generic_one(
 #[must_use]
 pub fn handle_generic(ctx: &Ctx, packet: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
-    let mut at = 0;
-    while packet.len() - at >= 16 {
-        let h = Hdr {
-            len: rd32(packet, at) as usize,
-            ty: rd16(packet, at + 4),
-            flags: rd16(packet, at + 6),
-            seq: rd32(packet, at + 8),
-        };
-        if h.len < 16 || h.len > packet.len() - at {
-            break;
-        }
-        let msg = &packet[at..at + h.len];
+    for (h, msg) in requests(packet) {
         let mut o = Outcome::default();
         if h.flags & nlm::REQUEST != 0
             && h.ty >= ty::MIN_TYPE
@@ -1488,7 +1487,6 @@ pub fn handle_generic(ctx: &Ctx, packet: &[u8]) -> Vec<u8> {
         if !o.done && (h.flags & nlm::ACK != 0 || error.is_some()) {
             ack(ctx, &h, msg, error, o.msg, &mut out);
         }
-        at += align(h.len);
     }
     out
 }

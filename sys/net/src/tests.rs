@@ -688,3 +688,24 @@ fn a_neighbor_is_good_until_the_tables_change() {
     .unwrap();
     assert!(d.neighbor.is_none());
 }
+
+/// A request whose length is not a multiple of four, ending its datagram,
+/// is the last: the step past it, rounded up, goes beyond the end (a
+/// panic from any program, found by kyua 2026-11-30).
+#[test]
+fn a_netlink_request_may_end_its_datagram_unaligned() {
+    use crate::netlink::{Ctx, handle_generic};
+    for extra in 1..4usize {
+        let len = 16 + extra;
+        let mut request = alloc::vec![0u8; len];
+        request[..4].copy_from_slice(&u32::try_from(len).unwrap().to_ne_bytes());
+        // NLM_F_REQUEST | NLM_F_ACK, a type below the families': an ack
+        // and nothing else.
+        request[4..6].copy_from_slice(&1u16.to_ne_bytes());
+        request[6..8].copy_from_slice(&5u16.to_ne_bytes());
+        assert!(
+            !handle_generic(&Ctx::default(), &request).is_empty(),
+            "{extra} past"
+        );
+    }
+}
