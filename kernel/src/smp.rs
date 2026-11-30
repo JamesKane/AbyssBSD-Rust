@@ -15,6 +15,7 @@ use alloc::alloc::{Layout, alloc_zeroed};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use sched::PreemptGuard;
 
 use acpi_tables::madt::HwId;
 use addr::VirtAddr;
@@ -321,35 +322,40 @@ enum Targets {
     Mask(u64),
 }
 
-/// Removes stale translations for `[va, va + len)` from every other CPU
-/// and waits until they have. Call with interrupts enabled and no spin
-/// locks held: other initiators must be able to interrupt the wait.
+/// Removes the stale kernel translations for `[va, va + len)` from every
+/// CPU, this one included, and waits until the others have. Call with
+/// interrupts enabled and no spin locks held: other initiators must be able
+/// to interrupt the wait.
 ///
-/// On aarch64 the TLBI instructions broadcast, so there is nothing to do.
-pub(crate) fn shootdown(va: VirtAddr, len: u64) {
+/// On aarch64 this CPU's TLBI instructions broadcast, so there is no call.
+pub(crate) fn shootdown_kernel(va: VirtAddr, len: u64) {
+    let pinned = sched::preempt_disable();
+    crate::mm::flush_range(va, len);
     if cfg!(target_arch = "aarch64") || sched::online_cpus() <= 1 {
         return;
     }
-    cross_call(va, len, Targets::AllOthers);
+    cross_call(&pinned, va, len, Targets::AllOthers);
 }
 
-/// As [`shootdown`], for the CPUs in `mask` only (one bit per CPU; this
-/// CPU's is ignored): those a user address space is loaded on.
+/// Removes the translations for `[va, va + len)` from the CPUs in `mask`
+/// (one bit per CPU; this CPU's is ignored): those a user address space is
+/// loaded on. The caller flushes its own CPU under the same `pinned`.
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))] // TLBI broadcasts there
-pub(crate) fn shootdown_cpus(va: VirtAddr, len: u64, mask: u64) {
+pub(crate) fn shootdown_cpus(pinned: &PreemptGuard, va: VirtAddr, len: u64, mask: u64) {
     let mask = mask & !(1 << hal::cpu_id().0);
     if cfg!(target_arch = "aarch64") || mask == 0 {
         return;
     }
-    cross_call(va, len, Targets::Mask(mask));
+    cross_call(pinned, va, len, Targets::Mask(mask));
 }
 
 /// Interrupts `cpu` and waits until it has acknowledged (an IPI round
-/// trip). Same calling rules as [`shootdown`].
+/// trip). Same calling rules as [`shootdown_kernel`].
 #[cfg_attr(feature = "ktest", allow(dead_code))]
 pub(crate) fn ping(cpu: CpuId) {
+    let pinned = sched::preempt_disable();
     if cpu != hal::cpu_id() {
-        cross_call(VirtAddr::new(0), 0, Targets::One(cpu));
+        cross_call(&pinned, VirtAddr::new(0), 0, Targets::One(cpu));
     }
 }
 
@@ -358,19 +364,30 @@ pub(crate) fn ping(cpu: CpuId) {
 /// `smp_rendezvous_cpus`): the cross-call interrupt, whose handler
 /// fences, and whose return synchronizes the instruction stream too
 /// (`cpu_sync_core`). This CPU fences itself. Same calling rules as
-/// [`shootdown`].
+/// [`shootdown_kernel`].
 pub(crate) fn barrier_cpus(mask: u64) {
+    // The CPU that fences itself is the one left out of the call.
+    let pinned = sched::preempt_disable();
     core::sync::atomic::fence(Ordering::SeqCst);
     let others = mask & !(1 << hal::cpu_id().0);
     if others != 0 && sched::online_cpus() > 1 {
-        cross_call(VirtAddr::new(0), 0, Targets::Mask(others));
+        cross_call(&pinned, VirtAddr::new(0), 0, Targets::Mask(others));
     }
     core::sync::atomic::fence(Ordering::SeqCst);
 }
 
 /// Sends the cross-call IPI to `targets`, asking each to flush
 /// `[va, va + len)`, and waits for all to acknowledge.
-fn cross_call(va: VirtAddr, len: u64, targets: Targets) {
+///
+/// With preemption held off (`pinned`), as FreeBSD's
+/// `smp_targeted_tlb_shootdown` runs in a critical section, from before the
+/// caller looks at which CPU it is on. A holder of the one call slot
+/// switched out leaves every other initiator spinning for it, and one of a
+/// better priority on its CPU never lets it back. One moved to another CPU
+/// waits for that CPU's answer, which a call to all but itself never asks
+/// for; and a caller moved between flushing its own CPU and leaving "this
+/// one" out of the call leaves a CPU with the old translation.
+fn cross_call(_pinned: &PreemptGuard, va: VirtAddr, len: u64, targets: Targets) {
     // With interrupts masked this CPU cannot answer another initiator's
     // call while it waits for CALL.busy: both stop forever.
     if !arch::cpu::interrupts_enabled() {

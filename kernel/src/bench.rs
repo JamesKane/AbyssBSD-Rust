@@ -1681,8 +1681,7 @@ fn tlb_shootdown(s: &Sleepable) {
     );
     crate::mm::map_fresh(va, 4096, pt::Attrs::KERNEL_RW).expect("bench: out of memory");
     throughput(s, "tlb.shootdown", 1, move |_| {
-        crate::mm::flush_range(va, 4096);
-        crate::smp::shootdown(va, 4096);
+        crate::smp::shootdown_kernel(va, 4096);
         1
     });
     crate::mm::unmap_and_free(va, 4096);

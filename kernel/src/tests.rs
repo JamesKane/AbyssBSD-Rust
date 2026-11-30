@@ -760,6 +760,50 @@ ktest! {
 }
 
 ktest! {
+    /// A thread making a cross-call holds the one call slot, and every
+    /// other initiator spins for it: it must not be switched out while it
+    /// does. Here a spinner of a better priority wakes on its CPU, again
+    /// and again; both are bound there, so a holder switched out never runs
+    /// again (kyua's hang in `so_reuseport_lb_test`, 2026-11-30).
+    fn cross_call_holder_keeps_its_cpu() {
+        use alloc::sync::Arc;
+        use core::sync::atomic::AtomicBool;
+        use sched::Priority;
+        if sched::online_cpus() < 2 {
+            return;
+        }
+        let (cpu, target) = (hal::CpuId(1), hal::CpuId::BOOT);
+        let stop = Arc::new(AtomicBool::new(false));
+        let low = {
+            let stop = Arc::clone(&stop);
+            sched::Builder::new("xcall-low")
+                .priority(Priority::new(110))
+                .bind(cpu)
+                .spawn(move |_| {
+                    while !stop.load(Ordering::Acquire) {
+                        crate::smp::ping(target);
+                    }
+                })
+                .unwrap()
+        };
+        let high = sched::Builder::new("xcall-high")
+            .priority(Priority::new(40))
+            .bind(cpu)
+            .spawn(move |s| {
+                for i in 0..500u64 {
+                    // Wake at differing points of the other's loop.
+                    crate::time::sleep_ns(s, 20_000 + (i * 7919) % 30_000);
+                    crate::smp::ping(target);
+                }
+            })
+            .unwrap();
+        high.join(&cx());
+        stop.store(true, Ordering::Release);
+        low.join(&cx());
+    }
+}
+
+ktest! {
     fn rw_locks_share_and_exclude() {
         use alloc::sync::Arc;
         use alloc::vec::Vec;

@@ -667,6 +667,8 @@ impl AddressSpace {
     fn flush(&self, va: VirtAddr, len: u64) {
         #[cfg(target_arch = "x86_64")]
         {
+            // The CPU flushed here is the one the shootdown leaves out.
+            let pinned = sched::preempt_disable();
             let me = 1u64 << hal::cpu_id().0;
             // The table stores just made must be visible before the CPUs
             // that load this space are read: a CPU that sets its bit after
@@ -688,7 +690,7 @@ impl AddressSpace {
                 }
             }
             if loaded & !me != 0 {
-                crate::smp::shootdown_cpus(va, len, loaded & !me);
+                crate::smp::shootdown_cpus(&pinned, va, len, loaded & !me);
             }
         }
         #[cfg(target_arch = "aarch64")]
@@ -713,8 +715,9 @@ impl AddressSpace {
         };
         #[cfg(target_arch = "x86_64")]
         {
-            let me = 1u64 << hal::cpu_id().0;
             // As in `flush`.
+            let pinned = sched::preempt_disable();
+            let me = 1u64 << hal::cpu_id().0;
             core::sync::atomic::fence(Ordering::SeqCst);
             let loaded = self.loaded_on.load(Ordering::SeqCst);
             if loaded & me != 0 {
@@ -724,7 +727,7 @@ impl AddressSpace {
             }
             if loaded & !me != 0 {
                 let len = last.get() - first.get() + PAGE_SIZE;
-                crate::smp::shootdown_cpus(*first, len, loaded & !me);
+                crate::smp::shootdown_cpus(&pinned, *first, len, loaded & !me);
             }
         }
         #[cfg(target_arch = "aarch64")]

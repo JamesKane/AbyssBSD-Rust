@@ -681,8 +681,7 @@ pub(crate) fn unmap_device(va: VirtAddr, len: u64) {
             .unmap(&mut Frames, base, span, |_| {})
             .unwrap_or_else(|e| panic!("unmapping device {va:?}+{len:#x}: {e:?}"));
     }
-    flush_range(base, span);
-    crate::smp::shootdown(base, span);
+    crate::smp::shootdown_kernel(base, span);
     let _ = KVA.lock().free(base.get(), span);
 }
 
@@ -695,8 +694,7 @@ pub(crate) fn unmap_and_free(va: VirtAddr, len: u64) {
             .unmap(&mut Frames, va, len, |pa| freed.push(pa))
             .unwrap_or_else(|e| panic!("unmapping {va:?}+{len:#x}: {e:?}"));
     }
-    flush_range(va, len);
-    crate::smp::shootdown(va, len);
+    crate::smp::shootdown_kernel(va, len);
     for pa in freed {
         free_pages(pa, Order::ZERO);
     }
