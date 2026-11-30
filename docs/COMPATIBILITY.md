@@ -20,10 +20,11 @@ compatibility test suite.
 
 ### 2.1 System calls
 
-- `sys/kern/syscalls.master` has **606** slots (ranges expanded). **415** of them are live (not
-  OBSOL, UNIMPL, RESERVED, COMPAT*, or the `lkmnosys` module slots), as counted by `syscallgen` at
-  `fe90f180047b`. We implement only the live slots, and only the ones current libc
-  can reach.
+- FreeBSD 15.1's `sys/kern/syscalls.master` has **603** slots (ranges expanded). **411** of them
+  are live (not OBSOL, UNIMPL, RESERVED, COMPAT*, or the `lkmnosys` module slots), as counted by
+  `syscallgen` from the copy in `tools/syscallgen/freebsd-15.1.0/`. We implement only the live
+  slots, and only the ones current libc can reach. The list also says which calls capability mode
+  allows, so it must be the target's: 16.0-CURRENT lets `ptrace` in, behind checks in its code.
 - **Calling convention**:
   - amd64: `syscall` instruction, number in `rax`, arguments in `rdi, rsi, rdx, r10, r8, r9`.
     Errors set CF and return errno in `rax`.
@@ -115,7 +116,7 @@ libc, rtld, and the base utilities read sysctls heavily. These are required earl
 | Layer | Method |
 |---|---|
 | Struct layout | `cargo xtask abi-check` against real FreeBSD headers (amd64 natively, arm64 via cross-sysroot) |
-| Syscall numbering | Generated from `syscalls.master`. A CI check confirms the generator ran on the pinned revision |
+| Syscall numbering | Generated from 15.1's `syscalls.master`, kept in the tree. The unit tier fails if the table is not what the generator makes of it |
 | Behavioral | **FreeBSD's own test suite** (`/usr/tests`, run with `kyua`) inside an AbyssBSD VM. Pass rates are tracked per directory |
 | Differential | `tests/diff/`: the same program and inputs run on AbyssBSD (QEMU) and real FreeBSD (build server). stdout, exit status, and `ktrace`/`kdump` syscall traces are compared, with known-nondeterministic fields normalized |
 | Boot | Scripted QEMU boots to `/rescue/sh`, then single-user, then multi-user `login:`, with serial-console expect scripts |

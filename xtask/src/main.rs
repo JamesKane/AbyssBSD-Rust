@@ -89,7 +89,7 @@ commands:
   ufs-verify  [--keep]                                   lib/fs/ufs against makefs and newfs images of base.txz (server only)
   check                                                  fmt, clippy (host and targets), policy
   policy                                                 dependency and license-header rules
-  syscallgen  [--src DIR] [--check]                      regenerate lib/base/abi syscall tables
+  syscallgen  [--check] [--src DIR]                      regenerate lib/base/abi syscall tables (15.1)
   rgegen      [--src DIR] [--check]                      regenerate drivers/net/rge register programs
   abi-check   [--arch <a|all>]                           verify ABI layouts on the build server
   unsafe-report                                          count unsafe per crate
