@@ -488,7 +488,7 @@ impl UfsFs {
         force: bool,
     ) -> Result<Self, Errno> {
         let sector = disk.sector_size();
-        let io = DiskIo::new(disk);
+        let io = DiskIo::new(disk)?;
         let mut ufs = ufs::Ufs::open(s, io, sector).map_err(errno)?;
         // Check-hashes in hardware where the CPU has it.
         #[cfg(target_arch = "x86_64")]

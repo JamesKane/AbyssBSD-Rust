@@ -6189,7 +6189,8 @@ mod user_memory {
         /// directories, removal, and fsx work over it; FreeBSD's
         /// `fsck_msdosfs -n` finds it clean after unmounting; and mounted
         /// again with `/rescue`'s `mount_msdosfs`, it holds what was
-        /// written.
+        /// written. While mounted it cannot be mounted a second time,
+        /// read-write or read-only (`EBUSY`).
         fn msdosfs_esp_read_write_survives_fsck() {
             use crate::proc::Process;
             let s = cx();
@@ -6218,6 +6219,10 @@ mod user_memory {
                  cd / && umount /boot/efi || exit 12; \
                  fsck_msdosfs -n DEV > /tmp/fsck.out 2>&1 || exit 13; \
                  mount -t msdosfs DEV /boot/efi || exit 14; \
+                 mkdir -p /tmp/second || exit 19; \
+                 if mount -t msdosfs DEV /tmp/second 2>/tmp/second.out; then umount /tmp/second; exit 20; fi; \
+                 if mount -t msdosfs -o ro DEV /tmp/second 2>>/tmp/second.out; then umount /tmp/second; exit 21; fi; \
+                 case \"$(cat /tmp/second.out)\" in *'Device busy'*) ;; *) exit 22;; esac; \
                  [ \"$(cat /boot/efi/Moved/'renamed file.TXT')\" = hello ] || exit 15; \
                  [ -f /boot/efi/EFI/ABYSS/KERNEL ] || exit 16; exit 7",
             )
@@ -6232,7 +6237,7 @@ mod user_memory {
             .unwrap();
             let exit = p.wait(&s);
             if exit != crate::proc::Exit::Code(7) {
-                for f in [&b"/tmp/fsck.out"[..], b"/tmp/fsx.out"] {
+                for f in [&b"/tmp/fsck.out"[..], b"/tmp/fsx.out", b"/tmp/second.out"] {
                     if let Some(out) = read_whole(&s, f) {
                         kprintln!("{}:\n{}", core::str::from_utf8(f).unwrap_or("?"), alloc::string::String::from_utf8_lossy(&out));
                     }

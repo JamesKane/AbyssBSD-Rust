@@ -275,6 +275,25 @@ pub struct Disk {
     /// `d_devstat`, or its driver's.
     device_stat: Option<Arc<Stat>>,
     target: Target,
+    /// A file system has it mounted: see [`MountClaim`].
+    mounted: core::sync::atomic::AtomicBool,
+}
+
+/// A disk held for one mounted file system, until it is dropped. Two
+/// mounts of one disk would each cache and rewrite the same blocks and
+/// undo each other's changes, so a second claim is refused, for reading
+/// too, as `ffs_mountfs`, `mountmsdosfs` and `iso_mountfs` claim the
+/// device's `si_mountpt` and fail with `EBUSY`
+/// (sys/fs/msdosfs/msdosfs_vfsops.c).
+#[derive(Debug)]
+pub struct MountClaim(Arc<Disk>);
+
+impl Drop for MountClaim {
+    fn drop(&mut self) {
+        self.0
+            .mounted
+            .store(false, core::sync::atomic::Ordering::Release);
+    }
 }
 
 /// The serial number of the next disk or partition made.
@@ -339,6 +358,16 @@ pub fn reserve_unit(name: &'static str, unit: u32) -> bool {
 }
 
 impl Disk {
+    /// Claims the disk for a mount, or nothing if it has one.
+    #[must_use]
+    pub fn claim_for_mount(self: &Arc<Self>) -> Option<MountClaim> {
+        use core::sync::atomic::Ordering;
+        self.mounted
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .ok()
+            .map(|_| MountClaim(Arc::clone(self)))
+    }
+
     /// Its name (`vtbd0`, `vtbd0p1`).
     #[must_use]
     pub fn name(&self) -> &str {
@@ -994,6 +1023,7 @@ fn new_partition(disk: &Arc<Disk>, e: &geom::table::Entry, batch: u64) -> Arc<Di
         description: SpinLock::new(Description::default()),
         provider_stat: devstat::for_provider(serial),
         device_stat: None,
+        mounted: core::sync::atomic::AtomicBool::new(false),
         target: Target::Partition {
             parent: Arc::clone(disk),
             first: e.start * u64::from(disk.sector_size),
@@ -1260,6 +1290,7 @@ pub fn publish(s: &Sleepable, info: DiskInfo, queues: Arc<dyn DiskQueues>) -> Ar
         table: SpinLock::new(None),
         description: SpinLock::new(Description::default()),
         provider_stat: devstat::for_provider(serial),
+        mounted: core::sync::atomic::AtomicBool::new(false),
         device_stat: Stat::device(
             info.name,
             info.unit,

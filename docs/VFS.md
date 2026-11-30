@@ -486,6 +486,11 @@ listings of it were made, and `ls -aliRnT` and `md5 -r` must print what FreeBSD'
   root made read-write has them (`MNT_SOFTDEP` shows only while read-write).
 - At power-off every file system is unmounted, the root last, forcibly (FreeBSD's
   `vfs_unmountall`), so a read-write UFS2 root is left clean.
+- A disk has at most one mount, read-only ones included: a second, under any of the disk's names,
+  fails with `EBUSY`, as FreeBSD's file systems claim the device's `si_mountpt`
+  (`Disk::claim_for_mount`). Two mounts would each cache the same blocks and undo each other's
+  writes. On the Orange Pi (2026-11-30) a second `mount_msdosfs` of the mounted ESP left it with
+  a broken cluster chain and lost clusters.
 - A mount is busy while lookups cross it. `unmount` without `MNT_FORCE` fails with `EBUSY` while
   vnodes are in use. With `MNT_FORCE`, it dooms them.
 

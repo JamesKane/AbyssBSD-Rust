@@ -2,6 +2,7 @@
 //! A disk as a buffer cache's block device: synchronous transfers that
 //! sleep on the request's completion (docs/VFS.md §8.2).
 
+use abi::errno::Errno;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -169,6 +170,8 @@ pub(crate) fn cache(disk: Arc<storage::Disk>, limits: Limits) -> BufCache {
 /// A disk under a file system: metadata through a buffer cache, file data
 /// straight to the disk (the page cache holds it).
 pub(crate) struct DiskIo {
+    /// Held while the file system on the disk is mounted.
+    _claim: storage::disk::MountClaim,
     pub(crate) cache: BufCache,
     pub(crate) disk: Arc<storage::Disk>,
     /// With soft updates (UFS), the tracker its writes report to.
@@ -183,15 +186,18 @@ pub(crate) struct DiskIo {
 }
 
 impl DiskIo {
-    pub(crate) fn new(disk: Arc<storage::Disk>) -> Self {
-        Self {
+    /// The disk of a file system being mounted: `EBUSY` if it is mounted.
+    pub(crate) fn new(disk: Arc<storage::Disk>) -> Result<Self, Errno> {
+        let claim = disk.claim_for_mount().ok_or(Errno::EBUSY)?;
+        Ok(Self {
+            _claim: claim,
             cache: cache(Arc::clone(&disk), limits()),
             disk,
             deps: sync::Once::new(),
             groups_hashed: AtomicBool::new(false),
             gone: sync::Once::new(),
             failed_async: Arc::new(AtomicBool::new(false)),
-        }
+        })
     }
 
     /// Whether a write started without waiting has failed.

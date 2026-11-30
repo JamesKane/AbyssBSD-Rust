@@ -104,7 +104,7 @@ impl Cd9660Fs {
         opts: &Options,
     ) -> Result<Self, Errno> {
         let sector = disk.sector_size();
-        let io = DiskIo::new(disk);
+        let io = DiskIo::new(disk)?;
         let vol = Volume::open(&io, s, sector, opts).map_err(errno)?;
         Ok(Self {
             shared: Arc::new(Shared {
