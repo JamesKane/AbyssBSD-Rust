@@ -4,7 +4,8 @@
  * jail: checks jails from user mode (as root). jail_set(2) creates a jail
  * that must persist or be entered, names it, refuses a second of the same
  * name and a parameter it does not know (saying so in "errmsg"), and
- * jail_get(2) reads its parameters back. A process attached to it is
+ * jail_get(2) reads its parameters back. Processes that change different
+ * "meta" keys at once lose none of each other's changes. A process attached to it is
  * rooted and working at its path, sees itself as jailed, sees only the
  * jail's processes, has a hostname of the jail's own, may not lower its
  * securelevel or make jails below it, and keeps its jail alive; once it
@@ -68,6 +69,72 @@ set(int flags, char *errmsg, size_t len, int n, ...)
 	iov[i + 1].iov_len = len;
 	errmsg[0] = '\0';
 	return (jail_set(iov, i + 2, flags));
+}
+
+#define	WRITERS	4
+#define	WRITES	2000
+/* Other keys, so that each change copies and rewrites a few KiB. */
+#define	FILLERS	64
+
+/*
+ * Rewrites the jail's meta key "k<w>" again and again: no one else writes
+ * it, so each value must be there when read back.
+ */
+static int
+writer(int jid, int w)
+{
+	char key[16], value[16], got[64], id[16], err[256];
+	int i;
+
+	snprintf(key, sizeof(key), "meta.k%d", w);
+	snprintf(id, sizeof(id), "%d", jid);
+	for (i = 0; i < WRITES; i++) {
+		snprintf(value, sizeof(value), "%d", i);
+		if (set(JAIL_UPDATE, err, sizeof(err), 2, "jid", &jid,
+		    sizeof(jid), key, value, strlen(value) + 1) != jid) {
+			printf("jail: writer %d: set %s: %s: %s\n", w, value,
+			    strerror(errno), err);
+			return (1);
+		}
+		got[0] = '\0';
+		if (jail_getv(0, "jid", id, key, got, NULL) != jid ||
+		    strcmp(got, value) != 0) {
+			printf("jail: writer %d: wrote %s=%s, read \"%s\" "
+			    "(%s)\n", w, key, value, got, jail_errmsg);
+			return (1);
+		}
+	}
+	return (0);
+}
+
+/* WRITERS processes writing the jail's metadata at once. */
+static void
+contended(int jid)
+{
+	char meta[FILLERS * 48], err[256];
+	pid_t pids[WRITERS];
+	size_t n = 0;
+	int i, status, w;
+
+	for (i = 0; i < FILLERS; i++)
+		n += snprintf(meta + n, sizeof(meta) - n,
+		    "%sfiller%02d=0123456789012345678901234567890123",
+		    i ? "\n" : "", i);
+	CHECK(set(JAIL_UPDATE, err, sizeof(err), 2, "jid", &jid, sizeof(jid),
+	    "meta", meta, n + 1) == jid, "%s: %s", strerror(errno), err);
+	fflush(stdout);
+	for (w = 0; w < WRITERS; w++) {
+		pids[w] = fork();
+		if (pids[w] == 0) {
+			status = writer(jid, w);
+			fflush(stdout);
+			_exit(status);
+		}
+	}
+	for (w = 0; w < WRITERS; w++)
+		CHECK(waitpid(pids[w], &status, 0) == pids[w] &&
+		    WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "writer %d: status %#x", w, status);
 }
 
 /* An integer sysctl. */
@@ -207,6 +274,9 @@ main(void)
 	    strcmp(buf, hostname) == 0, "host's hostname %s", buf);
 	CHECK(jail_getv(0, "name", name, "host.hostname", buf, NULL) == jid &&
 	    strcmp(buf, "renamed") == 0, "%s: %s", jail_errmsg, buf);
+
+	/* Metadata written from several processes at once. */
+	contended(jid);
 
 	/* jail_remove ends it, and what runs in it. */
 	fflush(stdout);
