@@ -942,8 +942,10 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
   trap.
 - **Compute:** eight kernel queues on the first micro engine (pipe `n mod 4`, queue `n div 4`, doorbell dword
   `6 + 2n`) mapped in one KIQ submission (`SET_RESOURCES` mask `0x03030303`); each answers a test write at start.
-  The interface offers four slots (09 section 3.2); each context's slot is bound at its first submission to the
-  less loaded of queues `s` and `s + 4` and stays there, so a context's fence values keep the order of one ring.
+  The interface offers four slots (09 section 3.2); slot `s` is queue `s`, so a context's fence values keep the
+  order of one ring. Queues 4 to 7, each the second on a pipe, are mapped but given to no client: a job on
+  queue 4 did not finish while queue 0 was busy too (its ring read to the end, its fence never written), so two
+  GPU clients hung each other and under Sway the GPU stopped taking work. The cause is not known.
   A compute job's handle carries its queue in the high half. The job is the graphics frame without the
   parser-only items, with the address-space switch on the ring's own invalidation engine (`4 + n`).
 - **Fence interrupts:** `CP_INT_CNTL_RING0` time-stamp enable (bit 26) is set when the ring starts; the handler

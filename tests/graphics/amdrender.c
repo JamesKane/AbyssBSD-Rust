@@ -126,7 +126,8 @@ int main(int argc, char **argv)
 		       (unsigned long long)*(uint64_t *)&ccs, (unsigned long long)cw.handle, got, 0xc0ffee00 + ring);
 		bad |= got != 0xc0ffee00 + ring;
 	}
-	/* A second context's compute slot 0 is bound to the other queue behind it (queue 4). */
+	/* A second context's compute slot 0 shares queue 0 with the first: clients are not
+	 * given a pipe's second queue. */
 	struct ctx c2 = { .op = 1 };
 	if (ioctl(fd, CMD(0x02, struct ctx), &c2) < 0) { perror("CTX alloc 2"); return 1; }
 	{
@@ -143,9 +144,9 @@ int main(int argc, char **argv)
 		struct wait cw = { .handle = handle, .timeout = 2000000000ull, .ip = 1, .ring = 0, .ctx = *(uint32_t *)&c2 };
 		if (ioctl(fd, CMD(0x09, struct wait), &cw) < 0) { perror("WAIT_CS (compute, context 2)"); return 1; }
 		uint32_t got = ((volatile uint32_t *)map[1])[64 / 4];
-		printf("compute slot 0, second context: queue %llu (want 4), written %#x\n",
+		printf("compute slot 0, second context: queue %llu (want 0), written %#x\n",
 		       (unsigned long long)(handle >> 32), got);
-		bad |= (handle >> 32) != 4 || got != 0xfeed0004;
+		bad |= (handle >> 32) != 0 || got != 0xfeed0004;
 	}
 	return bad ? 2 : 0;
 }

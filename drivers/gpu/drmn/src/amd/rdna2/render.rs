@@ -98,11 +98,24 @@ const COMPUTE_RINGS: u32 = 4;
 /// The hardware queues behind them.
 const COMPUTE_QUEUES: usize = 8;
 
+/// The queues clients are given: the first on each pipe (queue `n` is on pipe
+/// `n mod 4`). Queues 4 to 7 are each the second on a pipe, and a job there
+/// does not finish when the pipe's first queue is busy too: on the X870E two
+/// clients, on queues 0 and 4, had a job on queue 4 miss the two-second limit
+/// within seconds, its ring read to the end and its fence never written.
+/// Under a compositor the resets went on until every submission was refused.
+/// The cause is not known: giving the queues their time slice and giving
+/// queue 0 no priority each left it as it was. Until it is, clients share the
+/// first queues.
+const CLIENT_QUEUES: usize = 4;
+
 /// The queue a context's slot is bound to when it first submits: of the two
-/// behind the slot (`slot` and `slot + 4`) the one with fewer contexts bound,
-/// the first on a tie. A context keeps its queue, so its fences stay in the
-/// order of one ring. `queues` is how many answered their start-up test.
+/// behind the slot (`slot` and `slot + 4`, when clients are given both) the
+/// one with fewer contexts bound, the first on a tie. A context keeps its
+/// queue, so its fences stay in the order of one ring. `queues` is how many
+/// answered their start-up test.
 fn choose_queue(slot: u8, bound: &[u32; COMPUTE_QUEUES], queues: usize) -> u8 {
+    let queues = queues.min(CLIENT_QUEUES);
     let (a, b) = (slot, slot + 4);
     if usize::from(b) < queues && bound[usize::from(b)] < bound[usize::from(a)] {
         b
@@ -1898,21 +1911,13 @@ mod tests {
     }
 
     #[test]
-    fn a_contexts_slot_goes_to_the_less_loaded_of_its_two_queues() {
+    fn no_client_is_given_a_pipes_second_queue() {
         let mut bound = [0u32; COMPUTE_QUEUES];
-        // Nothing bound: the first of the pair.
-        assert_eq!(choose_queue(1, &bound, 8), 1);
-        bound[1] = 1;
-        // The first is loaded: the second, four above.
-        assert_eq!(choose_queue(1, &bound, 8), 5);
-        bound[5] = 1;
-        assert_eq!(choose_queue(1, &bound, 8), 1);
-        // Other slots are not affected by it.
-        assert_eq!(choose_queue(2, &bound, 8), 2);
-        // Only the queues that answered their test are used.
-        assert_eq!(choose_queue(1, &bound, 4), 1);
+        // However loaded a slot's queue is, and with all eight answering.
         bound[1] = 5;
-        assert_eq!(choose_queue(1, &bound, 4), 1);
+        for slot in 0..4 {
+            assert_eq!(choose_queue(slot, &bound, 8), slot);
+        }
     }
 
     #[test]
