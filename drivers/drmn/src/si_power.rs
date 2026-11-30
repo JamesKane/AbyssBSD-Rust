@@ -9,8 +9,14 @@
 //!   nothing but the power controller's index register; 1 to 5 makes the
 //!   checks and then the steps up to that one (golden settings, memory
 //!   engine, set up, enable, first switch). One run that writes per boot.
+//! - `dev.drmn.N.si_allow_display` (write 1 or 0): whether a run may be made
+//!   on a GPU that shows a picture; 0 unless written.
 //! - `dev.drmn.N.si_shutdown` (write 1): shut power management down.
 //! - `dev.drmn.N.si_state` (read-only): where this GPU's has got to.
+//!
+//! While power management runs, a thread of its own watches the GPU's
+//! temperature every second, and the Mac's power limit as soon as `asmc` says
+//! it changed.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -21,10 +27,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use abi::errno::Errno;
 use amdgpu::regs::Window;
-use amdgpu::si::bring_up::{self, Event, Files, Machine, Power, Step};
+use amdgpu::si::bring_up::{self, Event, Files, Machine, Pictures, Power, Step};
 use amdgpu::si::dpm::RegisterIo;
 use amdgpu::si::firmware::file;
-use sched::Sleepable;
+use sched::{Sleepable, WaitQueue};
 use sync::SpinLock;
 use vgapci::Aperture;
 
@@ -32,6 +38,13 @@ use vgapci::Aperture;
 /// terminal draws later than the line is printed) and any listener before
 /// the step is made: a hang then has its step named.
 const BEFORE_A_STEP_NS: u64 = 1_000_000_000;
+
+/// How often the watching looks at the temperature.
+const WATCH_EVERY_NS: u64 = 1_000_000_000;
+/// How long a shutdown waits for whoever has the state, in waits of
+/// [`WAIT_NS`]: longer than a whole run with its pauses.
+const WAITS: u32 = 3_000;
+const WAIT_NS: u64 = 10_000_000;
 
 /// Where the controller's and the memory engine's firmware are read from.
 const FIRMWARE_DIRECTORY: &str = "/lib/firmware/amdgpu";
@@ -54,9 +67,18 @@ impl Window for Writing<'_> {
 pub(crate) struct SiPower {
     aperture: Weak<Aperture>,
     name: String,
-    /// A run or a shutdown has the state out.
+    /// A run, a look or a shutdown has the state out.
     busy: AtomicBool,
     state: SpinLock<Power>,
+    /// The state in words, as it was last put back.
+    words: SpinLock<Arc<str>>,
+    /// Runs on a GPU with a picture are allowed.
+    allow_display: AtomicBool,
+    /// The driver is stopping: the watching ends.
+    stopping: AtomicBool,
+    /// The Mac's limit changed: the watching looks at once.
+    limit_changed: AtomicBool,
+    wake: WaitQueue,
 }
 
 impl core::fmt::Debug for SiPower {
@@ -74,6 +96,11 @@ impl SiPower {
             name,
             busy: AtomicBool::new(false),
             state: SpinLock::new(Power::default()),
+            words: SpinLock::new(describe(&Power::default()).into()),
+            allow_display: AtomicBool::new(false),
+            stopping: AtomicBool::new(false),
+            limit_changed: AtomicBool::new(false),
+            wake: WaitQueue::new(),
         }
     }
 
@@ -89,9 +116,28 @@ impl SiPower {
         Some(core::mem::take(&mut *self.state.lock()))
     }
 
+    /// [`SiPower::take`], waiting for whoever has it, for a bounded time.
+    fn take_waiting(&self, s: &Sleepable) -> Option<Power> {
+        for _ in 0..WAITS {
+            if let Some(power) = self.take() {
+                return Some(power);
+            }
+            self.sleep(s, WAIT_NS);
+        }
+        self.take()
+    }
+
     fn put(&self, power: Power) {
+        // Put into words before the locks: that allocates.
+        let words: Arc<str> = describe(&power).into();
+        *self.words.lock() = words;
         *self.state.lock() = power;
         self.busy.store(false, Ordering::Release);
+    }
+
+    fn sleep(&self, s: &Sleepable, ns: u64) {
+        let queue = WaitQueue::new();
+        bus::manager().wait_timeout(s, &queue, &mut || false, ns);
     }
 
     /// Runs `work` with the machine over this GPU's registers.
@@ -103,12 +149,12 @@ impl SiPower {
     ) {
         let registers = Writing(gpu);
         let delay = |us| bus::manager().delay_us(us);
+        let now = || sched::now_ns() / 1000;
         let bios = bring_up::bios_registers(&registers, &delay);
-        let queue = sched::WaitQueue::new();
         let report = |event| {
             self.log(format_args!("power: {event:?}"));
             if matches!(event, Event::Before(_)) {
-                bus::manager().wait_timeout(s, &queue, &mut || false, BEFORE_A_STEP_NS);
+                self.sleep(s, BEFORE_A_STEP_NS);
             }
         };
         work(&Machine {
@@ -116,6 +162,7 @@ impl SiPower {
             bios: &bios,
             link_status: crate::si::link_status(gpu),
             delay_us: &delay,
+            now_us: &now,
             report: &report,
         });
     }
@@ -152,13 +199,21 @@ impl SiPower {
             return;
         };
         self.log(format_args!("power: checking, then steps up to {last:?}"));
+        // Relaxed: a setting, read once for the run.
+        let pictures = if self.allow_display.load(Ordering::Relaxed) {
+            Pictures::Allowed
+        } else {
+            Pictures::Refused
+        };
         let mut wrote = false;
-        self.with_machine(s, &gpu, |machine| match power.start(machine, files, last) {
-            Ok(()) => {
-                wrote = last.is_some();
-                self.log(format_args!("power: finished: {}", describe(power)));
+        self.with_machine(s, &gpu, |machine| {
+            match power.start(machine, files, last, pictures) {
+                Ok(()) => {
+                    wrote = last.is_some();
+                    self.log(format_args!("power: finished: {}", describe(power)));
+                }
+                Err(refusal) => self.log(format_args!("power: refused: {refusal:?}")),
             }
-            Err(refusal) => self.log(format_args!("power: refused: {refusal:?}")),
         });
         // What the run left, to compare with what attach found.
         if wrote {
@@ -177,14 +232,18 @@ impl SiPower {
             n => Some(Step::from_number(n).ok_or(Errno::EINVAL)?),
         };
         let power = self.take().ok_or(Errno::EBUSY)?;
-        self.on_a_thread(power, move |me, s, power| me.run(s, power, last))
+        self.on_a_thread(power, move |me, s, power| {
+            me.run(s, power, last);
+            matches!(power, Power::Running(_))
+        })
     }
 
-    /// Does `work` on a new kernel thread with the state taken.
+    /// Does `work` on a new kernel thread with the state taken. If it says
+    /// so, the thread then watches over power management.
     fn on_a_thread(
         self: &Arc<Self>,
         power: Power,
-        work: impl FnOnce(&Self, &Sleepable, &mut Power) + Send + 'static,
+        work: impl FnOnce(&Self, &Sleepable, &mut Power) -> bool + Send + 'static,
     ) -> Result<(), Errno> {
         // The state goes to the thread through a slot, so that it is not
         // lost if there is no thread.
@@ -193,17 +252,83 @@ impl SiPower {
         sched::spawn("si-power", sched::Priority::KERNEL, move |s| {
             let taken = theirs.lock().take();
             if let Some(mut power) = taken {
-                work(&me, s, &mut power);
+                let watch = work(&me, s, &mut power);
                 me.put(power);
+                if watch {
+                    me.watch(s);
+                }
             }
         })
         .map(|_| ())
         .map_err(|_| {
-            if let Some(power) = slot.lock().take() {
+            let unused = slot.lock().take();
+            if let Some(power) = unused {
                 self.put(power);
             }
             Errno::EAGAIN
         })
+    }
+
+    /// Watches over running power management: every second, and when `asmc`
+    /// says the Mac's limit changed. Ends when it no longer runs.
+    fn watch(self: &Arc<Self>, s: &Sleepable) {
+        // The listener only wakes this thread, which reads the limit itself:
+        // `asmc` calls it without a context to work in, and its first call,
+        // of the limit at registering, may arrive after a later change's.
+        let me = Arc::downgrade(self);
+        let listener: asmc::LimitFn = Arc::new(move |_| {
+            if let Some(me) = me.upgrade() {
+                me.limit_changed.store(true, Ordering::Release);
+                me.wake.wake_all();
+            }
+        });
+        asmc::on_platform_limit(Arc::clone(&listener));
+        self.log(format_args!("power: watching heat and the power limit"));
+        while !self.stopping.load(Ordering::Acquire) {
+            // Whoever else has the state is soon done: look again later.
+            if let Some(mut power) = self.take() {
+                let running = self.look(s, &mut power);
+                self.put(power);
+                if !running {
+                    break;
+                }
+            }
+            bus::manager().wait_timeout(
+                s,
+                &self.wake,
+                &mut || {
+                    self.limit_changed.swap(false, Ordering::AcqRel)
+                        || self.stopping.load(Ordering::Acquire)
+                },
+                WATCH_EVERY_NS,
+            );
+        }
+        asmc::off_platform_limit(&listener);
+        self.log(format_args!("power: no longer watching"));
+    }
+
+    /// One look. Whether power management still runs.
+    fn look(&self, s: &Sleepable, power: &mut Power) -> bool {
+        let Some(gpu) = self.aperture.upgrade() else {
+            return false;
+        };
+        let mut looked = None;
+        self.with_machine(s, &gpu, |machine| {
+            looked = power.supervise(machine, asmc::platform_limit());
+        });
+        match looked {
+            Some(Ok(look)) if look.gpu_heat.is_some() || look.platform_limit.is_some() => {
+                self.log(format_args!("power: {look:?}"));
+                let log = |args: core::fmt::Arguments<'_>| self.log(args);
+                crate::si::log_sensors(&gpu, &log);
+            }
+            Some(Err(e)) => self.log(format_args!(
+                "power: watching failed: {e:?}: {}",
+                describe(power)
+            )),
+            _ => {}
+        }
+        matches!(power, Power::Running(_))
     }
 
     fn shut_down_taken(&self, s: &Sleepable, power: &mut Power) {
@@ -219,27 +344,22 @@ impl SiPower {
         self.log(format_args!("power: {}", describe(power)));
     }
 
-    /// The driver's stop, at a shutdown, a reboot or a detach: shuts down
-    /// only what a run here started.
+    /// The driver's stop, at a shutdown, a reboot or a detach: ends the
+    /// watching, waits for whoever has the state, and shuts down only what a
+    /// run here started.
     pub(crate) fn stop(&self, s: &Sleepable) {
-        let Some(mut power) = self.take() else {
-            self.log(format_args!(
-                "power: a run is in progress; not shut down: power off"
-            ));
+        self.stopping.store(true, Ordering::Release);
+        self.wake.wake_all();
+        let Some(mut power) = self.take_waiting(s) else {
+            self.log(format_args!("power: still busy; not shut down: power off"));
             return;
         };
         self.shut_down_taken(s, &mut power);
         self.put(power);
     }
 
-    fn state(&self) -> String {
-        // Taken, not locked, while it is put into words, which allocates.
-        let Some(power) = self.take() else {
-            return "a run is in progress".into();
-        };
-        let words = describe(&power);
-        self.put(power);
-        words
+    fn state(&self) -> Arc<str> {
+        Arc::clone(&self.words.lock())
     }
 }
 
@@ -250,6 +370,9 @@ fn describe(power: &Power) -> String {
         Power::Running(_) => "running".into(),
         Power::Failed(failure) => alloc::format!("failed: {failure:?}; power off"),
         Power::ShutDown(Ok(())) => "shut down; power off".into(),
+        Power::Abandoned { error, shutdown } => {
+            alloc::format!("a switch failed ({error:?}), shut down ({shutdown:?}); power off")
+        }
         Power::ShutDown(Err(failures)) => {
             alloc::format!("shut down with failures: {failures:?}; power off")
         }
@@ -264,7 +387,12 @@ pub(crate) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, power: &Arc<Si
         sysctl::Number::Auto,
         "si_state",
         "Where this GPU's power management has got to",
-        sysctl::Value::Str(Box::new(move |out| out.push_str(&p.state()))),
+        sysctl::Value::Str(Box::new(move |out| {
+            if p.busy.load(Ordering::Acquire) {
+                out.push_str("busy; last: ");
+            }
+            out.push_str(&p.state());
+        })),
     );
     if !crate::debug_enabled() {
         return;
@@ -278,14 +406,42 @@ pub(crate) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, power: &Arc<Si
         move |n| p.request(n),
     );
     let p = Arc::clone(power);
+    crate::control::trigger_with(
+        t,
+        node,
+        "si_allow_display",
+        "Write 1 to allow runs on a GPU showing a picture (the memory is retrained under it)",
+        move |n| {
+            let allow = match n {
+                0 => false,
+                1 => true,
+                _ => return Err(Errno::EINVAL),
+            };
+            // Relaxed: a setting, read once by each run.
+            p.allow_display.store(allow, Ordering::Relaxed);
+            Ok(())
+        },
+    );
+    let p = Arc::clone(power);
     crate::control::trigger(
         t,
         node,
         "si_shutdown",
         "Write 1 to shut power management down",
         move || {
-            let power = p.take().ok_or(Errno::EBUSY)?;
-            p.on_a_thread(power, |me, s, power| me.shut_down_taken(s, power))
+            // On a thread, which can wait for a look in progress.
+            let me = Arc::clone(&p);
+            sched::spawn("si-shutdown", sched::Priority::KERNEL, move |s| {
+                match me.take_waiting(s) {
+                    Some(mut power) => {
+                        me.shut_down_taken(s, &mut power);
+                        me.put(power);
+                    }
+                    None => me.log(format_args!("power: still busy; not shut down")),
+                }
+            })
+            .map(|_| ())
+            .map_err(|_| Errno::EAGAIN)
         },
     );
 }

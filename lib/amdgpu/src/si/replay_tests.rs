@@ -21,7 +21,9 @@
 //!   where the sensor reads interrupted it;
 //! - the logging patch's own snapshot;
 //! - the firmware's words, which the trace left out: they must be the file's;
-//! - two reads by another thread, of sensors (see [`SENSOR_READS`]);
+//! - two reads by another thread, of sensors (see [`SENSOR_READS`]), and the
+//!   temperature the watching reads at the limit's changes, answered cool
+//!   without a line;
 //! - the video BIOS timing table's own accesses, which are not in the trace:
 //!   they run on a register file seeded with the GPU's values and changed by
 //!   every traced write, and what is then read back must be what the machine
@@ -46,7 +48,9 @@ use super::policy::Plan;
 use super::powerplay::PowerPlay;
 use super::smc::reg;
 use super::state::Board;
+use super::survey;
 use super::tables::VoltageTables;
+use super::thermal::Watch;
 use super::voltage::{LeakageVoltages, Millivolts};
 use super::voltage_objects::VoltageObjects;
 use crate::atom;
@@ -73,6 +77,10 @@ const SENSOR_READS: [u32; 2] = [0x1e6, 0x1c5];
 /// A state's class: for the video decoder
 /// (`ATOM_PPLIB_CLASSIFICATION_UVDSTATE`).
 const CLASS_VIDEO_DECODE: u16 = 0x0400;
+
+/// The temperature register's answer to the watching: 55 degrees, as the
+/// Mac's GPUs read about the limit's test.
+const COOL: u32 = 55 << 9;
 
 /// The memory's burst time, which the running controller changes too.
 const BURST_TIME: u32 = 0xa02;
@@ -306,6 +314,11 @@ impl Window for Replay {
                 other => panic!("at trace line {seq}: read indirect {at:#x}, not {other:x?}"),
             }
         }
+        // A sensor the watching reads itself: the trace has such reads from
+        // another thread only. It is answered cool, and takes no line.
+        if index == survey::TEMPERATURE {
+            return COOL;
+        }
         if let Some(value) = self
             .unlogged_last(offset)
             .or_else(|| self.lost_to_the_sensors(offset))
@@ -387,10 +400,15 @@ impl Gpu<'_, '_> {
             .unwrap()
     }
 
-    fn limit(&mut self, on: bool) -> Change {
-        self.design
-            .platform_limit_changed(self.hardware, &mut self.running, on)
-            .unwrap()
+    /// The Mac's limit now `on`, said by the watching: the change it led to.
+    fn limit(&mut self, watch: &mut Watch, on: bool) -> Change {
+        let look = watch
+            .look(self.design, self.hardware, &mut self.running, on)
+            .unwrap();
+        assert_eq!(look.gpu_heat, None, "bus {}: cool", self.bus);
+        let (said, change) = look.platform_limit.unwrap();
+        assert_eq!(said, on);
+        change
     }
 
     /// A change that must switch: whether to the lowest level only.
@@ -567,9 +585,10 @@ fn power_management_replays_the_machines_trace() {
         if with_limit {
             // The limit alone changes: the displays are as last said, and
             // each switch names bus 6's monitor.
+            let mut watch = Watch::default();
             for on in [true, false] {
                 replay.reseed(BURST_TIME);
-                let change = gpu.limit(on);
+                let change = gpu.limit(&mut watch, on);
                 assert_eq!(gpu.switched(change), on, "bus {bus}");
             }
         }

@@ -23,6 +23,7 @@ pub mod activity;
 pub mod arbitration;
 pub mod bring_up;
 pub mod clocks;
+pub mod display;
 pub mod dpm;
 pub mod estimation;
 pub mod firmware;
@@ -39,6 +40,7 @@ pub mod smc;
 pub mod state;
 pub mod survey;
 pub mod tables;
+pub mod thermal;
 pub mod voltage;
 pub mod voltage_objects;
 

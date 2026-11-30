@@ -11,6 +11,7 @@ edid = { path = "../../lib/edid" }
 abi = { path = "../../lib/abi" }
 bus = { path = "../../sys/bus" }
 amd-kms = { path = "../amd-kms" }
+asmc = { path = "../asmc" }
 amdgpu = { path = "../../lib/amdgpu" }
 drm = { path = "../../sys/drm" }
 irq = { path = "../../sys/irq" }

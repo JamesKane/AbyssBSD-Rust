@@ -10,11 +10,15 @@
 //! another, and after a warm reboot, which forgets it, the checks refuse a
 //! GPU that is not as it was at power on. So after a failure, a stop partway
 //! or a shutdown, only a power cycle starts again.
+//!
+//! While power management runs, [`Power::supervise`] is to be called every
+//! so often, and when the Mac's power limit changes.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::clocks::{ClockRegisters, Clocks};
+use super::display;
 use super::dpm::{self, Design, Hardware, Heads, RegisterIo, Running};
 use super::firmware;
 use super::firmware_info::BootDefaults;
@@ -26,6 +30,7 @@ use super::smc::Controller;
 use super::state::{self, Board};
 use super::survey::{self, Engines};
 use super::tables::VoltageTables;
+use super::thermal::{Look, Watch};
 use super::voltage::{LeakageVoltages, Millivolts};
 use super::voltage_objects::VoltageObjects;
 use super::{Presence, is_gddr5, pcie_speed_from_status};
@@ -38,12 +43,8 @@ mod reg {
     pub(super) const MEMORY_MISC: u32 = 0xa80;
     /// `IH_CNTL`, whose bit 0 lets the GPU raise interrupts.
     pub(super) const INTERRUPT_CONTROL: u32 = 0xf86;
-    /// The first display controller's `CRTC_CONTROL`.
-    pub(super) const DISPLAY_CONTROL: u32 = 0x1b9c;
 }
 
-/// The master enable, and what the controller says it is doing.
-const DISPLAY_ON: u32 = (1 << 0) | (1 << 16);
 /// The link speed the machine's tables were made at: 8 GT/s.
 const LINK_8_GT: u8 = 2;
 
@@ -58,7 +59,8 @@ pub enum Step {
     SetUp,
     /// Power management started.
     Enable,
-    /// The first switch, with no display, and the thermal range again.
+    /// The first switch, with no display, the thermal range again, then the
+    /// displays there are.
     FirstSwitch,
 }
 
@@ -103,8 +105,9 @@ pub enum Refusal {
     /// The interrupt ring or the GPU's interrupts are on, and nothing here
     /// handles one.
     InterruptsOn,
-    /// Display controllers are on, a bit each: what they show is not read
-    /// yet, and training the memory might disturb it.
+    /// Display controllers are on, a bit each, and runs on a GPU with a
+    /// picture were not allowed: nothing has shown that training the memory
+    /// leaves the picture alone.
     DisplaysOn(u32),
     MemoryEngine(memory_engine::Error),
     /// Someone else's power management runs.
@@ -128,9 +131,22 @@ pub struct Files {
     pub memory: Vec<u8>,
 }
 
+/// Whether a run may be made on a GPU that is scanning out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pictures {
+    /// Refuse one.
+    #[default]
+    Refused,
+    /// Run on it: asked for, since the memory is trained under the picture.
+    Allowed,
+}
+
 /// What a run goes through, for the caller's log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
+    /// What the displays were found to be, with any on (a blank of 0 could
+    /// not be measured). Said before the checks after it can refuse.
+    Displays(Heads),
     /// Every check passed.
     Checked,
     /// A step is about to be made.
@@ -150,6 +166,8 @@ pub struct Machine<'a, B: atom::Io> {
     /// The PCI Express capability's link status register.
     pub link_status: Option<u16>,
     pub delay_us: &'a dyn Fn(u64),
+    /// A clock that only goes forward, in microseconds.
+    pub now_us: &'a dyn Fn() -> u64,
     pub report: &'a dyn Fn(Event),
 }
 
@@ -192,6 +210,8 @@ struct Facts {
     board: Board,
     memory_module: u8,
     revision: u8,
+    /// The displays the checks found.
+    heads: Heads,
 }
 
 impl Facts {
@@ -232,6 +252,8 @@ pub enum StepError {
 pub struct Controlled {
     facts: Facts,
     running: Running,
+    /// What [`Power::supervise`] has said, once the first switch is made.
+    watch: Option<Watch>,
 }
 
 /// One GPU's power management since power on.
@@ -247,6 +269,12 @@ pub enum Power {
     Failed(Failure),
     /// Shut down: how it went.
     ShutDown(Result<(), Vec<dpm::Error>>),
+    /// A switch the watching asked for failed, and power management was shut
+    /// down: the failure, and how the shutting down went.
+    Abandoned {
+        error: dpm::Error,
+        shutdown: Result<(), Vec<dpm::Error>>,
+    },
 }
 
 impl Power {
@@ -263,16 +291,57 @@ impl Power {
         machine: &Machine<'_, B>,
         files: Files,
         last: Option<Step>,
+        pictures: Pictures,
     ) -> Result<(), Refusal> {
         if !matches!(self, Self::Untouched) {
             return Err(Refusal::AlreadyRun);
         }
-        let (facts, smc, mc) = check(machine, files)?;
+        let (facts, smc, mc) = check(machine, files, pictures)?;
         (machine.report)(Event::Checked);
         if let Some(last) = last {
             *self = run(machine, facts, &smc, &mc, last);
         }
         Ok(())
+    }
+
+    /// Looks at the GPU's temperature and tells power management of what has
+    /// changed in it or in the Mac's limit, `platform_limit` being the limit
+    /// now. `None`, and nothing read, unless power management runs and has
+    /// made its first switch. So a limit already on is applied at the first
+    /// look after it, as the reference does at the start.
+    ///
+    /// If a switch fails, the controller may be left halted, so power
+    /// management is shut down: [`Power::Abandoned`].
+    pub fn supervise<B: atom::Io>(
+        &mut self,
+        machine: &Machine<'_, B>,
+        platform_limit: bool,
+    ) -> Option<Result<Look, dpm::Error>> {
+        let Self::Running(controlled) = self else {
+            return None;
+        };
+        let Controlled {
+            facts,
+            running,
+            watch,
+        } = controlled.as_mut();
+        let watch = watch.as_mut()?;
+        let looked = match Clocks::new(&facts.image) {
+            Ok(clocks) => watch.look(
+                &facts.design(&clocks),
+                &machine.hardware(),
+                running,
+                platform_limit,
+            ),
+            Err(e) => Err(dpm::Error::Clocks(e)),
+        };
+        if let Err(error) = looked {
+            self.shut_down(machine);
+            if let Self::ShutDown(shutdown) = core::mem::take(self) {
+                *self = Self::Abandoned { error, shutdown };
+            }
+        }
+        Some(looked)
     }
 
     /// Shuts power management down if it runs; any other state is left as
@@ -281,7 +350,7 @@ impl Power {
         if let Self::Running(_) = self
             && let Self::Running(controlled) = core::mem::take(self)
         {
-            let Controlled { facts, running } = *controlled;
+            let Controlled { facts, running, .. } = *controlled;
             let outcome = match Clocks::new(&facts.image) {
                 Ok(clocks) => facts
                     .design(&clocks)
@@ -297,6 +366,7 @@ impl Power {
 fn check<B: atom::Io>(
     machine: &Machine<'_, B>,
     files: Files,
+    pictures: Pictures,
 ) -> Result<(Facts, Vec<u8>, Vec<u8>), Refusal> {
     match super::presence(machine.registers) {
         Presence::Silent => return Err(Refusal::Silent),
@@ -326,14 +396,13 @@ fn check<B: atom::Io>(
     if engines.interrupt_ring || machine.answer(reg::INTERRUPT_CONTROL)? & 1 != 0 {
         return Err(Refusal::InterruptsOn);
     }
-    let mut displays = 0;
-    for (i, offset) in survey::DISPLAY_OFFSETS.into_iter().enumerate() {
-        if machine.answer(reg::DISPLAY_CONTROL + offset)? & DISPLAY_ON != 0 {
-            displays |= 1 << i;
+    let heads = display::probe(machine.registers, machine.delay_us, machine.now_us)
+        .map_err(|display::Silent| Refusal::Silent)?;
+    if heads.controllers != 0 {
+        (machine.report)(Event::Displays(heads));
+        if pictures == Pictures::Refused {
+            return Err(Refusal::DisplaysOn(heads.controllers));
         }
-    }
-    if displays != 0 {
-        return Err(Refusal::DisplaysOn(displays));
     }
     memory_engine::check(machine.registers).map_err(Refusal::MemoryEngine)?;
     if Controller::new(machine.registers, machine.delay_us).is_running() {
@@ -381,6 +450,7 @@ fn check<B: atom::Io>(
             board,
             memory_module,
             revision,
+            heads,
         }
     };
     let clocks = Clocks::new(&facts.image).map_err(|_| Refusal::VideoBios("clock tables"))?;
@@ -463,7 +533,11 @@ fn run<B: atom::Io>(
     };
     if last == Step::Enable {
         // Started and not switched: it is running, and to be shut down.
-        return Power::Running(Box::new(Controlled { facts, running }));
+        return Power::Running(Box::new(Controlled {
+            facts,
+            running,
+            watch: None,
+        }));
     }
 
     before(Step::FirstSwitch);
@@ -472,17 +546,31 @@ fn run<B: atom::Io>(
             return failed(Step::FirstSwitch, StepError::VideoBios);
         };
         let design = facts.design(&clocks);
-        // No display controller is on: the checks saw to it.
+        // As the reference does it: the first switch with no display yet
+        // said, the thermal range again, and the displays after.
+        let heads = facts.heads;
         let switched = design
             .displays_changed(&hw, &mut running, Heads::default())
-            .and_then(|_| design.renew_thermal_range(&hw));
+            .and_then(|_| design.renew_thermal_range(&hw))
+            .and_then(|()| {
+                if heads.controllers == 0 {
+                    return Ok(());
+                }
+                design
+                    .displays_changed(&hw, &mut running, heads)
+                    .map(|_| ())
+            });
         match switched {
             Ok(()) => Ok(running),
             Err(e) => Err((e, design.disable(&hw, Some(running)))),
         }
     };
     match switched {
-        Ok(running) => Power::Running(Box::new(Controlled { facts, running })),
+        Ok(running) => Power::Running(Box::new(Controlled {
+            facts,
+            running,
+            watch: Some(Watch::default()),
+        })),
         Err((error, shutdown)) => Power::Failed(Failure {
             step: Step::FirstSwitch,
             error: StepError::PowerManagement(error),

@@ -2277,6 +2277,7 @@ each step before making it.
 | sysctl `dev.drmn.N.` | |
 |---|---|
 | `si_power` (write; needs `hw.drmn.debug`, on by default) | `0`: the checks alone. `1` to `5`: the checks, then the steps up to that one: golden settings, memory engine, set up, enable, first switch |
+| `si_allow_display` (write 1 or 0) | whether a run may be made on a GPU showing a picture (18.28); 0 unless written |
 | `si_shutdown` (write 1) | `Design::disable`, if a run left power management running |
 | `si_state` (read) | where this GPU has got to |
 
@@ -2289,9 +2290,10 @@ register, which asking whether the controller runs takes:
   run was made, but leaves the memory engine running;
 - the link at 8 GT/s, from the PCIe capability;
 - both interrupt enables off;
-- **every display controller off** (neither bit 0 nor bit 16 of `CRTC_CONTROL`). So the GPU with
-  the monitor (bus 6) is refused until the display probe exists. This also keeps the memory
-  retraining off a live picture, and makes the first switch's "no display" true;
+- **no display controller on** (bit 0 or bit 16 of `CRTC_CONTROL`), unless `si_allow_display`
+  says so. The displays are probed and logged first (18.28), so the checks alone measure the GPU
+  with the monitor (bus 6) while refusing it. The refusal keeps the memory retraining off a live
+  picture;
 - the memory engine's own checks (`memory_engine::check`);
 - no power controller running: the trigger never stops one it did not start;
 - the video BIOS read. Its leakage table runs against registers that give the leakage register and
@@ -2326,9 +2328,8 @@ to the thermal range.
 
 **Nothing here can run yet: AbyssBSD has not booted on the Mac Pro** ([MACPRO.md](MACPRO.md) MP4).
 The stick also needs `tahiti_smc.bin` and `tahiti_mc.bin` (AMD's firmware, not in this repository)
-in `/lib/firmware/amdgpu/`. **Not wired yet:** the Mac's power limit (`asmc`) and polling the GPU's
-temperature. The controller's own thermal protection is set up, but nothing here reacts to heat, so
-**runs are made on an idle machine.**
+in `/lib/firmware/amdgpu/`. Heat and the Mac's power limit are watched (18.28). None of that has run on hardware, so **the
+first runs are made on an idle machine.**
 
 **What a run logs.** Each step is named and then waited on for a second before it is made: the
 saved log buffer and serial port are written as a line is printed, but the screen's terminal draws
@@ -2354,11 +2355,73 @@ first time anything stays in that state.
 
 1. Power off. Boot AbyssBSD from the stick, and pass the survey comparison on the saved messages
    (18.17, 18.24).
-2. `sysctl dev.drmn.0.si_power=0`, and the same for `drmn.1`. The GPU with the monitor must refuse
-   with `DisplaysOn`; the other must pass with `Checked`. Any other refusal stops here.
+2. `sysctl dev.drmn.0.si_power=0`, and the same for `drmn.1`. The GPU with the monitor must say
+   what its display is (`Displays`, expected: controller 5, a bit mask of `32`, and a blank of
+   about 461 µs) and then refuse with `DisplaysOn`; the other must pass with `Checked`. Any other
+   refusal, or another blank, stops here.
 3. On the GPU without a display, one run per power-on, each from power off, until one finishes:
    `si_power=1` (golden), then `2` (memory engine), `3`, `4`, and `5` (first switch). Save the
-   messages after each.
+   messages after each. With `5`, the log says the watching has begun; at idle it should then say
+   nothing more.
 4. After step 4 or 5, `sysctl dev.drmn.N.si_shutdown=1`, and check `si_state`.
 5. Power off. Do not warm-boot into FreeBSD or macOS after a run.
+
+### 18.28 S2d: heat, the Mac's power limit and the displays (2026-11-29)
+
+**Watching** (`si::thermal`, `Power::supervise`). The reference reacts to the GPU's two thermal
+interrupts and, with the fork's change, to the Mac's limit. Nothing here handles the GPU's
+interrupts, so `drmn` runs a thread per running GPU that looks **every second**. `asmc`'s listener
+only wakes it, and the thread reads `asmc::platform_limit()` itself. `asmc` calls the listener
+without a context that could switch anything, and its first call, made at registering, may arrive
+after a later change's.
+
+The rule is the reference's (`amdgpu_dpm_thermal_work_handler`, the trip points of
+`si_thermal_set_temperature_range`):
+
+- hot from **120 °C** until below **90 °C**;
+- the same handler runs when the limit changes, and takes the temperature alone: at 90 °C or more
+  is hot, so **a limit lifted from a warm GPU leaves it held back** until it cools;
+- a sensor that reads all ones is taken for hot.
+
+Only what changes is said to power management, the GPU's heat before the limit, so that lifting
+the limit from a warm GPU does not for a moment allow every level. A limit already on is applied at
+the first look after the first switch, as `si_dpm_hw_init` does. A switch that fails while watching
+shuts power management down (`Abandoned`): it may leave the controller halted. A run stopped after
+`enable` is not watched. **Slower than the reference:** up to a second for heat, where it has an
+interrupt. The limit arrives as soon as `asmc` says it. The controller's own thermal protection is
+set up either way.
+
+**The display probe** (`si::display`) reads only. It gives the controllers that are on and the
+first one's vertical blank. The reference takes the blank from the mode it set. Nothing here set
+the mode, and the pixel clock is in none of the display controller's registers, so **the frames
+are timed:** the blank is its lines' share of a frame. Two runs of eight frames each are timed, the
+shorter is taken and rounded down, and they must agree to 0.5 %. A thread kept from looking can
+then only make the answer short or lost, never long. (With one run only, a stall of 20 ms gave
+471 µs for 461.) A blank that cannot be measured is **0**, which the policy treats as too short, so
+the memory's clock stays as it is. On the Mac's second GPU as the third capture's snapshot read it
+(2560 by 1440 in 1481 lines, at the 59.95 frames a second of a 241.5 MHz clock, which no register
+read gives), it finds controller 5 and **461 µs**, the reference's figure. That is 11 µs over the
+450 µs that decides whether the memory's clock may change, so **the first boot's `si_power=0` run
+should be compared with it.**
+
+**Runs on a GPU with a picture** are an opt-in (`si_allow_display`). With one, the start follows
+the machine's trace: the first switch with no display, the thermal range, then the displays found
+(on bus 6 the trace's later monitor update). **Still unverified, and the reason it is off:** the
+memory engine's loading retrains the memory under the live picture, which the reference did on this
+machine only after turning VGA access off. The firmware's picture is also on controller 5, while
+the reference had moved it to controller 0 by its first switch, so the slow clock's selection is
+written here where it was not traced (the model covers that write).
+
+**`stop` no longer skips a shutdown.** It ends the watching, waits for whoever has the state (up
+to 30 s), then shuts down. `si_state` reads the words last put back and takes nothing.
+
+**Checked:** the heat rule and the watching on the host (what is sent for each change, nothing
+when nothing changes, the order, a failed switch); the Mac's power limit toggle of the second
+capture, on both GPUs, now through the watching, with its temperature read answered at 55 °C; the
+probe against the reference's formula and against stalls. Said at every look, the replay and the
+model test fail; said in the other order, or with warm not hot at a change, the model test does.
+**Not checked:** `drmn`'s thread, listener and `stop` wait, and anything on hardware.
+
+**What is left of S2d needs the Mac booted:** the first run (18.27), then a GPU with its picture,
+and the measurements those give.
 

@@ -11,8 +11,8 @@ use core::cell::{Cell, RefCell};
 use std::boxed::Box;
 use std::vec::Vec;
 
-use super::bring_up::{Event, Failure, Files, Machine, Power, Refusal, Step, StepError};
-use super::dpm;
+use super::bring_up::{Event, Failure, Files, Machine, Pictures, Power, Refusal, Step, StepError};
+use super::dpm::{self, Heads};
 use super::dpm_tests::{Mac, Registers};
 use super::early_tests::{self, Line};
 use super::firmware;
@@ -81,6 +81,9 @@ struct Bench<'a> {
     bios: Registers,
     link: Cell<Option<u16>>,
     events: RefCell<Vec<Event>>,
+    /// Advances only as it is waited on.
+    now: Cell<u64>,
+    pictures: Cell<Pictures>,
 }
 
 impl<'a> Bench<'a> {
@@ -93,23 +96,28 @@ impl<'a> Bench<'a> {
             bios: Registers::default(),
             link: Cell::new(Some(LINK)),
             events: RefCell::default(),
+            now: Cell::new(0),
+            pictures: Cell::new(Pictures::Refused),
         }
     }
 
     fn with<T>(&self, run: impl FnOnce(&Machine<'_, Registers>) -> T) -> T {
-        let delay = |_| {};
+        let delay = |us| self.now.set(self.now.get() + us);
+        let now = || self.now.get();
         let report = |e| self.events.borrow_mut().push(e);
         run(&Machine {
             registers: &self.watched,
             bios: &self.bios,
             link_status: self.link.get(),
             delay_us: &delay,
+            now_us: &now,
             report: &report,
         })
     }
 
     fn start(&self, power: &mut Power, files: Files, last: Option<Step>) -> Result<(), Refusal> {
-        self.with(|m| power.start(m, files, last))
+        let pictures = self.pictures.get();
+        self.with(|m| power.start(m, files, last, pictures))
     }
 
     fn running(&self) -> bool {
@@ -170,7 +178,16 @@ fn every_refusal_comes_before_any_write() {
         assert_eq!(refused, Err(expected.clone()));
         assert_eq!(*bench.watched.writes.borrow(), [], "{expected:?}");
         assert!(matches!(power, Power::Untouched));
-        assert_eq!(*bench.events.borrow(), []);
+        // A refusal for a picture says first what the picture is; its frames
+        // do not advance on the model, so its blank is not measured.
+        let said = match expected {
+            Refusal::DisplaysOn(controllers) => std::vec![Event::Displays(Heads {
+                controllers,
+                blank_us: 0,
+            })],
+            _ => Vec::new(),
+        };
+        assert_eq!(*bench.events.borrow(), said);
     }
 }
 
@@ -433,16 +450,18 @@ fn the_function_makes_the_machines_accesses_in_order() {
         }
         assert_ne!(e, Event::ClocksChanged);
     };
+    let now = || 0;
     let machine = Machine {
         registers: &logged,
         bios: &table,
         link_status: Some(LINK),
         delay_us: &delay,
+        now_us: &now,
         report: &report,
     };
     let mut state = Power::default();
     state
-        .start(&machine, files, Some(Step::FirstSwitch))
+        .start(&machine, files, Some(Step::FirstSwitch), Pictures::Refused)
         .unwrap();
     assert!(matches!(state, Power::Running(_)), "{state:?}");
     // Each step used its part of the logs to the end: what follows the
@@ -487,17 +506,20 @@ fn clocks_that_change_before_set_up_are_said_and_used() {
         let delay = |_| {};
         let events = RefCell::new(Vec::new());
         let report = |e| events.borrow_mut().push(e);
+        let now = || 0;
         let registers: &dyn Window = if changes { &changing } else { &changing.0 };
         let machine = Machine {
             registers,
             bios: &bios,
             link_status: Some(LINK),
             delay_us: &delay,
+            now_us: &now,
             report: &report,
         };
         let mut power = Power::default();
+        let all = Some(Step::FirstSwitch);
         power
-            .start(&machine, files().unwrap(), Some(Step::FirstSwitch))
+            .start(&machine, files().unwrap(), all, Pictures::Refused)
             .unwrap();
         assert!(matches!(power, Power::Running(_)), "{power:?}");
         // The state table the controller was given, whose levels carry the
@@ -515,4 +537,142 @@ fn clocks_that_change_before_set_up_are_said_and_used() {
         .unwrap();
     assert_eq!(events[at - 1], Event::Before(Step::SetUp));
     assert_ne!(changed, unchanged);
+}
+
+/// Where the controller model keeps the temperature register.
+const TEMPERATURE: usize = 0x1c5 * 4;
+
+/// The messages sent since the last call.
+fn sent(model: &Model) -> Vec<u32> {
+    model
+        .trace
+        .borrow_mut()
+        .drain(..)
+        .filter_map(|e| match e {
+            super::smc_tests::Event::Message(m, _) => Some(m),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_picture_is_run_on_only_when_asked_and_is_said_after_the_first_switch() {
+    let Some(_) = files() else {
+        return;
+    };
+    let model = gpu();
+    model.write32(0x1b9c * 4, 1);
+    let bench = Bench::new(&model);
+    bench.pictures.set(Pictures::Allowed);
+    let mut power = Power::default();
+    let all = Some(Step::FirstSwitch);
+    assert_eq!(bench.start(&mut power, files().unwrap(), all), Ok(()));
+    assert!(matches!(power, Power::Running(_)), "{power:?}");
+    let found = Heads {
+        controllers: 1,
+        blank_us: 0,
+    };
+    assert_eq!(bench.events.borrow()[0], Event::Displays(found));
+    // No display at the first switch, then the one there is; its blank is
+    // unknown, so the levels change with it.
+    let notices: Vec<u32> = sent(&model)
+        .into_iter()
+        .filter(|m| [Message::NoDisplay as u32, Message::HasDisplay as u32].contains(m))
+        .collect();
+    assert_eq!(
+        notices,
+        [
+            Message::NoDisplay as u32,
+            Message::NoDisplay as u32,
+            Message::HasDisplay as u32
+        ]
+    );
+}
+
+#[test]
+fn watching_says_only_what_changes() {
+    let Some(_) = files() else {
+        return;
+    };
+    let model = gpu();
+    model.write32(TEMPERATURE, 0x7a3d);
+    let bench = Bench::new(&model);
+    let mut power = Power::default();
+    // Nothing to watch before a run.
+    assert_eq!(bench.with(|m| power.supervise(m, true)), None);
+    let all = Some(Step::FirstSwitch);
+    assert_eq!(bench.start(&mut power, files().unwrap(), all), Ok(()));
+    sent(&model);
+    let mut look = |limit| {
+        let look = bench.with(|m| power.supervise(m, limit)).unwrap().unwrap();
+        let said = (look.gpu_heat.map(|c| c.0), look.platform_limit.map(|c| c.0));
+        (said, sent(&model))
+    };
+    let set = |degrees: u32| model.write32(TEMPERATURE, degrees << 9);
+    // Cool, no limit: nothing is sent, look after look.
+    for _ in 0..3 {
+        assert_eq!(look(false), ((None, None), Vec::new()));
+    }
+    // The limit comes on while cool: only the limit is said.
+    assert_eq!(look(true).0, (None, Some(true)));
+    assert_eq!(look(true), ((None, None), Vec::new()));
+    // And goes while warm: the GPU is taken to be hot, so nothing rises.
+    set(95);
+    let (said, messages) = look(false);
+    assert_eq!(said, (Some(true), Some(false)));
+    assert!(!messages.contains(&(Message::SwitchToSoftwareState as u32)));
+    // It stays held back until below the low point.
+    set(90);
+    assert_eq!(look(false), ((None, None), Vec::new()));
+    set(89);
+    let (said, messages) = look(false);
+    assert_eq!(said, (Some(false), None));
+    assert!(messages.contains(&(Message::SwitchToSoftwareState as u32)));
+    // Hot of itself only at the high point.
+    set(119);
+    assert_eq!(look(false), ((None, None), Vec::new()));
+    set(120);
+    assert_eq!(look(false).0, (Some(true), None));
+    // No reading keeps it held back.
+    model.write32(TEMPERATURE, u32::MAX);
+    assert_eq!(look(false), ((None, None), Vec::new()));
+}
+
+#[test]
+fn a_switch_that_fails_while_watching_shuts_down() {
+    let Some(_) = files() else {
+        return;
+    };
+    let model = gpu();
+    let bench = Bench::new(&model);
+    let mut power = Power::default();
+    let all = Some(Step::FirstSwitch);
+    assert_eq!(bench.start(&mut power, files().unwrap(), all), Ok(()));
+    let refused = Message::SwitchToSoftwareState;
+    model.refuse.set(Some(refused as u32));
+    let looked = bench.with(|m| power.supervise(m, true));
+    let error = dpm::Error::Controller(smc::Error::Refused(refused, 0xff));
+    assert_eq!(looked, Some(Err(error)));
+    assert!(
+        matches!(&power, Power::Abandoned { error: e, shutdown: Ok(()) } if *e == error),
+        "{power:?}"
+    );
+    assert!(!bench.running());
+    // Nothing more is watched.
+    assert_eq!(bench.with(|m| power.supervise(m, false)), None);
+}
+
+#[test]
+fn a_run_stopped_before_the_first_switch_is_not_watched() {
+    let Some(_) = files() else {
+        return;
+    };
+    let model = gpu();
+    let bench = Bench::new(&model);
+    let mut power = Power::default();
+    let last = Some(Step::Enable);
+    assert_eq!(bench.start(&mut power, files().unwrap(), last), Ok(()));
+    sent(&model);
+    assert_eq!(bench.with(|m| power.supervise(m, true)), None);
+    assert_eq!(sent(&model), []);
 }
