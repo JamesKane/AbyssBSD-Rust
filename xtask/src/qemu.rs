@@ -259,8 +259,16 @@ pub(crate) fn cmd_run(mut args: Args) -> Result<()> {
         Some(p) => PathBuf::from(p),
         None => image::build(arch, opts, &cmdline)?,
     };
+    // bhyve has no user-mode network: its guest joins the build server's
+    // test bridge (docs/NETWORKING.md §15), by DHCP, and is reached there.
+    let net = match (net, vmm) {
+        (false, _) => None,
+        (true, Vmm::Qemu) => Some(Net::User { forwards }),
+        (true, Vmm::Bhyve) if forwards.is_empty() => Some(Net::Bridge(Tap::new()?)),
+        (true, Vmm::Bhyve) => return Err("--forward is QEMU's: bhyve guests are bridged".into()),
+    };
     let vm = Vm {
-        net: net.then_some(Net::User { forwards }),
+        net,
         smp,
         mem,
         gdb,
