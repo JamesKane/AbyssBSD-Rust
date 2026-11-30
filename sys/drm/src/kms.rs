@@ -6,7 +6,7 @@
 //! Display hardware is several drivers (GRAPHICS.md §7.2): each publishes
 //! a narrow trait for its object, and the aggregate that owns the card
 //! builds the graph with [`KmsBuilder`]. The core owns the state, checks
-//! it (`lib/kms-check`) and tells the objects to commit.
+//! it (`drivers/gpu/common/kms-check`) and tells the objects to commit.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;

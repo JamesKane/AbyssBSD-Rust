@@ -71,22 +71,22 @@ USB 2.0 and 3.2, HID 1.11 and its usage tables, T10 SAM/SPC/SBC and UAS-2, and v
 
 | Crate | Kind | Contents |
 |---|---|---|
-| `lib/xhci` | pure, host-tested, fuzzed | Register layouts, TRB types and encoding, rings (command, transfer, event; link TRBs, cycle state), input/device/endpoint/slot contexts in 32- and 64-byte forms, the event decoder |
-| `lib/usb` | pure, host-tested, fuzzed | Standard descriptors (device, configuration, interface, endpoint, SuperSpeed companion, BOS, string), standard requests, speeds and max-packet rules, route strings |
-| `lib/hid` | pure, host-tested, fuzzed | Report-descriptor parser into typed collections, report fields and usages; report extraction; the usage tables used (generic desktop, keyboard, buttons, LEDs); `hidmap`, usages mapped to evdev events by a driver's tables |
-| `lib/scsi` | pure, host-tested | CDBs, `INQUIRY`/`READ CAPACITY` data, fixed and descriptor sense data, BBB CBW/CSW, UAS IUs |
-| `lib/vtterm` | pure, host-tested, fuzzed | The terminal emulator: an ECMA-48 parser with `teken`'s xterm behavior, a screen of cells, scrollback, and a damage set |
+| `drivers/usb/xhci/hw` | pure, host-tested, fuzzed | Register layouts, TRB types and encoding, rings (command, transfer, event; link TRBs, cycle state), input/device/endpoint/slot contexts in 32- and 64-byte forms, the event decoder |
+| `lib/protocol/usb` | pure, host-tested, fuzzed | Standard descriptors (device, configuration, interface, endpoint, SuperSpeed companion, BOS, string), standard requests, speeds and max-packet rules, route strings |
+| `lib/protocol/hid` | pure, host-tested, fuzzed | Report-descriptor parser into typed collections, report fields and usages; report extraction; the usage tables used (generic desktop, keyboard, buttons, LEDs); `hidmap`, usages mapped to evdev events by a driver's tables |
+| `lib/protocol/scsi` | pure, host-tested | CDBs, `INQUIRY`/`READ CAPACITY` data, fixed and descriptor sense data, BBB CBW/CSW, UAS IUs |
+| `lib/protocol/vtterm` | pure, host-tested, fuzzed | The terminal emulator: an ECMA-48 parser with `teken`'s xterm behavior, a screen of cells, scrollback, and a damage set |
 | `sys/usb` | kernel | The USB bus: devices, endpoints and pipes, transfers, the explore thread, enumeration, hubs (root and external), `ugen` and `/dev/usb` |
 | `sys/hid` | kernel | `hidbus`: children by top-level collection, report routing, `hidraw`; `hidmap`'s kernel half (the evdev device a driver's tables describe) |
 | `sys/input` | kernel | The input class: kbd and `kbdmux`, keymaps, `sysmouse` |
 | `sys/evdev` | kernel | evdev: `/dev/input/eventN`, per-open client queues, the `EVIOC*` ioctls, the `kern.evdev` sysctls |
-| `sys/vt` | kernel | Virtual terminals: windows over `lib/vtterm`, the framebuffer renderer, switching, the console sink |
-| `drivers/xhci` | driver | The controller, on PCI and ACPI |
-| `drivers/usbhid`, `drivers/hkbd`, `drivers/hms`, `drivers/hcons`, `drivers/hsctrl` | drivers | The USB transport for `hidbus`; the keyboard, mouse, consumer-control, and system-control drivers on `hidbus` |
-| `drivers/umass` | driver | USB mass storage, BBB and UAS, publishing `da*` |
-| `drivers/virtio-input` | driver | virtio keyboards and tablets, publishing to the input class directly |
+| `sys/vt` | kernel | Virtual terminals: windows over `lib/protocol/vtterm`, the framebuffer renderer, switching, the console sink |
+| `drivers/usb/xhci/driver` | driver | The controller, on PCI and ACPI |
+| `drivers/usbhid`, `drivers/input/hkbd`, `drivers/input/hms`, `drivers/input/hcons`, `drivers/input/hsctrl` | drivers | The USB transport for `hidbus`; the keyboard, mouse, consumer-control, and system-control drivers on `hidbus` |
+| `drivers/usb/umass` | driver | USB mass storage, BBB and UAS, publishing `da*` |
+| `drivers/input/virtio-input` | driver | virtio keyboards and tablets, publishing to the input class directly |
 
-`drivers/fb-console` stays the early console. `sys/vt` takes the framebuffer over from it when it
+`drivers/gpu/firmware/fb-console` stays the early console. `sys/vt` takes the framebuffer over from it when it
 starts, and the early console's contents become `ttyv0`'s first screen.
 
 ## 4. xHCI
@@ -112,7 +112,7 @@ starts, and the early console's contents become `ttyv0`'s first screen.
 
 ### 4.2 Rings
 
-`lib/xhci` defines `ProducerRing` (command and transfer rings) and `EventRing`. A producer ring
+`drivers/usb/xhci/hw` defines `ProducerRing` (command and transfer rings) and `EventRing`. A producer ring
 hands out a `Reservation` of n TRBs, which the caller fills; committing writes the first TRB's
 cycle bit last, after a release fence, so the controller never sees a half-written chain. Link
 TRBs and the toggle-cycle bit are the ring's business. Each enqueued TRB's physical address is
@@ -220,9 +220,9 @@ in its completion. `Rejected` hands the transfer back, so even a failed submissi
 `usbconfig` and libusb (FreeBSD's `libusb20` with its `ugen20` backend) reach devices through
 `/dev/usbctl`, the `/dev/usb/B.D.E` nodes, and the `/dev/ugenB.D` links, with the `USB_*` requests
 of `usb_ioctl.h` (FreeBSD's `usb_dev.c`, `usb_generic.c`, `usb_device.c`). `sys/usb/src/ugen`
-implements them; the structures and request numbers are in `lib/abi/src/usb.rs`, held to 15.1's
+implements them; the structures and request numbers are in `lib/base/abi/src/usb.rs`, held to 15.1's
 headers by `abi-check`, and what depends on data alone (the request checks, the `USB_READ_DIR`
-listing, the root hub's descriptors, FIFO buffer sizes) in `lib/usb/src/ugen.rs`.
+listing, the root hub's descriptors, FIFO buffer sizes) in `lib/protocol/usb/src/ugen.rs`.
 
 - **Nodes.** `/dev/usbctl` is `root:operator` 0644. A device gets `usb/B.D.0` (its default control
   endpoint) and the link `ugenB.D` when it is addressed, and `usb/B.D.E` for each endpoint number
@@ -301,7 +301,7 @@ reports go only to started children, and the transport pauses (`HidTransport::pa
 not sleep) once none is started. `hkbd` starts at attach, since the kbd layer always listens;
 `hms` starts when its evdev node is first opened and stops at the last close.
 
-`lib/hid` parses the report descriptor into typed fields (usage page and range, logical and
+`lib/protocol/hid` parses the report descriptor into typed fields (usage page and range, logical and
 physical limits, report ID, size, count, flags) and extracts values from reports. It never panics
 on a bad descriptor; it returns an error and `usbhid` falls back to the boot protocol where the
 interface supports it. An interface that gives no descriptor at all attaches with an empty one, so
@@ -338,7 +338,7 @@ default) it never wins an interface. `tests/user/hidraw.c` checks it here and on
   `hcons.c`'s and `hsctrl.c`'s usage-to-key tables; a relative Volume becomes `KEY_VOLUMEUP` or
   `KEY_VOLUMEDOWN` pressed and released once per step. As on FreeBSD, the power key is an evdev
   `KEY_POWER` and nothing more: it does not shut down or reach `acpi_button`.
-- `hms`, `hcons`, and `hsctrl` share `hidmap` (FreeBSD's `hidmap.c`): `lib/hid::hidmap` probes a
+- `hms`, `hcons`, and `hsctrl` share `hidmap` (FreeBSD's `hidmap.c`): `lib/protocol/hid::hidmap` probes a
   collection against a driver's tables (entries for one usage or a run, events or callbacks,
   required or forbidden), makes an item per mapped input value, and turns each report into the
   events whose values changed. Array slots release the key they held and press the one their
@@ -428,21 +428,21 @@ FreeBSD's userland expects:
 
 `sys/vt` owns the framebuffer once it starts. It has eight windows (`ttyv0`–`ttyv7`), each a `Tty`
 (the line discipline from `sys/tty`, generalized from the UART-only `kernel/src/tty.rs`) whose
-output feeds a `lib/vtterm` emulator. One window is visible. Keyboard input from `kbdmux` goes to the
+output feeds a `lib/protocol/vtterm` emulator. One window is visible. Keyboard input from `kbdmux` goes to the
 visible window's tty after the kbd layer; Alt-F1…F8 (and `VT_ACTIVATE`) switch windows; Scroll
 Lock enters scrollback.
 
 ### 7.2 The emulator
 
-`lib/vtterm` implements `teken`'s behavior in its xterm mode, since `/etc/ttys` gives `ttyv*` the
+`lib/protocol/vtterm` implements `teken`'s behavior in its xterm mode, since `/etc/ttys` gives `ttyv*` the
 type `xterm`: ECMA-48 control sequences, the DEC private modes FreeBSD supports, 8 and 256 colors
 with bold and reverse, UTF-8 input, line drawing, tabs, scroll regions, insert and delete, and
 `teken`'s answers to device-status and attribute queries. Its tests compare screens with what
 FreeBSD's own `teken` ends with for the same byte streams: `tests/corpus/vtterm/teken-drive.c`,
 built with `sys/teken` on the server, prints a digest of the screen and cursor after each of 1000
-pseudo-random streams, and `teken_differential` runs the same streams through `lib/vtterm`.
+pseudo-random streams, and `teken_differential` runs the same streams through `lib/protocol/vtterm`.
 
-`lib/vtterm` departs from `teken` only where `teken` would leave the cursor outside the window
+`lib/protocol/vtterm` departs from `teken` only where `teken` would leave the cursor outside the window
 (its assertions catch these in debug builds): a resize that grows one dimension and shrinks the
 other, and wrapping in a window no wider than the character. The screen buffer is `vt_buf`'s: a
 ring of 500 history rows in which a whole-screen scroll moves the ring, and `vt`'s 32-bit cells
@@ -568,7 +568,7 @@ ready, `BUSY`/`TASK SET FULL`, and a broken transport once recovered. LUNs come 
 
 ## 9. Testing
 
-- **Host.** `lib/xhci`, `lib/usb`, `lib/hid`, `lib/scsi`, and `lib/vtterm` have unit tests and
+- **Host.** `drivers/usb/xhci/hw`, `lib/protocol/usb`, `lib/protocol/hid`, `lib/protocol/scsi`, and `lib/protocol/vtterm` have unit tests and
   fuzz targets (bad descriptors, event-ring garbage, hostile report descriptors, random byte
   streams to the emulator against a reference screen model).
 - **Boot tier.** QEMU machines on both arches with `qemu-xhci`, `usb-kbd`, `usb-tablet`,

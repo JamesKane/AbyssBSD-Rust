@@ -121,7 +121,7 @@ impl Driver for CixMbox {
             .and_then(Direction::from_property)
             .ok_or(AttachError::Device("no direction (cix,mbox_dir)"))?;
         // The SCMI shared memory devices describe the first 128 bytes of
-        // the same window (platform/cix-sky1 declares the overlap).
+        // the same window (platform/cix/sky1/description declares the overlap).
         let regs = cx.mmio_bytes(0)?;
         if regs.len() < SPAN {
             return Err(AttachError::Device("register window too small"));

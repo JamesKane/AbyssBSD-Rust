@@ -121,7 +121,7 @@ of `sound(4)` streams is off unless `hw.snd.follow_default` is set.
               control plane (may sleep)            ║  I/O cycle (IoCycleCx: cannot sleep or allocate)
 ──────────────────────────────────────────────────╨───────────────────────────────────────────────
  lib/pcm      formats · channel matrix · volume · equalizer · rate conversion · clock filter
- lib/hda      High Definition Audio: verbs, widget graph, pin and association parsing
+ drivers/sound/hda/hw      High Definition Audio: verbs, widget graph, pin and association parsing
 ──────────────────────────────────────────────────────────────────────────────────────────────────
  drivers      snd-dummy   hda (controller) + hda codecs   uaudio   sky1-audio (serial audio + DMA)
 ```
@@ -306,15 +306,15 @@ Drivers are `forbid(unsafe)` and use the DMA layer's buffers for hardware rings.
 | Order | Driver | Hardware | Baseline | Why here |
 |---|---|---|---|---|
 | 1 | `snd-dummy` | None | FreeBSD 15.1 `snd_dummy` | The whole `sound(4)` face with no hardware; what the kyua sound tests and the desktop's volume collector need first |
-| 2 | `hda` controller + generic codec (`lib/hda`) | QEMU `ich9-intel-hda` with `hda-duplex`, on both instruction sets; bhyve's `hda` | FreeBSD 15.1 `snd_hda` | The QEMU-first vehicle: QEMU writes what was played to a file, and bhyve gives the performance baseline. FreeBSD 15.1 has no virtio sound driver, so there is nothing to compare one with |
+| 2 | `hda` controller + generic codec (`drivers/sound/hda/hw`) | QEMU `ich9-intel-hda` with `hda-duplex`, on both instruction sets; bhyve's `hda` | FreeBSD 15.1 `snd_hda` | The QEMU-first vehicle: QEMU writes what was played to a file, and bhyve gives the performance baseline. FreeBSD 15.1 has no virtio sound driver, so there is nothing to compare one with |
 | 3 | `hda` on metal: Realtek codecs, analog | X870E (`1022:15e3`), Z690-A (ALC897) | `snd_hda` on the same machine | The desktop's metal target |
 | 4 | Digital audio over DisplayPort and HDMI | The RDNA2 outputs: X870E (`1002:1640`), Z690-A (`1002:ab28`) | `snd_hda` with `drm-kmod` | Needs the display driver to hand over the monitor's audio capabilities; follows M-G.6. The X870E's NVIDIA card (`10de:22bc`) waits for a display driver, as GRAPHICS.md §13 question 1 defers it |
 | 5 | `uaudio` (USB Audio Class 1 and 2) | Any | FreeBSD `snd_uaudio` | Needs isochronous transfers, which [USB.md](USB.md) left out. The first consumer of §4.5's converter |
 | 6 | `sky1-audio`: the High Definition Audio controller and ALC269VC, then I²S serial audio with the DMA-350 into the DisplayPort transmitters | Orange Pi 6 Plus | None: FreeBSD has no driver | From `specs/sky1-audio`. The specification marks the signal processor optional, so the first driver leaves it in reset |
 
-The controller slice of row 2 landed ahead of A0 and A1 (2026-11-24): `drivers/hda` has `hdac`, `hdacc`
+The controller slice of row 2 landed ahead of A0 and A1 (2026-11-24): `drivers/sound/hda/driver` has `hdac`, `hdacc`
 and `hdaa` attach in QEMU (`x86_64-audio`, `aarch64-audio`), with the controller's rings polled, no streams, and the
-widget graph read through `lib/hda`. Output streams followed (2026-11-25): a polled, looped test tone
+widget graph read through `drivers/sound/hda/hw`. Output streams followed (2026-11-25): a polled, looped test tone
 (`dev.hdaa.N.tone`) plays through a codec's output pin, verified in QEMU on both architectures and through the
 Radeon's HDMI codec on the X870E (row 4's hardware path; GRAPHICS.md §16.11). The mixer, input streams,
 interrupts, and `pcmN` wait for the engine.
@@ -331,11 +331,11 @@ corrections as data. The device names, `dev.hdaa` trees, and `sndstat` lines mus
 | Crate | Contents | Tested | `unsafe` |
 |---|---|---|---|
 | `lib/pcm` | Formats, channel matrix, volume, equalizer, mixing, rate conversion, the clock filter | host, fuzzed | **forbidden** |
-| `lib/hda` | Verb encoding, widget graph, pin and association parsing, board corrections | host, against codec dumps | **forbidden** |
-| `lib/abi` (extended) | `soundcard.h` and `sndstat` layouts and request numbers; the native interface's structures | host, `abi-check` | forbidden |
+| `drivers/sound/hda/hw` | Verb encoding, widget graph, pin and association parsing, board corrections | host, against codec dumps | **forbidden** |
+| `lib/base/abi` (extended) | `soundcard.h` and `sndstat` layouts and request numbers; the native interface's structures | host, `abi-check` | forbidden |
 | `sys/sound` | Streams, graph snapshots, the cycle, device clocks, aggregates, taps, the class traits | host (engine under a simulated device), kernel | small (rings, mapped pages) |
 | `kernel/src/sound/` | Device nodes for both faces, `sndstat`, sysctls, `devd` events, privilege checks | kernel (`#[ktest]`), QEMU | minimal (user access) |
-| `drivers/snd-dummy`, `drivers/hda`, `drivers/uaudio`, `drivers/sky1-audio` | Hardware | QEMU, hardware | **forbidden** |
+| `drivers/snd-dummy`, `drivers/sound/hda/driver`, `drivers/uaudio`, `drivers/sky1-audio` | Hardware | QEMU, hardware | **forbidden** |
 
 ---
 
@@ -350,7 +350,7 @@ corrections as data. The device names, `dev.hdaa` trees, and `sndstat` lines mus
 | **End to end in QEMU** | Play known signals through the emulated controller with QEMU's file back end; check the file for level, frequency, channel order, and gaps. Capture content needs a back end that supplies a known signal (A2) |
 | **Ports** | `sox`, `mpv`, and Firefox's cubeb back end play under the desktop in QEMU |
 | **Hot plug** | Detach and attach a device under playback in QEMU through the driver model (C5), and unplug a USB device once `uaudio` exists: no panic, no leaked buffers; the stream continues or fails according to `hw.snd.follow_default` |
-| **Robustness** | Request fuzzing on both faces; hostile codec responses in `lib/hda` |
+| **Robustness** | Request fuzzing on both faces; hostile codec responses in `drivers/sound/hda/hw` |
 
 Tests that depend on wall-clock timing are not compared with FreeBSD's results, by the standing
 rule. Timing is measured in §10.
@@ -394,7 +394,7 @@ question 7 arrives at.
 |---|---|---|
 | **A0** | FreeBSD 15.1's behavior recorded (§5.2); the ADR with §12 questions 1 and 2 | The corpus exists; the ADR is accepted |
 | **A1** | `lib/pcm`, `sys/sound` (streams, graph, cycle, mixer, the device clock driven by `snd-dummy`'s timer), the `sound(4)` face, `snd-dummy` | `mixer`, `sndctl`, and `cat /dev/sndstat` match the corpus; FreeBSD's sound tests match 15.1 under kyua |
-| **A2** | `lib/hda`, the `hda` driver, clocks from hardware position | In QEMU on both instruction sets, a played signal arrives intact in the file QEMU writes; capture is opened, configured, and read (a known input signal needs a QEMU back end that supplies one, to find at A0; if none, capture content is first checked in bhyve or at A4); `snd.*` within the gate in bhyve |
+| **A2** | `drivers/sound/hda/hw`, the `hda` driver, clocks from hardware position | In QEMU on both instruction sets, a played signal arrives intact in the file QEMU writes; capture is opened, configured, and read (a known input signal needs a QEMU back end that supplies one, to find at A0; if none, capture content is first checked in bhyve or at A4); `snd.*` within the gate in bhyve |
 | **A3** | The native face: streams, the stream page, control, rerouting, taps | A native test client plays in QEMU with one wait and no other system call per cycle; a second test client sets the first one's gain and moves it; detaching the device under playback (a driver-model detach, since the tree has no PCI hot unplug) moves the stream to `snd-dummy`; a tap equals the mix |
 | **A4** | Metal: Realtek codecs, jack detection, idle power; digital outputs once M-G.6 has the RDNA2 driver | Analog sound on the X870E and the Z690-A, with `sndstat` and the mixer matching FreeBSD on the same machine: M-D.4's built-in audio. Sound over the RDNA2 DisplayPort output when M-G.6 is there |
 | **A5** | `uaudio`, the asynchronous converter, aggregates | A USB headset works and survives unplugging; an aggregate of two devices holds alignment |

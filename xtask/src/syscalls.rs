@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! `cargo xtask syscallgen`: regenerate lib/abi's syscall tables from
+//! `cargo xtask syscallgen`: regenerate lib/base/abi's syscall tables from
 //! FreeBSD's `syscalls.master`.
 
 use std::fs;

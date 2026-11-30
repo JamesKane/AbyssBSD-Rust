@@ -66,13 +66,13 @@ sees, not the source of the code ([ADR-0007](adr/0007-license-and-clean-implemen
 | `sys/vfs` | Vnodes, the vnode cache, the name cache, `namei`, mounts, the node traits, advisory locks, generic `read`/`write` over the page cache | host (an in-memory test file system), kernel |
 | `sys/bufcache` | The metadata buffer cache over `sys/storage`, write-back worklist, dirty throttling | host (a simulated disk), kernel |
 | `sys/storage` | `Bio`, disks, GPT partitions, FreeBSD names (exists since P3) | host, kernel |
-| `lib/ufs` | UFS2 on-disk layout, and an engine over a `BlockIo` trait: superblock, cylinder groups, inodes, block maps, allocation, directories, truncation, then soft updates | host, against `makefs`/`newfs` images and `fsck_ffs` on the build server |
-| `lib/fat` | FAT12/16/32 and VFAT long names, same structure | host, against `newfs_msdos` images and `fsck_msdosfs` |
-| `lib/cd9660` | ISO 9660 with Rock Ridge and Joliet, read-only, same structure (§10.7) | host, against hand-made records, `makefs -t cd9660` and `bsdtar --format iso9660` images, and FreeBSD's `ls -aliRnT` of the test volume |
+| `lib/fs/ufs` | UFS2 on-disk layout, and an engine over a `BlockIo` trait: superblock, cylinder groups, inodes, block maps, allocation, directories, truncation, then soft updates | host, against `makefs`/`newfs` images and `fsck_ffs` on the build server |
+| `lib/fs/fat` | FAT12/16/32 and VFAT long names, same structure | host, against `newfs_msdos` images and `fsck_msdosfs` |
+| `lib/fs/cd9660` | ISO 9660 with Rock Ridge and Joliet, read-only, same structure (§10.7) | host, against hand-made records, `makefs -t cd9660` and `bsdtar --format iso9660` images, and FreeBSD's `ls -aliRnT` of the test volume |
 | `sys/vfs/src/nullfs.rs` | nullfs, the loopback layer (§10.5): nothing kernel-specific, so beside tmpfs | host, kernel, user tests |
 | `kernel/src/fs/{tmpfs,devfs,ufs,msdosfs,fdescfs,cd9660}` | Glue: the node traits over the engines, pagers, mount options | kernel, user tests |
 
-The loader reads the kernel from UFS2 with `lib/ufs`'s read side (no_std, no allocation in the
+The loader reads the kernel from UFS2 with `lib/fs/ufs`'s read side (no_std, no allocation in the
 block path).
 
 ## 4. Vnodes
@@ -284,7 +284,7 @@ default FreeBSD install with `tmpmfs`. Its `statfs` follows FreeBSD's tmpfs.
 
 ### 10.3 UFS2
 
-`lib/ufs` holds the format and an engine over `BlockIo`. A `BlockIo` read hands a closure the bytes
+`lib/fs/ufs` holds the format and an engine over `BlockIo`. A `BlockIo` read hands a closure the bytes
 at a sector-aligned offset; write and flush come with stage 2. Each call takes the implementation's
 context type: `Sleepable` in the kernel, `()` on the host and in the loader. It is built in three
 stages, each validated on the build server.
@@ -304,7 +304,7 @@ stages, each validated on the build server.
    - Metadata ordering as FreeBSD's UFS does without soft updates: synchronous writes where order
      matters, everything else delayed. `fs_clean` is cleared on mounting read-write and set on a
      clean unmount.
-3. **Soft updates** (P5.7), in `lib/ufs/src/softdep.rs`, for a file system with `FS_DOSOFTDEP`
+3. **Soft updates** (P5.7), in `lib/fs/ufs/src/softdep.rs`, for a file system with `FS_DOSOFTDEP`
    (`newfs -U`, FreeBSD 15's `newfs` default). All metadata is written delayed. Each change is
    an item with the waits FreeBSD's rules give it:
    - A block pointer waits for the block's group map and its contents (file data written, or
@@ -354,7 +354,7 @@ offsets to disk blocks and allocates them.
 
 ### 10.4 msdosfs
 
-`lib/fat` holds FAT12/16/32, VFAT long names (with FreeBSD's short-name generation), and FSInfo,
+`lib/fs/fat` holds FAT12/16/32, VFAT long names (with FreeBSD's short-name generation), and FSInfo,
 in the same structure. A file is named by where its directory entry lies, and its number is FreeBSD's
 file id for that place (a directory's from its first cluster). A rename moves an entry; an in-use
 file's vnode keeps its number, recorded so lookups keep finding it. The kernel mounts the ESP at `/boot/efi` read-write. Names, time zones
@@ -437,7 +437,7 @@ make). `setattr` goes to the descriptor's file with that file system's checks. M
 
 ISO 9660 volumes, read-only, with Rock Ridge (IEEE P1282 over SUSP: `PX`, `PN`, `SL`, `NM`,
 `CL`, `PL`, `RE`, `TF`, `RR`, `CE`, `ST`, found by the root's `SP` and `ER`) and Joliet, as
-FreeBSD 15.1's cd9660 reads them. `lib/cd9660` holds the engine over a `BlockIo`; the kernel's
+FreeBSD 15.1's cd9660 reads them. `lib/fs/cd9660` holds the engine over a `BlockIo`; the kernel's
 glue (`kernel/src/fs/cd9660.rs`) reads directory records through the disk's buffer cache and
 file data through the page cache, with a pager over each file's one extent.
 
@@ -509,7 +509,7 @@ supply other credentials.
 | Level | What |
 |---|---|
 | Host, `sys/vfs` | lookup, create, rename, unlink, and cache invalidation against an in-memory test file system; random operation sequences checked against a model |
-| Host, `lib/ufs`, `lib/fat` | reading images made on the build server by `makefs`/`newfs`/`newfs_msdos`; random workloads applied to images and checked with `fsck_ffs -f -n` / `fsck_msdosfs -n` on the server (`cargo xtask fs-check`); results compared with FreeBSD mounting the same image |
+| Host, `lib/fs/ufs`, `lib/fs/fat` | reading images made on the build server by `makefs`/`newfs`/`newfs_msdos`; random workloads applied to images and checked with `fsck_ffs -f -n` / `fsck_msdosfs -n` on the server (`cargo xtask fs-check`); results compared with FreeBSD mounting the same image |
 | Kernel | ktests for the vnode cache, name cache, buffer cache, syncer, and throttling |
 | User | C tests (run natively on FreeBSD 15.1 too) for each syscall's semantics and `errno`s |
 | Conformance | `pjdfstest` (BSD), driven by a small TAP runner, on tmpfs and UFS2 |

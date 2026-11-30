@@ -169,7 +169,7 @@ password unlocks the disk and the session.
 - **Staying one password.** Changing the owner's password through Scoria re-keys the disk in the
   same step (§7).
 - **Kernel side.** `geom_eli` (GELI providers, the keys from the boot key buffer) and the crypto it
-  uses, on `lib/crypto`. Not yet scheduled; it is needed before encrypted installs (I.4).
+  uses, on `lib/data/crypto`. Not yet scheduled; it is needed before encrypted installs (I.4).
 
 ### 3.5 Handover (`bootproto` v3 → `sys/vt` → `gop-kms` → `scoriad`)
 
@@ -325,7 +325,7 @@ All three are GPT with an ESP (FAT32, 260 MiB, as `bsdinstall`), then:
 
 | Step | Interfaces | Where here |
 |---|---|---|
-| Find disks | `geom disk list`, `kern.disks`, `DIOCGMEDIASIZE`, `DIOCGIDENT` | GEOM work in progress (`lib/geom`, `geom_kern`); P3.7 |
+| Find disks | `geom disk list`, `kern.disks`, `DIOCGMEDIASIZE`, `DIOCGIDENT` | GEOM work in progress (`lib/fs/geom`, `geom_kern`); P3.7 |
 | Partition | `gpart create/add/destroy` (GEOM's `gctl` requests), `/dev/gpt/*` labels | GPT and MBR done (P9, `/dev/geom.ctl`); BSD labels read only |
 | ESP | `newfs_msdos`, `mount_msdosfs` | P5.6 |
 | Root | `newfs -U -j` (UFS); `zpool create`, `zfs create`, `bootfs` (ZFS); `geli init`, `geli attach` | P5.5, P5.7; M-Z; `geom_eli` |

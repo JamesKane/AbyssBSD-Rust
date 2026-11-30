@@ -1167,7 +1167,7 @@ const USB_RECORDINGS: &[(&str, &str)] = &[
 /// `cargo xtask --remote freebsd-record [--out DIR] [--usb]`: boots
 /// FreeBSD 15.1 in bhyve with the P3 reference devices (virtio-blk, NVMe,
 /// AHCI, virtio-rng) and the boot tests' (another of each disk) and
-/// records how it names and describes them, for `lib/devtree`'s
+/// records how it names and describes them, for `lib/firmware/devtree`'s
 /// differential tests. Writes into `DIR` (default
 /// `tests/corpus/freebsd/bhyve`) on the server.
 ///

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! The CIX Sky1's clocks: the SCMI clock IDs the platform's `CLKT` tables
-//! give nearly every SoC device (`platform/cix-sky1`), and the two ACPI
+//! give nearly every SoC device (`platform/cix/sky1/description`), and the two ACPI
 //! devices around them.
 //!
 //! - `sky1_scmi` (`\_SB.SCMI`, `CIXHA006`) is the OS's SCMI agent to the

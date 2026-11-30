@@ -35,7 +35,7 @@ machinery that serves FreeBSD userland.
 | G2 | **Zero regression on native FreeBSD paths**: native syscall dispatch, `namei`, `fork`, and signal delivery must remain within the 2% performance-parity bound | [ADR-0011](adr/0011-performance-parity.md), [ADR-0014](adr/0014-performance-parity-per-component.md) |
 | G3 | **Edge translation, not duplicated subsystems**: futexes use `sys/umtx`, `epoll` uses `sys/event` (`kqueue`), `eventfd`/`timerfd`/`inotify`/`netlink` reuse existing kernel implementations, and path redirection uses VFS `altroot` | Avoids maintaining parallel kernel engines and keeps behavioral bugs localized to the translation edge |
 | G4 | **Clean-room, BSD-licensed Rust**: FreeBSD's Linuxulator and public Linux UAPI contracts serve as behavioral references; GPL kernel code is never consulted | [ADR-0007](adr/0007-license-and-clean-implementation.md) |
-| G5 | **Generated syscall tables and host-verified layouts**: Linux syscall numbers and `#[repr(C)]` struct layouts are generated/checked in CI just like FreeBSD's `lib/abi` | Prevents silent ABI drift across `x86_64` and `aarch64` |
+| G5 | **Generated syscall tables and host-verified layouts**: Linux syscall numbers and `#[repr(C)]` struct layouts are generated/checked in CI just like FreeBSD's `lib/base/abi` | Prevents silent ABI drift across `x86_64` and `aarch64` |
 | G6 | **Compile-time selectable**: gated behind a kernel Cargo feature (`linux64`) in keeping with the monolithic static kernel model | [ADR-0005](adr/0005-monolithic-static-kernel.md) |
 
 ### 1.2 Non-goals
@@ -315,7 +315,7 @@ AbyssBSD already implements the native engines that modern FreeBSD's Linuxulator
   and `cmsghdr` ancillary messages (`SCM_RIGHTS`, `SCM_CREDENTIALS` ↔ `SCM_CREDS2`,
   `SO_TIMESTAMP*`), then delegates to `kernel/src/syscall/socket.rs` and `sys/socket`.
 - **Netlink (`kernel/src/linux/netlink.rs`)**: AbyssBSD already has a native netlink subsystem
-  (`kernel/src/net/netlink.rs`, `lib/abi/src/netlink.rs`). Linux `AF_NETLINK` sockets attach to
+  (`kernel/src/net/netlink.rs`, `lib/base/abi/src/netlink.rs`). Linux `AF_NETLINK` sockets attach to
   the same netlink engine with a message-translation hook that rewrites `rtnetlink` address
   families (`rtmsg`, `ifaddrmsg`, `ndmsg`, `ifinfomsg`), interface flags, and `NLMSG_ERROR`
   errno values between BSD and Linux encodings (mirroring FreeBSD's `compat/linux/linux_netlink.c`).

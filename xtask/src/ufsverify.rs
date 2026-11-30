@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! `cargo xtask ufs-verify`: `lib/ufs` against FreeBSD's own UFS2 images
+//! `cargo xtask ufs-verify`: `lib/fs/ufs` against FreeBSD's own UFS2 images
 //! of the whole base system (P5.4, docs/VFS.md §14). On the build server:
 //!
 //! 1. `base.txz` is unpacked whole.
@@ -7,7 +7,7 @@
 //! 3. `newfs -U` makes a file system on an `md` device over an image file;
 //!    the tree is copied in through FreeBSD's UFS, and a sparse file with
 //!    data past a hole is added.
-//! 4. Each image is walked through `lib/ufs`: every entry's mode, owner,
+//! 4. Each image is walked through `lib/fs/ufs`: every entry's mode, owner,
 //!    size, modification time, contents, and link target must match the
 //!    tree, and the sparse file must read as written with its hole
 //!    unallocated.

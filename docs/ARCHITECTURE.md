@@ -41,6 +41,9 @@ specification. The internal design is ours, and it is shaped by Rust's ownership
 
 ## 2. Repository / crate layout (target)
 
+Drivers, libraries and platforms are laid out as in
+[ADR-0029](adr/0029-source-layout-by-taxonomy.md); `sys/` and `arch/` also show what is planned.
+
 ```
 AbyssBSD-Rust/
 ├── Cargo.toml                 # workspace
@@ -55,46 +58,46 @@ AbyssBSD-Rust/
 │   ├── x86_64/
 │   ├── aarch64/
 │   └── riscv64/               # Day 2
-├── lib/                       # pure, host-testable no_std libraries
-│   ├── addr/                  # PhysAddr, VirtAddr, ranges, alignment
-│   ├── pt/                    # 4-level page tables, x86_64 and AArch64 encodings
-│   ├── logring/               # persistent RAM log ring format
-│   ├── demangle/              # Rust v0 and legacy symbol demangling
-│   ├── font/                  # the console font (original 8x16)
-│   ├── abi/                   # FreeBSD ABI: errno, syscall nums, structs (per arch)
-│   ├── elf/                   # ELF parsing (loader + exec + linker)
-│   ├── collections/           # intrusive lists, radix trees, rb-trees, bitmaps
-│   ├── regs/                  # typed MMIO / sysreg register framework
-│   ├── acpi-tables/           # static table parsing
-│   ├── aml/                   # AML interpreter
-│   ├── gpt/  ufs2/  fat/      # on-disk formats (parsing/serialization only)
-│   ├── nettypes/              # packet header types, checksums
-│   └── devtree/               # driver matching, dependency graph, devinfo/devctl encodings
+├── lib/                       # pure, host-testable no_std libraries, by kind (ADR-0029)
+│   ├── base/                  # abi, addr, regs, intmap, radix, logring, ktest
+│   ├── data/                  # crc, crypto, guid, gpt, elf, ustar, demangle, font
+│   ├── fs/                    # ufs, fat, cd9660, geom (formats and engines, no devices)
+│   ├── firmware/              # acpi-tables, aml, acpi-platform, acpi-corpus, devtree, smbios
+│   ├── cpu/                   # pt, iommu, idregs
+│   └── protocol/              # usb, hid, scsi, vtterm
 ├── sys/                       # kernel subsystems (no_std, kernel-only)
 │   ├── sync/  vm/  sched/  time/  proc/  signal/  exec/  syscall/
 │   ├── sysctl/  kqueue/  tty/  umtx/  cred/  jail/  capsicum/
 │   ├── vfs/   fs-ufs/  fs-msdos/  fs-tmpfs/  fs-devfs/
 │   ├── storage/  net/
 │   └── bus/   irq/   acpi/  pci/  virtio/  usb/  iommu/
-├── drivers/
-│   ├── nvme/  ahci/  virtio/  xhci/  usb-hid/  usb-msc/
-│   ├── uart-16550/  uart-pl011/  fb-console/
-│   ├── intc-apic/  intc-gic/  timer-hpet/  timer-generic/  rtc/
-│   └── nic-virtio/  nic-e1000e/  nic-igc/
+├── drivers/                   # by class of hardware (ADR-0029); a driver's pure logic sits
+│   │                          # beside it, in `<driver>/hw` where both are named for it
+│   ├── block/  net/  input/  sound/  char/  bus/  gpio/  iommu/
+│   ├── usb/                   # xhci/{hw,driver}, umass, rts5453
+│   ├── gpu/                   # drmn, vgapci, common/, and by maker: amd/ nvidia/ arm/ cix/
+│   │                          # (and firmware/: over the firmware's framebuffer)
+│   └── time/  watchdog/  monitoring/
+├── platform/                  # vendors' SoC and board support (ADR-0020, ADR-0029)
+│   ├── cix/sky1/              # description/ (data only), and clk/ pd/ pinctrl/ reset/ ...
+│   └── apple/mac/             # description/ and smc/
 ├── tools/
 │   ├── syscallgen/            # syscalls.master → Rust tables
-│   └── (abi-check lives in xtask; layouts come from lib/abi::layout)
+│   └── (abi-check lives in xtask; layouts come from lib/base/abi::layout)
 ├── tests/                     # QEMU-driven integration and compatibility tests
 └── docs/
 ```
 
 ### Layering rules
 
-1. `lib/*` must not depend on `sys/*`, `drivers/*`, or `arch/*`. These crates are pure and run on
-   the host for tests.
-2. `drivers/*` depend on `sys/bus`, `sys/sync`, `sys/vm` (DMA), and `arch/hal` traits. They never
-   depend on a concrete `arch/<isa>` crate.
-3. Only `arch/<isa>` crates may contain inline assembly. Only `arch/*`, `lib/regs`, and the DMA/MMIO
+1. **Pure crates** must not depend on `sys/*`, `arch/*` or a driver crate: they run on the host for
+   tests. They are everything under `lib/`; the pure crates beside drivers (`drivers/usb/xhci/hw`,
+   `drivers/sound/hda/hw`, `drivers/gpu/arm/panthor/hw`, `drivers/gpu/amd/amdgpu`,
+   `drivers/gpu/nvidia/nvgpu`, `drivers/gpu/common/*`, `drivers/net/nicwatch`); and the platform
+   description crates (`platform/*/*/description`).
+2. **Driver crates** (the others under `drivers/` and `platform/`) depend on `sys/bus`, `sys/sync`,
+   `sys/vm` (DMA), and `arch/hal` traits. They never depend on a concrete `arch/<isa>` crate.
+3. Only `arch/<isa>` crates may contain inline assembly. Only `arch/*`, `lib/base/regs`, and the DMA/MMIO
    parts of `sys/vm` may perform raw pointer MMIO.
 4. `kernel/` is the only crate that names a concrete architecture. It wires the HAL implementation
    into everything else.
@@ -159,7 +162,7 @@ leak: port I/O, `cli`/`sti` semantics, a strongly ordered memory model, and fixe
 1. **`loader-efi`** (Rust UEFI app, `x86_64-unknown-uefi` / `aarch64-unknown-uefi`):
    - reads the kernel ELF from `\EFI\ABYSS\KERNEL` and the command line from
      `\EFI\ABYSS\CMDLINE` on the volume it was loaded from (FAT32 via UEFI SimpleFileSystem; 8.3
-     names until `lib/fat` writes long names). Later it can read the kernel from UFS2 directly,
+     names until `lib/fs/fat` writes long names). Later it can read the kernel from UFS2 directly,
      using `lib/ufs2`.
    - places the kernel (a static PIE linked at `0xffff_ffff_8000_0000`) at a random 2 MiB-aligned
      slide, seeded from `EFI_RNG_PROTOCOL`, else `RDRAND`, else timer jitter, and applies its
@@ -167,7 +170,7 @@ leak: port I/O, `cli`/`sti` semantics, a strongly ordered memory model, and fixe
    - gathers the memory map, RSDP (ACPI 2.0+ only), GOP framebuffer, SMBIOS, UEFI runtime services
      table, command line, the kernel's ELF symbol table (for backtraces), and entropy. From SMBIOS
      it sets the kernel environment's `hint.smbios.0.mem` and `smbios.*` variables as FreeBSD's
-     loader does (`lib/smbios`), handed over as `BootInfo::env`. It finds
+     loader does (`lib/firmware/smbios`), handed over as `BootInfo::env`. It finds
      the serial console through SPCR, then DBG2 (COM1 on x86 when neither exists).
    - sets up the persistent log ring. Its address is kept in an NV variable; if the ring survived
      a reset, the previous boot's log is saved to `\EFI\ABYSS\PREVLOG.TXT`.
@@ -400,9 +403,9 @@ The driver model is specified in [DRIVER-MODEL.md](DRIVER-MODEL.md)
 
 We write our own ACPI implementation (no ACPICA):
 
-- `lib/acpi-tables`: zero-copy, validated parsing of RSDP/XSDT, MADT, FADT, MCFG, SPCR, DBG2, HPET,
+- `lib/firmware/acpi-tables`: zero-copy, validated parsing of RSDP/XSDT, MADT, FADT, MCFG, SPCR, DBG2, HPET,
   GTDT, SRAT, SLIT, PPTT, PCCT, IORT, DMAR, IVRS, BGRT, and later RHCT/RIMT for RISC-V.
-- `lib/aml`: an AML interpreter (parser, namespace, method execution, operation regions, `Notify`,
+- `lib/firmware/aml`: an AML interpreter (parser, namespace, method execution, operation regions, `Notify`,
   mutexes, events). It is host-testable against DSDT/SSDT dumps collected from real machines
   (`acpidump` on FreeBSD). Operation-region spaces are a trait implemented by the kernel:
   SystemMemory, SystemIO, PCI_Config, EmbeddedControl, GenericSerialBus, and

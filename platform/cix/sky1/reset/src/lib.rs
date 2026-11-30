@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! `sky1_reset`: the CIX Sky1's two reset controllers, which the
-//! platform's `RSTL` tables name (`platform/cix-sky1`):
+//! platform's `RSTL` tables name (`platform/cix/sky1/description`):
 //!
 //! - `RST0` (`CIXHA020`), the always-on S5 system controller at
 //!   `0x16000000`: 143 lines (DDR, GIC, GPU, NPU, VPU, display, PCIe, USB,

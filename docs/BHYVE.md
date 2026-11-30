@@ -21,7 +21,7 @@ The short version: **a clean-room Rust `vmm` kernel hypervisor exposing FreeBSD 
 and `libvmmapi` run directly on AbyssBSD.** Machine-independent VM lifecycle, vCPU state
 management, and guest memory segments live in a host-testable `sys/vmm` crate; tiny, audited
 world-switch assembly and hardware-virtualization backends live in `arch/x86_64` (VMX + SVM) and
-`arch/aarch64` (EL2 VHE). Existing AbyssBSD subsystems—`sys/vm`, `lib/pt`, `sys/iommu`, `sys/pci`,
+`arch/aarch64` (EL2 VHE). Existing AbyssBSD subsystems—`sys/vm`, `lib/cpu/pt`, `sys/iommu`, `sys/pci`,
 `sys/net` (`tap`/`bridge`), `sys/event` (`kqueue`), and `kernel/src/capsicum.rs`—provide the rest.
 
 ---
@@ -36,7 +36,7 @@ world-switch assembly and hardware-virtualization backends live in `arch/x86_64`
 | G2 | **Both Tier 1 ISAs and all reference CPUs**: `x86_64` Intel VT-x (Alder Lake i7-12700KF) + AMD-V SVM (Ryzen 7900X / 9700X), and `aarch64` EL2 VHE (Orange Pi 6 Plus CIX Sky1, QEMU `virt` EL2) | Matches AbyssBSD's hardware matrix ([HARDWARE.md §2](HARDWARE.md#2-reference-platforms)) |
 | G3 | **Zero overhead when no VMs are running**: `vmm` leaves host syscall, page-fault, and interrupt hot paths untouched until a VM is created; VM-exit latency and guest I/O throughput within 2% of FreeBSD 15.1 `vmm` | [ADR-0011](adr/0011-performance-parity.md), [ADR-0014](adr/0014-performance-parity-per-component.md) |
 | G4 | **Clean-room, BSD-licensed Rust with minimal `unsafe`**: pure ABI definitions and instruction decoders host-tested without `unsafe`; `unsafe` restricted to world-switch asm, VMCS/VMCB/EL2 register access, and physical memory pinning | [ADR-0007](adr/0007-license-and-clean-implementation.md) |
-| G5 | **Reuse native kernel subsystems**: guest memory backed by `sys/vm::VmObject`, second-stage page tables built in `lib/pt`, passthrough DMA mapped through `sys/iommu`, virtual networking over `sys/net` (`tap`/`if_bridge`), Capsicum + jail `allow.vmm` isolation | Avoids duplicating VM, page-table, or IOMMU engines |
+| G5 | **Reuse native kernel subsystems**: guest memory backed by `sys/vm::VmObject`, second-stage page tables built in `lib/cpu/pt`, passthrough DMA mapped through `sys/iommu`, virtual networking over `sys/net` (`tap`/`if_bridge`), Capsicum + jail `allow.vmm` isolation | Avoids duplicating VM, page-table, or IOMMU engines |
 | G6 | **Compile-time selectable**: gated behind a kernel Cargo feature (`vmm`) in the monolithic static kernel and reported as built-in to `kldfind`/`modfind` | [ADR-0005](adr/0005-monolithic-static-kernel.md) |
 
 ### 1.2 Non-goals
@@ -76,7 +76,7 @@ world-switch assembly and hardware-virtualization backends live in `arch/x86_64`
  arch/{x86_64,aarch64}    x86_64: VMX (VT-x) + SVM (AMD-V) world switch, VMCS/VMCB, APICv/AVIC
                           aarch64: EL2 VHE boot & world switch, VTTBR_EL2/VMID, ICH_LR<n>_EL2
 ──────────────────────────┬─────────────────────────┴───────────────────────────────────────────
- shared crates            │ lib/pt (EPT, NPT, Arm Stage-2) · sys/vm (VmObject, phys pinning)
+ shared crates            │ lib/cpu/pt (EPT, NPT, Arm Stage-2) · sys/vm (VmObject, phys pinning)
                           │ sys/iommu (Stage-2 / IOVA domains) · sys/pci (BARs, MSI/MSI-X, FLR)
 ──────────────────────────┴─────────────────────────────────────────────────────────────────────
  lib/vmm-abi              FreeBSD 15.1 #[repr(C)] ioctl structs, VM_EXITCODE_*, VM_REG_*,
@@ -86,7 +86,7 @@ world-switch assembly and hardware-virtualization backends live in `arch/x86_64`
 | Crate / Module | Contents | Tested | `unsafe` |
 |---|---|---|---|
 | `lib/vmm-abi` | FreeBSD 15.1 `vmm` UAPI structs (`vmmctl_vm_create`, `vm_run`, `vm_exit`, `vm_memseg`, `vm_memmap`, `vm_register`, `vm_capability`, `vm_vgic_descr`, `vm_pptdev_*`, etc.) and `_IO*` command numbers for `x86_64` and `aarch64` | host (`cargo test`), `abi-check` | **forbidden** |
-| `lib/pt` (extended) | Second-stage page-table walkers & formatters: Intel EPT (4-level), AMD NPT (4-level), Arm Stage-2 (`VTCR_EL2` / `VTTBR_EL2`, 4-level, 4 KiB / 2 MiB / 1 GiB) | host (`cargo test`) | **forbidden** |
+| `lib/cpu/pt` (extended) | Second-stage page-table walkers & formatters: Intel EPT (4-level), AMD NPT (4-level), Arm Stage-2 (`VTCR_EL2` / `VTTBR_EL2`, 4-level, 4 KiB / 2 MiB / 1 GiB) | host (`cargo test`) | **forbidden** |
 | `sys/vmm` | MI `Vm`, `Vcpu` state machine, `VmMem` segment/map table, rendezvous, `vmm_stat` counters, x86/arm64 instruction-emulation decoders, in-kernel virtual devices (`vlapic`, `vioapic`, `vatpic`, `vatpit`, `vhpet`, `vpmtmr`, `vrtc`; `vgic_v3`, `vtimer`, PSCI) | host (`cargo test`), `#[ktest]` | **forbidden** |
 | `arch/x86_64/src/vmm/` | Intel VMX (`vmx.rs`, `vmcs.rs`, `ept.rs`, `vmx_asm.rs`) and AMD SVM (`svm.rs`, `vmcb.rs`, `npt.rs`, `svm_asm.rs`) backends implementing `VmmArch` | QEMU, bare metal (Intel + AMD) | yes (arch boundary) |
 | `arch/aarch64/src/vmm/` | EL2 VHE boot transition (`entry.rs`), `HypCtx` world switch (`hyp.rs`, `hyp_asm.rs`), Stage-2 TLB/VMID management, GICv3 `ICH_*_EL2` register accessors | QEMU `virt` EL2, Orange Pi 6 Plus | yes (arch boundary) |
@@ -246,17 +246,17 @@ vCPUs and an in-flight rendezvous. In AbyssBSD's `sys/vmm`:
    - On `VM_REINIT` (guest reboot), device mappings (`!sysmem`) are cleared while `VM_SYSMEM`
      mappings persist across reset, matching FreeBSD's `vm_mem_cleanup()`.
 
-### 6.2 Second-Stage Page Tables (`lib/pt`)
+### 6.2 Second-Stage Page Tables (`lib/cpu/pt`)
 
-Rather than building a separate page-table engine, `lib/pt` (which already provides host-tested,
+Rather than building a separate page-table engine, `lib/cpu/pt` (which already provides host-tested,
 `unsafe`-free `x86_64`, `aarch64`, and `smmu` formatters) is extended with three second-stage
 table formats:
 
 | Format | Used by | Key differences from host Stage-1 |
 |---|---|---|
-| **Intel EPT** (`lib/pt/src/ept.rs`) | `arch/x86_64` VMX | R/W/X in bits 0–2, memory type (WB/UC/WC) in bits 3–5, `EPTP` with 4-level walk & accessed/dirty enable, `INVEPT` invalidation |
-| **AMD NPT** (`lib/pt/src/npt.rs`) | `arch/x86_64` SVM | Standard x86-64 PTE layout with `USER` bit always set for guest access, `PAT` combined with guest PAT, `INVLPGA` / ASID flush |
-| **Arm Stage-2** (`lib/pt/src/stage2.rs`) | `arch/aarch64` VHE | `S2AP[1:0]` permissions, `MemAttr[3:0]` (Normal WB / Device-nGnRE), `XN[1:0]`, `VTTBR_EL2` + `VTCR_EL2`, `TLBI IPAS2E1IS` + `TLBI VMALLE1IS` |
+| **Intel EPT** (`lib/cpu/pt/src/ept.rs`) | `arch/x86_64` VMX | R/W/X in bits 0–2, memory type (WB/UC/WC) in bits 3–5, `EPTP` with 4-level walk & accessed/dirty enable, `INVEPT` invalidation |
+| **AMD NPT** (`lib/cpu/pt/src/npt.rs`) | `arch/x86_64` SVM | Standard x86-64 PTE layout with `USER` bit always set for guest access, `PAT` combined with guest PAT, `INVLPGA` / ASID flush |
+| **Arm Stage-2** (`lib/cpu/pt/src/stage2.rs`) | `arch/aarch64` VHE | `S2AP[1:0]` permissions, `MemAttr[3:0]` (Normal WB / Device-nGnRE), `XN[1:0]`, `VTTBR_EL2` + `VTCR_EL2`, `TLBI IPAS2E1IS` + `TLBI VMALLE1IS` |
 
 - **Demand faulting & superpages**: guest second-stage faults (EPT violation, Nested Page Fault,
   Stage-2 Data/Instruction Abort) look up `(gpa)` in `VmMem`. If the GPA falls in a mapped segment,
@@ -313,7 +313,7 @@ Both implement the `VmmArch` trait (replacing FreeBSD's `vmm_ops_intel` / `vmm_o
 - **Hardware acceleration**:
   - **ASID**: per-host-CPU ASID generation counter (`asid_gen`) matching FreeBSD's `svm.c` so TLB
     flushes only happen on ASID wraparound (`TLB_CONTROL_FLUSH_ALL_ASIDS`).
-  - **NPT**: `N_CR3` points to the VM's `lib/pt` NPT root.
+  - **NPT**: `N_CR3` points to the VM's `lib/cpu/pt` NPT root.
   - **AVIC / x2AVIC** (Zen 4 / Zen 5): virtual APIC backing page, physical/logical APIC ID tables,
     and doorbell register for exitless interrupt delivery.
   - **TSC Ratio & Offset**: `TSC_OFFSET` in VMCB control area; `VMLOAD`/`VMSAVE` for `FS`/`GS`/
@@ -363,7 +363,7 @@ AbyssBSD's `aarch64` floor is **Armv8.1-A with VHE** ([HARDWARE.md §1](HARDWARE
 
 ### 8.2 World Switch & Stage-2 Context (`arch/aarch64/src/vmm/`)
 
-- **Per-VM state (`ArmVm`)**: Stage-2 page-table root (`lib/pt::stage2`), allocated 8-bit or 16-bit
+- **Per-VM state (`ArmVm`)**: Stage-2 page-table root (`lib/cpu/pt::stage2`), allocated 8-bit or 16-bit
   **VMID** (with generation-based rollover), `VTCR_EL2`, and registered in-kernel MMIO / special
   register trap tables (matching `mmio_region[]` and `special_reg[]` in FreeBSD's `sys/arm64/vmm`).
 - **Per-vCPU state (`HypCtx`)**:
@@ -442,7 +442,7 @@ running unmodified `bhyve(8)` exercises several existing AbyssBSD subsystems alo
 ## 10. PCI Passthrough (`ppt`) & IOMMU Integration
 
 [IOMMU.md §10](IOMMU.md) explicitly marks Stage-2 / `ppt` passthrough as the natural next consumer
-of AbyssBSD's `sys/iommu` and `drivers/smmu` (and future Intel VT-d / AMD-Vi) work.
+of AbyssBSD's `sys/iommu` and `drivers/iommu/smmu` (and future Intel VT-d / AMD-Vi) work.
 
 - **Device reservation (`ppt` driver)**:
   - A stub PCI driver (`kernel/src/vmm/ppt.rs`) claims devices listed in the `pptdevs` loader
@@ -479,7 +479,7 @@ of AbyssBSD's `sys/iommu` and `drivers/smmu` (and future Intel VT-d / AMD-Vi) wo
 | Layer | Method |
 |---|---|
 | **ABI layout verification** | `cargo xtask abi-check` verifies `lib/vmm-abi` `#[repr(C)]` struct sizes, field offsets, and `_IO*` command numbers against FreeBSD 15.1 `sys/{dev,amd64,arm64}/vmm` headers on both `x86_64` and `aarch64` |
-| **MI core & virtual devices** | Host `cargo test` in `lib/pt` (EPT/NPT/Stage-2 walks, superpage split/merge), `lib/vmm-abi`, and `sys/vmm` (vCPU state machine, rendezvous ordering, `vlapic`/`vioapic`/`vhpet`/`vgic_v3`/`vtimer`, x86 instruction decoder fuzz/unit cases) |
+| **MI core & virtual devices** | Host `cargo test` in `lib/cpu/pt` (EPT/NPT/Stage-2 walks, superpage split/merge), `lib/vmm-abi`, and `sys/vmm` (vCPU state machine, rendezvous ordering, `vlapic`/`vioapic`/`vhpet`/`vgic_v3`/`vtimer`, x86 instruction decoder fuzz/unit cases) |
 | **In-kernel tests (`#[ktest]`)** | VM create/destroy, `VmMem` segment allocation & `mmap`, `VM_RUN` minimal guest payloads (real-mode/long-mode x86 & EL1 arm64 assembly blobs) executing MMIO/PIO/HVC exits |
 | **Virtual CI (QEMU)** | `aarch64` QEMU `virt,virtualization=on` (EL2 VHE) boots an AbyssBSD host that launches a nested minimal guest via `bhyve(8)`; `x86_64` QEMU with nested VMX/SVM boots a guest via `bhyve(8)` |
 | **Bare-metal reference hardware** | Boot FreeBSD 15.1 and Linux UEFI guests under `bhyve(8)` on all three hardware virtualization backends: **AMD SVM** (Ryzen 9 7900X X870E), **Intel VMX** (Core i7-12700KF Z690), and **Arm EL2 VHE** (Orange Pi 6 Plus CIX Sky1) |
@@ -493,7 +493,7 @@ of AbyssBSD's `sys/iommu` and `drivers/smmu` (and future Intel VT-d / AMD-Vi) wo
 
 | Stage | Milestone | Exit criterion |
 |---|---|---|
-| **V1** | `lib/vmm-abi` + `abi-check`, `lib/pt` (EPT, NPT, Arm Stage-2), `sys/vmm` (`Vm`, `Vcpu`, `VmMem`, rendezvous), `/dev/vmmctl` + `/dev/vmm/<name>` | Host tests pass; `#[ktest]` creates a VM, maps segments, and validates state transitions |
+| **V1** | `lib/vmm-abi` + `abi-check`, `lib/cpu/pt` (EPT, NPT, Arm Stage-2), `sys/vmm` (`Vm`, `Vcpu`, `VmMem`, rendezvous), `/dev/vmmctl` + `/dev/vmm/<name>` | Host tests pass; `#[ktest]` creates a VM, maps segments, and validates state transitions |
 | **V2** | `x86_64` Intel VMX + AMD SVM world switch, `vlapic`/`vioapic`/`vatpic`/`vatpit`/`vhpet`/`vpmtmr`/`vrtc`, x86 instruction emulator | Unmodified FreeBSD 15.1 `bhyve(8)` boots a multi-vCPU UEFI FreeBSD guest (serial console, `virtio-blk`, `virtio-net` over `tap`) on Intel VMX and AMD SVM |
 | **V3** | `aarch64` EL2 VHE kernel boot (`arch/aarch64/src/entry.rs`), `HypCtx` world switch, `vgic_v3`, `vtimer`, PSCI | Unmodified FreeBSD 15.1 `bhyve(8)` boots a multi-vCPU UEFI FreeBSD/Linux guest on QEMU `virt` EL2 and Orange Pi 6 Plus |
 | **V4** | `ppt` PCI passthrough over `sys/iommu` (SMMUv3, VT-d, AMD-Vi), APICv / AVIC posted-interrupt fast paths, `nmdm(4)`, performance parity audit | Passthrough NVMe/NIC works inside a `bhyve(8)` guest; VM-exit and virtio I/O within 2% of FreeBSD 15.1 |
@@ -504,7 +504,7 @@ of AbyssBSD's `sys/iommu` and `drivers/smmu` (and future Intel VT-d / AMD-Vi) wo
    (`HCR_EL2.E2H | TGE`) benefits the host kernel even without `vmm` (matches FreeBSD's own
    `arm64` boot model and simplifies `FEAT_HCX` / `SCTLR_EL2` handling). Should the VHE boot
    change land independently ahead of `V3`?
-2. **IOMMU dependency for `V4`**: `drivers/smmu` is already underway for `aarch64` ([ADR-0022](adr/0022-smmuv3-in-p9.md)),
+2. **IOMMU dependency for `V4`**: `drivers/iommu/smmu` is already underway for `aarch64` ([ADR-0022](adr/0022-smmuv3-in-p9.md)),
    whereas Intel VT-d (DMAR) and AMD-Vi (IVRS) are planned for P11. Should `V4` ship `ppt` on
    `aarch64` SMMUv3 first and add x86 `ppt` as VT-d/AMD-Vi land?
 3. **`nmdm(4)` vs. PTY consoles**: `vm-bhyve` and many `bhyve(8)` scripts expect `/dev/nmdm*`

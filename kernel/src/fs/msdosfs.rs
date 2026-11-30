@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! msdosfs (P5.6, docs/VFS.md §10.4): FAT12/16/32 over `lib/fat`'s engine,
+//! msdosfs (P5.6, docs/VFS.md §10.4): FAT12/16/32 over `lib/fs/fat`'s engine,
 //! as FreeBSD's msdosfs presents it.
 //!
 //! A file is named by where its directory entry lies, and its number is

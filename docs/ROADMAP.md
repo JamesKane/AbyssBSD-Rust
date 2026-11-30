@@ -54,9 +54,9 @@ P0 Foundations ─► P1 Boot ─► P2 Core kernel ─► P3 Devices & ACPI ─
 
 - Cargo workspace, `rust-toolchain.toml` (pinned stable, edition 2024, the four targets), lint
   configuration, `rustfmt.toml`, and CI policy checks (no external deps, `SAFETY:` comments).
-- `xtask` skeleton: `build`, `run`, `test`, `image` (FAT32 ESP via our own `lib/fat` writer),
+- `xtask` skeleton: `build`, `run`, `test`, `image` (FAT32 ESP via our own `lib/fs/fat` writer),
   and `--remote` execution on the build server.
-- `tools/syscallgen` producing `lib/abi` syscall tables from `../freebsd-src/sys/kern/syscalls.master`.
+- `tools/syscallgen` producing `lib/base/abi` syscall tables from `../freebsd-src/sys/kern/syscalls.master`.
 - `cargo xtask abi-check` pipeline proven on a handful of structs (`timespec`, `stat`, `sigaction`).
 - Build server provisioned (rustup, qemu, edk2, bare git repo, CI hook).
 - In-house test harness for kernel tests (`#[ktest]` collection via linker section).
@@ -172,7 +172,7 @@ named above.
   quiescing devices in reverse dependency order.
 
 Also required:
-- The AML corpus and `lib/devtree` pass on the host.
+- The AML corpus and `lib/firmware/devtree` pass on the host.
 - CI runs with the verifier on.
 - The P3 performance suite is within 2% of FreeBSD on bhyve.
 
@@ -185,7 +185,7 @@ boot`, local QEMU and the build server's bhyve, verifier on in every case):
   (vtblk1 and nvme0 detached under random reads) passes with balanced ledgers.
 - `system_powerdown` runs `_PTS(5)`, quiesces devices in reverse dependency order, and powers off
   through ACPI S5 or PSCI.
-- The AML corpus and `lib/devtree` pass on the host.
+- The AML corpus and `lib/firmware/devtree` pass on the host.
 - The P3 suite: all 17 benchmarks faster than FreeBSD on bhyve (geometric mean 0.34, P3.9).
 
 Carried into P4.0: the aarch64 P2 and P3 numbers (recorded under TCG, not gating) are still not
@@ -303,7 +303,7 @@ thermally safe ([ADR-0023](adr/0023-hardware-scope-consumer-decade.md), HARDWARE
 milestones and what is already measured: [MACPRO.md](MACPRO.md).
 
 - QEMU and host tests first: an Ivy Bridge boot case, the loader's EFI 1.10 tests,
-  `platform/apple-mac` with the Darwin `_OSI`, `ichwd` for Patsburg, `coretemp`, `asmc` with the
+  `platform/apple/mac/description` with the Darwin `_OSI`, `ichwd` for Patsburg, `coretemp`, `asmc` with the
   fan floor policy, `bge` for the BCM57762.
 - Then on the machine, when the FreeBSD-fork project's thermal work hands it over: first boot
   through the Startup Manager, the thermal gate (no sustained load before `asmc`'s fan policy runs),
@@ -323,7 +323,7 @@ or more.
 Status (2026-11-27, merged to `main`):
 - **Done:**
   - MP1: the `x86_64-ivybridge` boot case and the EFI 1.10 checks;
-  - MP2's interface: Darwin `_OSI` through `platform/apple-mac` (ADR-0027);
+  - MP2's interface: Darwin `_OSI` through `platform/apple/mac/description` (ADR-0027);
   - from MP3: `ichwd` for Patsburg, `coretemp`, the device-property applier and `asmc`.
 - **Open:**
   - MP0's capture, asked of the FreeBSD-fork project;
@@ -737,7 +737,7 @@ stock 15.1. Open:
   `vm.pmap.pg_ps_enabled=0` scored the same), not the shared fault path (a write fault on a resident
   page matched). Timers with a fence after the zero (else `rep stosb`'s store drain lands on the next
   locked instruction) put the object's `BTreeMap` at 205 cycles a lookup and 371 an insert. An
-  object's pages are now in `lib/radix`, a 16-way radix tree as FreeBSD's `pctrie`: anonymous fault
+  object's pages are now in `lib/base/radix`, a 16-way radix tree as FreeBSD's `pctrie`: anonymous fault
   629 to 550 ns (stock 580), copy-on-write 704 to 615 (stock 665). `p4` (3 runs): every component
   passes, `vm` 0.952, geometric mean 0.906. The stock side's pin had been a no-op when cpufreq
   believed it already at 3000 MHz (the package boosted to 5.47 GHz): the runners write another level
@@ -794,7 +794,7 @@ stock 15.1. Open:
     failed). In the boot tier three cases failed; their logs were kept outside the tree.
     - **`fsx` read stale data on UFS** (`ufs_soft_updates_survive_fsck`, `x86_64`): a mapped read found old
       bytes where zeros belong. Seen once in CI's runs. **Found and fixed 2026-11-29.** The kernel's
-      `ftruncate` and `write` drop what `lib/ufs`'s allocator gave (`NewSpace`) when the call then fails,
+      `ftruncate` and `write` drop what `lib/fs/ufs`'s allocator gave (`NewSpace`) when the call then fails,
       and `write` also returned before applying it. A call grows the file's old last fragment (into a new
       place, often) and can then find no space for the new last block; the kernel waits for soft updates to
       free some and tries again, and the second try, finding the block grown, says nothing of it. So the
@@ -836,7 +836,7 @@ stock 15.1. Open:
   - **CPU numbering (found and fixed 2026-11-29).** AbyssBSD numbered CPUs in the MADT's order: on this
     machine 0-11 the first thread of each of the 12 cores, 12-23 the second. FreeBSD/amd64 numbers them by
     APIC ID, the boot CPU's nodes rotated to the front at each level, so a core's two threads are neighbors
-    (`topo_probe`, `assign_cpu_ids`). Ours now does the same (`lib/acpi-tables/src/cpu_order.rs`, tested on
+    (`topo_probe`, `assign_cpu_ids`). Ours now does the same (`lib/firmware/acpi-tables/src/cpu_order.rs`, tested on
     this machine's MADT against stock's numbering; the package, core and thread levels, not FreeBSD's cache
     groups); arm64 keeps the MADT's order, as FreeBSD's does. The scheduler's choice of an idle CPU had
     relied on the old order, so it now prefers, of equally loaded CPUs, one whose core's other threads are
@@ -989,7 +989,7 @@ supersedes [ADR-0018](adr/0018-desktop-architecture.md).
 | Breadth of the FreeBSD ABI (sysctl/ioctl/netlink long tail) | P6/P7 stall on small issues | Syscall/ioctl usage telemetry (log the first use of anything unimplemented), kyua and differential tests to prioritize |
 | VM + UFS2 + buffer cache interaction (data corruption) | Lost data, loss of trust | Host-tested on-disk crates, `fsck_ffs` validation on every CI image, crash-consistency tests (kill the VM mid-write) |
 | Weak memory ordering bugs only visible on ARM64 | Heisenbugs | Both arches gate every merge, real ARM64 hardware early, Miri/loom-style in-house model checks for lock-free code |
-| No external crates means everything is built here | Scope creep | Keep `lib/*` crates minimal and purpose-built, and favor the simplest correct design |
+| No external crates means everything is built here | Scope creep | Keep the pure crates minimal and purpose-built, and favor the simplest correct design |
 | Rust stable-toolchain gaps (e.g. arm64 branch protection) | Hardening delayed | Track upstream. ADR required for any nightly opt-in |
 | Performance below FreeBSD's | AbyssBSD is not a credible replacement | The 2% bound gates every phase from P2 ([ADR-0011](adr/0011-performance-parity.md)), so losses are caught in the layer that causes them. Nightly cumulative suites. Hot-path designs weighed against ARM64 costs before P8 makes arm64 gating |
 | Physical hardware variety | Slow v1.0 | A small set of Tier 1 machines, SystemReady-only on ARM64 |

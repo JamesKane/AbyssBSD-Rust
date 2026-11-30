@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! cd9660 (docs/VFS.md §10.7): ISO 9660 volumes with Rock Ridge and
-//! Joliet, read-only, over `lib/cd9660`'s engine, as FreeBSD 15.1's cd9660
+//! Joliet, read-only, over `lib/fs/cd9660`'s engine, as FreeBSD 15.1's cd9660
 //! presents them.
 //!
 //! Directory records go through the disk's buffer cache; file data through

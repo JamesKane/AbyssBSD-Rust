@@ -70,7 +70,7 @@ cargo xtask --remote perf --suite p2  # benchmarks vs FreeBSD 15.1 in bhyve (PER
 cargo xtask run --arch aarch64        # interactive QEMU (Ctrl-A X quits); --cmdline abyss.halt=1 keeps it up
 cargo xtask check                     # fmt, clippy for host and UEFI targets, policy
 cargo xtask syscallgen --check        # generated syscall table matches ../freebsd-src
-cargo xtask abi-check                 # lib/abi layouts vs FreeBSD headers (on the build server)
+cargo xtask abi-check                 # lib/base/abi layouts vs FreeBSD headers (on the build server)
 cargo xtask --remote test --tier unit # anything, on the build server
 ```
 

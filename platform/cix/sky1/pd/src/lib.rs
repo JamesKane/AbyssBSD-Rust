@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! `sky1_pd`: the CIX Sky1's SCMI power domains, served by Trusted Firmware over SMC (Sky1 SoC
 //! specification 01 §1.3). There is no ACPI device for the agent: the platform description
-//! (`platform/cix-sky1`) names it, with its 128-byte shared memory in memory the UEFI map
-//! reserves, and `acpi0` adds it as a child. Consumers the platform description gives a line
-//! to (the GPU, domain 21) vote on a domain through `AttachCx::power_domain`.
+//! (`platform/cix/sky1/description`) names it, with its 128-byte shared memory in memory the
+//! UEFI map reserves, and `acpi0` adds it as a child. Consumers the platform description gives a
+//! line to (the GPU, domain 21) vote on a domain through `AttachCx::power_domain`.
 //!
 //! The driver issues no firmware call itself (DRIVER-MODEL.md §8.7): the kernel gives it a
 //! [`Conduit`] that makes the one call it is granted, SiP function `0xC2000001`.

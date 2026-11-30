@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! `hidmap`'s kernel half: a `hidbus` child whose collection a driver's
 //! tables map to evdev events (`hms`, `hcons`, `hsctrl`). The mapping
-//! itself is `lib/hid`'s [`hid::hidmap`]; this builds the evdev device
+//! itself is `lib/protocol/hid`'s [`hid::hidmap`]; this builds the evdev device
 //! from it, runs the reports through it while the device is open, and
 //! adds the `dev.<driver>.<unit>.debug` knob FreeBSD's `HID_DEBUG`
 //! kernels (15.1's GENERIC among them) give every `hidmap` driver.

@@ -9,13 +9,13 @@ Stock Wayland and Sway from FreeBSD 15.1 packages, unmodified, on the card under
   logs to `/var/log/sway.log`. The log says what drew the capture: wlroots' `Creating pixman
   renderer`, and glmark2's `GL_RENDERER` (`llvmpipe`).
 - `accept-x86_64-gop-kms.png`: the capture, taken with `grim` on the machine under test:
-  `simpledrm` (`drivers/gop-kms`) in QEMU on x86_64, 1280x800, Sway 1.12, wlroots 0.20.2, Mesa
+  `simpledrm` (`drivers/gpu/firmware/gop-kms`) in QEMU on x86_64, 1280x800, Sway 1.12, wlroots 0.20.2, Mesa
   26.2.2 llvmpipe. The jellyfish runs at about 400 frames a second.
 - `accept-aarch64-gop-kms.png`: the same on arm64 (`virt` with `ramfb`, 800x600, under emulation, so
   the jellyfish runs at about 7 frames a second).
 
 - `accept-x86_64-amd-display.png`: the same on the X870E, on the Radeon 610M's display (`amd-display`,
-  `drivers/amd-kms` through `drivers/drmn`) at 1920x1080, Sway 1.12, Mesa 26.2.2 llvmpipe, the jellyfish at
+  `drivers/gpu/amd/kms` through `drivers/gpu/drmn`) at 1920x1080, Sway 1.12, Mesa 26.2.2 llvmpipe, the jellyfish at
   about 549 frames a second. fastfetch lists both the GeForce RTX 4070 and the AMD Raphael.
 - `kmsflip.c`: a client with raw ioctls and no libdrm that sets the mode and flips between two buffers on a card
   (`kmsflip [node [hold-seconds]]`).

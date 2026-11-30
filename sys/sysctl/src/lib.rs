@@ -4,7 +4,7 @@
 //! Every node has a number, unique among its siblings, and a name; a node's
 //! OID is the path of numbers from the root, and its full name the path of
 //! names joined by dots (`kern.ostype` is `{1, 1}`). Nodes with a fixed
-//! number in FreeBSD (`lib/abi::sysctl`) keep it, because userland asks for
+//! number in FreeBSD (`lib/base/abi::sysctl`) keep it, because userland asks for
 //! them by number; the rest get numbers counted down from `0x7fffffff` as
 //! they are registered, so newer nodes list first, and are found by name,
 //! as in FreeBSD.

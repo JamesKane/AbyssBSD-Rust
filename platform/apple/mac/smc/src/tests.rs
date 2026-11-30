@@ -356,7 +356,7 @@ fn encodings_decode_as_freebsds() {
     assert_eq!(value::limit((-1f32).to_bits().to_le_bytes()), (0, false));
 }
 
-/// The Mac Pro's floor, as `platform/apple-mac` states it.
+/// The Mac Pro's floor, as `platform/apple/mac/description` states it.
 const MAC_PRO: Floor = Floor {
     fwmin: 790,
     top: 2600,
@@ -516,11 +516,11 @@ fn an_smc_set_aside_is_tried_again_after_the_backoff() {
 }
 
 // The driver's own sampling, against the fake SMC with the properties
-// `platform/apple-mac` states for `MacPro6,1`.
+// `platform/apple/mac/description` states for `MacPro6,1`.
 
 use crate::machine::{Machine, Props};
 
-/// `platform/apple-mac`'s `MACPRO6_1`, as `sys/acpi` hands it over.
+/// `platform/apple/mac/description`'s `MACPRO6_1`, as `sys/acpi` hands it over.
 struct MacPro;
 
 impl MacPro {

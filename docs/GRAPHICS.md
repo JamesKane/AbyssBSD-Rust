@@ -86,7 +86,7 @@ are dual MIT/GPL). GPL-only DRM core and driver files are never read
 ──────────────────────────────────────────────────────────────────────────────────────────────────
  drivers      gop-kms   virtio-gpu   panthor   linlondp + sky1-dp + phy + panel   amdgpu   msm …
 ──────────────────────────────────────────────────────────────────────────────────────────────────
- libs         lib/edid · lib/dp (AUX, link training) · lib/drm-fourcc · lib/kms-check (host-tested)
+ libs         drivers/gpu/common/edid · lib/dp (AUX, link training) · drivers/gpu/common/drm-fourcc · drivers/gpu/common/kms-check (host-tested)
 ```
 
 | Crate | Contents | `unsafe` |
@@ -95,8 +95,8 @@ are dual MIT/GPL). GPL-only DRM core and driver files are never read
 | `sys/fence` | Fences, timelines, reservations, sync files, the signalling context | small (callback lists) |
 | `sys/vm` (extended) | `BufferObject`, the device pager, `DmaBuf`, reclaim integration | yes (it is the VM) |
 | `sys/vm::dma` (extended) | `IoAddressSpace`, `IoPageTable<F>`, `BusAddr` | yes |
-| `lib/edid`, `lib/dp`, `lib/drm-fourcc`, `lib/kms-check` | Pure logic: EDID and DisplayID, DP link training state machines, pixel formats and modifiers, atomic-state validation | forbidden |
-| `drivers/*` | GPU and display drivers | **forbidden** |
+| `drivers/gpu/common/edid`, `lib/dp`, `drivers/gpu/common/drm-fourcc`, `drivers/gpu/common/kms-check` | Pure logic: EDID and DisplayID, DP link training state machines, pixel formats and modifiers, atomic-state validation | forbidden |
+| `drivers/gpu/` | GPU and display drivers | **forbidden** |
 
 ## 4. Memory
 
@@ -302,7 +302,7 @@ order), and the KMS device is revoked through its gate.
 
 ### 7.3 Atomic commits
 
-- `check` is pure: `lib/kms-check` validates the generic rules (plane-CRTC compatibility, format
+- `check` is pure: `drivers/gpu/common/kms-check` validates the generic rules (plane-CRTC compatibility, format
   and modifier support, scaling limits, bandwidth when the driver gives a model) on the host. The
   driver's `check` adds hardware limits.
 - Commits may be **nonblocking**. They wait on their buffers' fences (`IN_FENCE_FD`), program the
@@ -314,7 +314,7 @@ order), and the KMS device is revoked through its gate.
 - Hot-plug interrupts and DP HPD-IRQs are handled in the connector driver's thread handler. They
   produce a devd notification (the exact `system`/`subsystem`/`type` strings are **to record**
   from FreeBSD's `drm-kmod`) and the DRM hotplug event that compositors listen for.
-- EDID and DisplayID are parsed by `lib/edid`, which is host-tested and fuzzed. Monitor data is
+- EDID and DisplayID are parsed by `drivers/gpu/common/edid`, which is host-tested and fuzzed. Monitor data is
   untrusted input.
 - DP over USB-C needs the Type-C event provider and PHY lane leasing (DRIVER-MODEL.md §9.3).
 
@@ -389,7 +389,7 @@ GPU is an NVIDIA RTX 4070, and its CPU has an RDNA2 iGPU.
 
 ## 11. Testing
 
-- **Host**: `lib/edid` and `lib/dp` against captured EDIDs and DP traces (fuzzed); `lib/kms-check`
+- **Host**: `drivers/gpu/common/edid` and `lib/dp` against captured EDIDs and DP traces (fuzzed); `drivers/gpu/common/kms-check`
   against recorded atomic states; fence, timeline, and wound-wait algorithms model-checked with the
   in-house loom-style checker.
 - **Differential**: the DRM ioctl results from libdrm's test programs (`modetest`, `drmdevice`) and
@@ -427,7 +427,7 @@ those results are recorded and do not gate.
 
    **2026-11-24:** both X870E GPUs were brought up far enough to read them, and the owner has chosen to
    carry the **Radeon first, on the iGPU**, to completion (§16), matching the ADRs. The RTX 4070
-   (`drivers/drmn`'s NVIDIA half, `lib/nvgpu`, the clean-room `nvidia-nova` specification) stays where it
+   (`drivers/gpu/drmn`'s NVIDIA half, `drivers/gpu/nvidia/nvgpu`, the clean-room `nvidia-nova` specification) stays where it
    stopped: identified, its Video BIOS and firmware files read, and the firmware security microcode's FRTS
    command run once on request (§9 of HARDWARE.md); the GSP boot waits.
    On FreeBSD a native GPU driver is a child of the PCI function's `vgapci` (`drmn0` under `vgapci0`
@@ -479,7 +479,7 @@ it. Frame rates are diagnostics (§12), not gates.
 
 ## 15. Sky1 display: state and what the board must answer
 
-`drivers/linlondp` (the Linlon-D6 display processor) is built and host tested against a simulated
+`drivers/gpu/arm/linlondp` (the Linlon-D6 display processor) is built and host tested against a simulated
 device written from the same clean-room specification, so the tests show the driver agrees with the
 specification and with itself, not that the silicon does. Built: register model, block discovery,
 mode to timing registers (modes that overflow a field are refused, not truncated), one display's data
@@ -508,7 +508,7 @@ Open questions for the board session (the specification leaves them open):
    checked against the Mesa in the 15.1 packages (the freedesktop host refuses automated fetches).
 6. A buffer's pages must stay resident while mapped; the core has no pin yet.
 
-### 15.1 DisplayPort transmitter (`drivers/sky1-dp-tx`)
+### 15.1 DisplayPort transmitter (`drivers/gpu/cix/sky1-dp-tx`)
 
 Built and host tested against a simulated core and sink (same caveat as above): register model, the
 AUX channel (chunking, defer and timeout retries, I2C over AUX, EDID), sink capability parsing, rate,
@@ -526,7 +526,7 @@ is right for a sink that honours the polarity bits; the DATA_CONTROL and TU_CONF
 whether the interrupt cause is clear on read; whether the PHY wants lane 0's drive for every lane; the
 exact `CIXH502F` `_DSD`, `CLKT` and `RSTL` names (needs the DSDT; the corpus has them).
 
-### 15.2 USB-C/DisplayPort combo PHY (`drivers/sky1-usbdp-phy`)
+### 15.2 USB-C/DisplayPort combo PHY (`drivers/gpu/cix/sky1-usbdp-phy`)
 
 Built and host tested (simulated registers and interface window): the initialisation tables for DP only,
 USB plus DP in both orientations, and USB only; powering the shared core in the specified order with
@@ -573,8 +573,8 @@ display, which the boot display (DP 4) needs before any of it can drive that con
 
 ### 15.4 The transmitter's driver and the chain to a card
 
-Built (host tested; not run on hardware): `lib/edid` (base block: detailed timings, name, size, depth;
-malformed data is an error, not a panic); `drivers/sky1-dp`, the ACPI driver for `CIXH502F`, with the
+Built (host tested; not run on hardware): `drivers/gpu/common/edid` (base block: detailed timings, name, size, depth;
+malformed data is an error, not a panic); `drivers/gpu/cix/sky1-dp`, the ACPI driver for `CIXH502F`, with the
 hot-plug interrupt thread, an encoder (link up, video clock, video adapter, stream on) and a connector
 (detect, modes from the monitor or the standard fallback list, EDID), published by unit number; and the
 display driver (`komeda`) now waits for the transmitter of its number, builds the card with that output
@@ -654,13 +654,13 @@ succeed. The hardware facts the driver now follows, each learned on the board:
    packet, as the standard's helpers do; a transaction left open stops the sink answering. A failed link
    bring-up (`Aux(Nack)` right after a shutdown) is retried after a pause, then once from a full re-initialisation.
 9. **Buffer release.** A flip can take effect a frame after its event is sent, so a buffer is released once
-   three newer commits have replaced it (`retire` in `drivers/linlondp/src/card.rs`); earlier releases showed
+   three newer commits have replaced it (`retire` in `drivers/gpu/arm/linlondp/src/card.rs`); earlier releases showed
    as `F_TRANSLATION` faults from the unit's stream. If the latch can be later than one frame, release should
    follow the interrupt that confirms the latch (not seen).
-10. **Detach.** The transmitter's register windows are revocable (`Window` in `drivers/sky1-dp/src/lib.rs`):
+10. **Detach.** The transmitter's register windows are revocable (`Window` in `drivers/gpu/cix/sky1-dp/src/lib.rs`):
     the driver gives them back at stop whichever of encoder and display unit detaches first; later reads give
     0 and writes do nothing.
-11. **Mode list.** `lib/edid` reads CTA-861 extension blocks (`lib/edid/src/cta.rs`): the video data block's
+11. **Mode list.** `drivers/gpu/common/edid` reads CTA-861 extension blocks (`drivers/gpu/common/edid/src/cta.rs`): the video data block's
     standard video codes, looked up in a table of the progressive 480p to 2160p timings (each entry carries the
     rate it is meant to give and a test checks it to 0.1 %), and the detailed timings after the data blocks.
     A size at a rate already given is not added twice; only the base block's first timing is preferred; a
@@ -679,8 +679,8 @@ readout does not say the link rate and lanes.
 ## 16. Radeon on the X870E (Raphael, then Navi 22)
 
 Specification: `~/Projects/OS/chinese-wall/specs/amd-rdna2` (sections 01 to 12; every source MIT).
-Code: `lib/amdgpu` (MIT, with AMD's notices), `drivers/drmn` (the AMD half; "drmn" is the AbyssBSD kernel's
-display and render driver name), `drivers/amd-kms` (the display card), `vgapci`.
+Code: `drivers/gpu/amd/amdgpu` (MIT, with AMD's notices), `drivers/gpu/drmn` (the AMD half; "drmn" is the AbyssBSD kernel's
+display and render driver name), `drivers/gpu/amd/kms` (the display card), `vgapci`.
 
 Status: the Radeon 610M (Raphael, 1002:164e) drives the display, takes modes from the monitor's EDID, runs
 Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The Navi 22 (Z690-A) is not started.
@@ -732,7 +732,7 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
 
 ### 16.2 Display scan-out and the KMS card
 
-- **Adoption.** The card (`drivers/amd-kms`, over `lib/amdgpu/src/flip.rs`) registers only if the firmware's
+- **Adoption.** The card (`drivers/gpu/amd/kms`, over `drivers/gpu/amd/amdgpu/src/flip.rs`) registers only if the firmware's
   display is running (timing generator on, surface at the start of video memory) and the console's framebuffer
   is the start of this device's BAR0; with another GPU as the boot display it does nothing. `hw.drmn.kms` is on
   unless set to 0. The device registers as `dri/card1` and retires the firmware framebuffer card.
@@ -762,7 +762,7 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
   (1080p25 has the totals of 1080p50). `dev.drmn.<unit>.sink` shows the result. The plane takes a size equal to one of the
   modes' at the corner and copies exactly that size into the surface, whose pitch stays 1920 pixels; a mode-set
   commit calls `Display::set_mode` and turning the controller off sets the firmware's mode again.
-- **Hot-plug** (`drivers/drmn/src/hotplug.rs`, `lib/amdgpu/src/hpd.rs`; 08 section 4.3). A kernel thread
+- **Hot-plug** (`drivers/gpu/drmn/src/hotplug.rs`, `drivers/gpu/amd/amdgpu/src/hpd.rs`; 08 section 4.3). A kernel thread
   (`amd-hpd`) reads the line's sense (`HPD0_DC_HPD_INT_STATUS` `0x14f50` bit 1; `0x12` with the Dell connected)
   every 250 ms and needs four agreeing reads (one second) to call a change. **Unplugged:** the EDID is
   forgotten and `Connector::detect` says disconnected (`Display::connected`). **Plugged in:** the EDID is read
@@ -795,20 +795,20 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
 - **Interrupts.** `vgapci` enables one MSI message (`hw.vgapci.msi`, on by default), turns bus mastering on and
   calls the sink the GPU driver registers (`vgapci::InterruptSink`). The interrupt handler's ring (64 KiB,
   2,048 entries, write-back slot after it) is in video memory at BAR0 offset 128 MiB, addressed by its GPU
-  address and not snooped; this works with both hubs' contexts off. `lib/amdgpu/src/ih.rs` has the bring-up,
+  address and not snooped; this works with both hubs' contexts off. `drivers/gpu/amd/amdgpu/src/ih.rs` has the bring-up,
   the entry decoder and the drain (host tested: wraps, overflow restarts at the oldest entry, hostile pointers
   handle nothing). Entries: client 4 source `0x3c` is the display's frame start (`OTG0_OTG_GLOBAL_SYNC_STATUS`
   bit 0 enables, bit 4 clears); client `0x14` source 181 is the graphics fence; client 8 source 224 is the DMA
   trap. `dev.drmn.<unit>.irq` counts them. The read pointer is published through its doorbell (BAR2 byte
   `0xbc0`, `IH_DOORBELL_RPTR`).
-- **Translation hubs** (`lib/amdgpu/src/gmc.rs`; 05 section 5.1 order): both hubs get the GART's flat table,
+- **Translation hubs** (`drivers/gpu/amd/amdgpu/src/gmc.rs`; 05 section 5.1 order): both hubs get the GART's flat table,
   AGP off, a dummy page, the L1 buffer and a read-modify-write of the L2 so the firmware's ECO bits survive,
   context 0 on (`0x007ffe01`, L2 `0x00080e01`, L1 `0x00001d59`), the fifteen user contexts and the invalidation
   engines. The graphics hub (GFXHUB) is set up before the memory hub (MMHUB), which the display shares, and
   each step is checked by the frame counter still counting. The GART table is 2 MiB (1 GiB of GPU address
   space), every entry invalid, plus one dummy system page from a 44-bit DMA tag. Invalidation goes through
   engine 17 with the memory hub's semaphore taken around it.
-- **Doorbells** (`lib/amdgpu/src/doorbell.rs`): `RCC_DOORBELL_APER_EN`, the interrupt handler's range (dword
+- **Doorbells** (`drivers/gpu/amd/amdgpu/src/doorbell.rs`): `RCC_DOORBELL_APER_EN`, the interrupt handler's range (dword
   `0x2f0`, two dwords) and the DMA engine's (RSMU range `0x500ef0`) programmed behind the NBIF index/data pair
   (`RSMU_INDEX` `0x50`, `RSMU_DATA` `0x54`, the index put back as found).
 - **Differences from Linux's settings** that are left as the firmware set them: L1 TLB control `0x501`, fault
@@ -816,7 +816,7 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
 
 ### 16.4 The security processor and the engines' firmware
 
-- **PSP** (`lib/amdgpu/src/psp.rs`, `drivers/drmn/src/psp.rs`): the secure OS is already running at handover
+- **PSP** (`drivers/gpu/amd/amdgpu/src/psp.rs`, `drivers/gpu/drmn/src/psp.rs`): the secure OS is already running at handover
   (`C2PMSG_81` nonzero; version register `0x420016`). The driver creates the ring (MP0 `C2PMSG_64`, `_67`
   write pointer, `_69` to `_71` address and size; 64-byte frames), loads the table of contents
   (`psp_13_0_5_toc.bin` from offset `0x100`, 1,536 bytes, command `0x20`) and sets up the trusted memory zone
@@ -825,14 +825,14 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
   from linux-firmware 20261019, checked against 02 section 11) on a kernel thread, because a sysctl writer
   cannot sleep. **Teardown** (03 section 9) destroys the zone (command `0x07`) then the ring
   (`DESTROY_RINGS` `0x00030000`); a chip reset needs it because the security processor survives a mode-2 reset.
-- **Engines' firmware** (`lib/amdgpu/src/gcfw.rs`, `drivers/drmn/src/gcload.rs`): the vendor containers give
+- **Engines' firmware** (`drivers/gpu/amd/amdgpu/src/gcfw.rs`, `drivers/gpu/drmn/src/gcload.rs`): the vendor containers give
   twelve images in the security processor's order (SDMA0, CE, PFP, ME, MEC1, MEC2, the restore lists CNTL, GPM,
   SRM, IRAM, DRAM, RLC_G), each loaded through the staging buffer, then the start-autoload command. Size
   vectors (SDMA 33,792; CE 263,040; PFP and ME 263,168; MEC 267,440; RLC_G 25,088) are checked on the vendor's
   files (`AMDGPU_FIRMWARE_DIR`). The autoload finishes with `RLC_RLCS_BOOTLOAD_STATUS` `0xc0000001` and
   `CP_STAT` 0; the command processors stay halted until released. At handover the graphics engines are not
   started (`RLC_GPM_STAT` `0x00f40016`, `RLC_CNTL` 0, all processors halted).
-- **Power firmware (SMU)** (`lib/amdgpu/src/smu.rs`): mailbox through `PCIE_INDEX2`/`DATA2` (BAR5 `0x38`/`0x3c`),
+- **Power firmware (SMU)** (`drivers/gpu/amd/amdgpu/src/smu.rs`): mailbox through `PCIE_INDEX2`/`DATA2` (BAR5 `0x38`/`0x3c`),
   byte addresses flags `0x3b10024` (bit 0: running), message `0x3b10508`, response `0x3b10984`, argument
   `0x3b10988`; messages used: 2 version, 25 driver interface (5), 10 graphics device reset, 15 graphics clock,
   16 enabled features, 11/12/13 driver table address and transfer (the metrics table, id 7). No message is
@@ -840,19 +840,19 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
 
 ### 16.5 The display firmware, HDMI and mode setting
 
-- **Display microcontroller** (`lib/amdgpu/src/dmcub.rs`, `drivers/drmn/src/dmcub.rs`; 08 section 3.2): the
+- **Display microcontroller** (`drivers/gpu/amd/amdgpu/src/dmcub.rs`, `drivers/gpu/drmn/src/dmcub.rs`; 08 section 3.2): the
   platform's firmware is asked to stop, the unit is held in reset, the security processor loads the driver's image
   (type 51, 239,392 bytes), windows 2 to 6 (region 5), mailboxes and boot options are programmed, the unit
   released; `DMCUB_SCRATCH0` goes `0x42` to `0x43` (display firmware, mailbox ready). The picture never blanks
   through it. The security processor writes windows 0 and 1 itself at the platform layout's `0x0n00_0000` bases
   (not the `0x6000_0000` ones 08 section 3.2 lists). Commands go through inbox 1 (64-byte slots, the read
   pointer waited for); version `0x5003700`.
-- **HDMI** (`lib/amdgpu/src/hdmi.rs`): the audio encoder setup, endpoint configuration bracketed by the clock
+- **HDMI** (`drivers/gpu/amd/amdgpu/src/hdmi.rs`): the audio encoder setup, endpoint configuration bracketed by the clock
   gating disable, the audio clock, the encoder's HDMI mode, the AVI info frame (`hdmi::avi_for`, checksums
   checked against the specification), packet controls, enable and unmute. The endpoint is written from the
   EDID's short audio descriptors, speaker allocation and basic-audio flag. **Sound works on the X870E** (a
   1 kHz tone through the Dell ST2421L's audio-out, heard clean; the monitor has no speakers of its own, its
-  audio-out is a line-out): `drivers/hda` runs an output stream on the Radeon's controller (`hdac1`, 1002:1640)
+  audio-out is a line-out): `drivers/sound/hda/driver` runs an output stream on the Radeon's controller (`hdac1`, 1002:1640)
   into its codec (`hdacc1`, ATI `0xaa01`; `hdaa1`: pins 3, 5, 7, 9 and 11, all digital outputs, each
   converter behind one pin; pin 3 and converter 2 are endpoint 0 and DIG0) as `dev.hdaa.1.tone` (§16.11). The
   order that works after a boot: `hdmi_audio`, `edid`, `hdmi` (display side), then the tone. Until `hdmi`, the pin
@@ -867,13 +867,13 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
   regeneration pairs (`hdmi::acr_values`: the HDMI table's N and CTS for 25.175, 25.2, 27, 27.027, 74.25 and
   148.5 MHz, the formula N 4096/6272/6144 with CTS = clock x N / (128 x rate) for any other) when the audio
   side is set up; tones were heard clean at 1080p60, 720p60 and 640x480 on the X870E.
-- **EDID over DDC** (`lib/amdgpu/src/ddc.rs`): the display core's hardware I2C engine (08 section 4.7):
+- **EDID over DDC** (`drivers/gpu/amd/amdgpu/src/ddc.rs`): the display core's hardware I2C engine (08 section 4.7):
   arbitration, pin hand-over (all restored on every path), up to four transactions per run (segment pointer,
   offset write, read). `MICROSECOND_TIME_BASE_DIV` reads `0x00120218` rather than the `0x00120264` the
   specification's prescale of 500 expects; the driver tries 500, then the platform's value, and 500 works. The
   real EDID of the X870E's Dell ST2421L (`tests/corpus/x870e/abyssbsd/edid-hdmi-a-1.txt`) is the test vector in
-  `lib/edid`. The clock actually produced, the engine with the display firmware running, and SCDC are not measured.
-- **Mode setting** (`lib/amdgpu/src/timing.rs`, `modeset.rs`; sequence in `Amd::set_mode`): the timing
+  `drivers/gpu/common/edid`. The clock actually produced, the engine with the display firmware running, and SCDC are not measured.
+- **Mode setting** (`drivers/gpu/amd/amdgpu/src/timing.rs`, `modeset.rs`; sequence in `Amd::set_mode`): the timing
   generator's eight registers from 08 section 2.2 (they reproduce the GOP's 1080p60 exactly); `preflight`
   (live registers must be as 08 section 3.7 says), `plan`/`plan_retimed`, `stop`, `apply`, `start`;
   `snapshot`/`plan_restore` put the firmware's own values back exactly. With no pixel-clock change (1080p50,
@@ -896,7 +896,7 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
 
 ### 16.6 The graphics, DMA and compute engines
 
-- **Graphics block** (`lib/amdgpu/src/gc.rs`, `pm4.rs`, `mqd.rs`, `kiq.rs`; 06): golden settings of GC 10.3.6
+- **Graphics block** (`drivers/gpu/amd/amdgpu/src/gc.rs`, `pm4.rs`, `mqd.rs`, `kiq.rs`; 06): golden settings of GC 10.3.6
   (22 entries), per-VMID shader memory configuration, the clear-state buffer (949 dwords), the command processors
   released (a released processor is busy running its firmware; `CP_STAT` is not waited to idle). **The graphics
   ring runs only through the kernel interface queue (KIQ):** the KIQ is programmed directly on MEC2 pipe 1, then
@@ -904,7 +904,7 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
   programmed the firmware reads a zero descriptor address and faults at address 0. Doorbell writes are 64-bit.
   The ring's write pointer is a **count that never wraps** (doorbell and poll word get the 64-bit count; the ring
   offset is the count modulo the size); a wrapped pointer stalls the ring at its first wrap.
-- **User address spaces** (`lib/amdgpu/src/vm.rs`: four-level tables in video memory): the ring switches a VMID's
+- **User address spaces** (`drivers/gpu/amd/amdgpu/src/vm.rs`: four-level tables in video memory): the ring switches a VMID's
   page table and flushes through packets (`gmc::ring_vm_flush`: root written low then high, request, wait on
   the acknowledgement, `PFP_SYNC_ME`). A page an indirect buffer is fetched from must be mapped **executable**
   (a fault leaves the fetcher stuck until reboot). Addresses with the top bit set stay sign-extended in packets
@@ -914,7 +914,7 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
   `SWITCH_BUFFER`, padded to 256 dwords. A client's own fence word is written by a small indirect buffer run in
   the job's address space (a ring-level write runs in VMID 0 and faults); kernel-reserved address space is the
   top 4 MiB, and the fence packets live at its top 1 MiB.
-- **DMA engine 0** (`lib/amdgpu/src/sdma.rs`, 07): reset pulse, ring registers (64-bit byte-offset pointers),
+- **DMA engine 0** (`drivers/gpu/amd/amdgpu/src/sdma.rs`, 07): reset pulse, ring registers (64-bit byte-offset pointers),
   doorbell range, translation settings, a self-test at start. Its job: previous fence, address-space switch (two
   register writes and an invalidation poll on engine 13), buffers each ending on an 8-dword boundary, fence and
   trap.
@@ -930,7 +930,7 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
 
 ### 16.7 The render node and Mesa
 
-The card has a render node (`dri/renderD<128+N>`, device `drm/<128+N>`; `drivers/drmn/src/render.rs`) that takes
+The card has a render node (`dri/renderD<128+N>`, device `drm/<128+N>`; `drivers/gpu/drmn/src/render.rs`) that takes
 rendering requests only: amdgpu interface 3.64 with `INFO`, `GEM_CREATE/MMAP/VA/OP/METADATA/WAIT_IDLE`, contexts,
 buffer lists, `CS` (IB, fence and syncobj-out chunks), `WAIT_CS`, and synchronisation objects in `sys/drm`
 (create, destroy, wait, reset, signal, the timeline requests, descriptors, `SYNCOBJ_EVENTFD`, and sync file export and import: §16.12 and §16.13). Mesa's `radeonsi` (ACO) initialises
@@ -956,12 +956,12 @@ Mesa does not use the compute and DMA rings by default; the interface offers the
   guilty; every context reads that a reset happened (`QUERY2` flags bit 0 and bit 2, hangs 1).
   `tests/graphics/amdhang.c` hangs each engine and checks the wait returns after 2.0 s, the state says so, and
   the engine runs a job afterwards.
-- **Full chip reset** (`chip_reset`, `drivers/drmn/src/amd/reset.rs`; 10 sections 3, 5 and 8): the flag is
+- **Full chip reset** (`chip_reset`, `drivers/gpu/drmn/src/amd/reset.rs`; 10 sections 3, 5 and 8): the flag is
   `BIOS_SCRATCH_3` (BAR5 byte `0x13c`) bit 29; the security processor's zone and ring are destroyed; PCI
   configuration is saved (`PciChild::save_state`) and bus mastering cleared; SMU message 10 with argument 2
   (mode 2) is sent; configuration is restored; `RCC_CONFIG_MEMSIZE` (dword `0xde3`) is polled; the **AtomBIOS
-  ASIC-init table** is run by the interpreter (`lib/amdgpu/src/atom.rs`; the video BIOS image comes from the
-  ACPI VFCT table, `lib/amdgpu/src/vbios.rs`, `Manager::acpi_table`; command table 0 with the boot engine and
+  ASIC-init table** is run by the interpreter (`drivers/gpu/amd/amdgpu/src/atom.rs`; the video BIOS image comes from the
+  ACPI VFCT table, `drivers/gpu/amd/amdgpu/src/vbios.rs`, `Manager::acpi_table`; command table 0 with the boot engine and
   memory clocks from firmware-info data table 4, done when scratch 7 bit 9 is set); then interrupts, hubs,
   security processor, firmware, graphics, compute, DMA and the render fences are re-established (display
   last). The display keeps scanning out through it. The vendor video BIOS is never committed
@@ -986,7 +986,7 @@ Mesa does not use the compute and DMA rings by default; the interface offers the
 
 ### 16.9 Debug triggers
 
-One-shot sysctls in `drivers/drmn/src/amd/debug.rs` (`dev.drmn.<unit>.<name>`, written with 1; all left out by
+One-shot sysctls in `drivers/gpu/drmn/src/amd/debug.rs` (`dev.drmn.<unit>.<name>`, written with 1; all left out by
 `hw.drmn.debug=0`, on by default): reads (`discover`, `display`, `memory`, `vram`, `gc_probe`, `smu_probe`, `smu_metrics`, `fence_words`, `afmt_probe`, `ddc_probe`,
 `mode_probe`, `vbios_dump`; and `sink` and `irq`, which are always present); bring-up pieces (`psp`, `gmc`,
 `gmc_mm`, `interrupts`, `doorbells`, `dmcub`, `gc_fw`, `gc_ring`, `gc_vm`, `asic_init`); display (`flip`,
@@ -1009,14 +1009,14 @@ reboot (always set `BootNext` first so the board does not boot Fedora).
 
 ### 16.11 HDMI audio: the stream half
 
-`drivers/hda` plays through any HD Audio codec: `lib/hda/src/stream.rs` has the stream descriptor registers, the
+`drivers/sound/hda/driver` plays through any HD Audio codec: `drivers/sound/hda/hw/src/stream.rs` has the stream descriptor registers, the
 buffer descriptor list entry, the stream format word (`format(48_000, 16, 2)` is `0x0011`), the verbs that point a
 converter at a stream (format, stream and channel, digital converter enable) and set a pin (output enable,
 connection select, amplifiers, EAPD, the HDMI channel slots and the data island packet writes for the audio
-infoframe), the infoframe's bytes and the tone. `drivers/hda/src/controller.rs` runs output stream 0 (descriptor
+infoframe), the infoframe's bytes and the tone. `drivers/sound/hda/driver/src/controller.rs` runs output stream 0 (descriptor
 index = the input streams + 0, stream number 1) over a two-entry buffer descriptor list, polled with no
 interrupt (`INTCTL` stays 0): `Controller::play` returns a `Playback` whose drop stops the stream.
-`drivers/hda/src/tone.rs` chooses the output pin (a present digital pin first, with its capabilities and sense
+`drivers/sound/hda/driver/src/tone.rs` chooses the output pin (a present digital pin first, with its capabilities and sense
 asked again at that moment, since the display driver enables the endpoint after attach), follows the first
 connection of each node to the converter, powers the path and opens its amplifiers, starts the stream, sets
 the converter and (for HDMI) the pin, and logs a ladder: the codec's readbacks, the link position (19,200 bytes
@@ -1091,7 +1091,7 @@ the refusals (a plain syncobj descriptor, an empty syncobj, a bad descriptor) ar
 
 ### 16.14 Scan-out in place, ordering, deadlines, modes and link health
 
-- **Scan-out in place** (`lib/amdgpu/src/scanout.rs`, `drivers/drmn/src/kms.rs`, `drivers/amd-kms`; 08 section
+- **Scan-out in place** (`drivers/gpu/amd/amdgpu/src/scanout.rs`, `drivers/gpu/drmn/src/kms.rs`, `drivers/gpu/amd/kms`; 08 section
   2.3.1). The display hub's context 0 is programmed as a copy of the GART (`DCN_VM_CONTEXT0_CNTL` `0xe864` 0,
   start 0, end `0x3ffff`, base `0xe868`/`0xe86c` the table's physical address with VALID, the low half last and
   polled; `HUBPREQ0_DCN_VM_MX_L1_TLB_CNTL` `0xec0c` = `0x19`), once, after the hubs are set up. A buffer that is
@@ -1157,7 +1157,7 @@ one word, more when the engine is busy) was behind most of it:
 - **The compute rings had no fence interrupt.** Only graphics ring 0's end-of-pipe interrupt was enabled; the
   four pipes of the first micro engine (`CP_ME1_PIPE0_INT_CNTL` at `0xc214`, bit 26, from the vendor's MIT
   register header) were not, so a compute job's waiter was woken by the 50 ms poll: 50 ms per compute job.
-- **The fence words are in system memory** (`drivers/drmn/src/gart.rs`, `Fences` in `gcring.rs`): one page,
+- **The fence words are in system memory** (`drivers/gpu/drmn/src/gart.rs`, `Fences` in `gcring.rs`): one page,
   entered in the GART at `0x3000_0000` (snooped), each word 64 bytes apart. A wait read the word four or five
   times, each a read of video memory. (The spacing matters: a hung graphics job's fence packet, run when its
   queue is reset, writes its value 16 bytes past its address; with the words 4 bytes apart that landed in a
@@ -1179,7 +1179,7 @@ one word, more when the engine is busy) was behind most of it:
   high-poly` went from 6,904 to 9,080 frames per second (FreeBSD 8,717). A first attempt that cleared the
   snoop bit of every large buffer with the processor's mappings still write-back made the engines read stale
   command buffers: the two sides have to change together.
-- **A pool of video memory for buffers** (`drivers/drmn/src/vram.rs`: 32 MiB, from 224 to 256 MiB of the 512,
+- **A pool of video memory for buffers** (`drivers/gpu/drmn/src/vram.rs`: 32 MiB, from 224 to 256 MiB of the 512,
   first fit; `Object::device_at`, `Gem::new_device`): a buffer asked for in video memory *and* marked local
   (`AMDGPU_GEM_CREATE_VM_ALWAYS_VALID`, not shared) lives there, mapped write-combined for the processor,
   cleared when made, addressed by the engines as video memory, not exportable (`EOPNOTSUPP`) and not scanned
@@ -1275,9 +1275,9 @@ into the specification's `SYSC_ALLOC` words.
 **Steps.** Each ends on the board, with the boot that first powers the GPU announced beforehand (a
 hang costs a power cycle):
 
-1. `lib/panthor`: the register map, identification, soft reset, L2 power, cache flushes, interrupt
+1. `drivers/gpu/arm/panthor/hw`: the register map, identification, soft reset, L2 power, cache flushes, interrupt
    blocks, and the Sky1's harvesting and system-cache values, host-tested against a model. **Built.**
-2. `drivers/panthor`: the ACPI glue. Exit: `panthor0` attaches with FreeBSD's description and
+2. `drivers/gpu/arm/panthor/driver`: the ACPI glue. Exit: `panthor0` attaches with FreeBSD's description and
    reports the identification above. **Met (2026-11-25):** the boot log's identification lines are
    FreeBSD's word for word (`Mali-G720-Immortalis id 0xc870 major 0x0 minor 0x0 status 0x8`, the
    feature words, `shader_present=0x550555`), with the core clock at 900 MHz, and the soft reset
@@ -1298,11 +1298,11 @@ hang costs a power cycle):
    (2026-11-25), on the first try:** `panthor0: CSF FW using interface v3.13.0, Features 0x10
    Instrumentation features 0x71`, FreeBSD's line, and the firmware takes the global configuration
    and answers a ping. Eight command-stream groups of eight streams, 128 work registers. What runs:
-   - `lib/panthor`: the image parser (05 §5.2; on Arm's file, 8 sections and 1 protected one
+   - `drivers/gpu/arm/panthor/hw`: the image parser (05 §5.2; on Arm's file, 8 sections and 1 protected one
      skipped, git sha `95a25d71…` as FreeBSD logs it), the page tables and attribute words (04,
      the non-coherent values), and the interface discovery, global configuration and ping (05 §5.4
      to §5.6). 34 host tests; the real image is checked when `PANTHOR_FIRMWARE` names it;
-   - `drivers/panthor`: the system-cache words and the coherency protocol (ACE-Lite; the GPU does
+   - `drivers/gpu/arm/panthor/driver`: the system-cache words and the coherency protocol (ACE-Lite; the GPU does
      not report the shareable-cache bit, so `0x0`), the L2 up, the sections in non-coherent DMA
      memory within the GPU's 40-bit reach (the root table landed at `0x80_6c69_5000`), slot 0,
      `MCU_CONTROL` auto, and the boot signal polled in the JOB block's raw status (no interrupt
@@ -1338,10 +1338,10 @@ hang costs a power cycle):
    fault on address space 1`, stream fatal `0x10148`), and the group reports state 2 with fatal
    queue 1. The fault's job still signals its fence, and the next group runs on the same address
    space. What runs:
-   - `lib/panthor`: the ring's instructions (07 §7.4.5) and the 16-instruction kernel job around
+   - `drivers/gpu/arm/panthor/hw`: the ring's instructions (07 §7.4.5) and the 16-instruction kernel job around
      a user stream (07 §7.4.3); the group and stream interface blocks, the request and
      acknowledge words, and a group's start and stop (06, 07); page-table unmapping.
-   - `drivers/panthor`:
+   - `drivers/gpu/arm/panthor/driver`:
      - the JOB, MMU and GPU interrupts, as a filter that masks and a thread that handles;
      - the firmware's watchdog ping every 12 s;
      - per-file VMs with their own address-space slots and kernel ranges, binds through the 04
@@ -1469,7 +1469,7 @@ hang costs a power cycle):
 
 The track is [MACPRO.md](MACPRO.md); this is its graphics half. The GPUs are Tahiti XT (Graphics Core Next 1.0,
 `1002:6798`) at `2:0:0` (subsystem `106b:0128`, no outputs) and `6:0:0` (`106b:0127`, the monitor).
-Code: `lib/amdgpu/src/si` (MIT, with AMD's notices); the kernel half goes in `drivers/drmn`.
+Code: `drivers/gpu/amd/amdgpu/src/si` (MIT, with AMD's notices); the kernel half goes in `drivers/gpu/drmn`.
 
 ### 18.1 Reference and licence
 
@@ -1829,7 +1829,7 @@ order.
 
 **How S2d is to be built and tested.**
 
-- One sequence, in `lib/amdgpu/si` over one hardware trait, so `drmn` and the test run the same
+- One sequence, in `drivers/gpu/amd/amdgpu/src/si` over one hardware trait, so `drmn` and the test run the same
   code. Every step that can fail without the hardware runs before the first write. The controller's
   stopped, running and halted states become types; uploads and timing sets only when it is not
   running.

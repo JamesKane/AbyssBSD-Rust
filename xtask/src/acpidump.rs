@@ -4,7 +4,7 @@
 //! Boots the kernel with `abyss.acpidump`, which prints every table (the
 //! XSDT's, plus the DSDT) hex-encoded on the console, and writes each to
 //! `<out>/<signature>.dat` (`ssdt.dat`, `ssdt2.dat`, … for repeats). The
-//! files feed the host tests of `lib/acpi-tables` and `lib/aml`.
+//! files feed the host tests of `lib/firmware/acpi-tables` and `lib/firmware/aml`.
 
 use std::collections::BTreeMap;
 use std::fs;

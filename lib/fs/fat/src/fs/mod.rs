@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! FAT12/16/32 with VFAT long names (docs/VFS.md §10.4): the engine behind
-//! the kernel's msdosfs, over [`BlockIo`] as `lib/ufs` is.
+//! the kernel's msdosfs, over [`BlockIo`] as `lib/fs/ufs` is.
 //!
 //! [`Fat`] holds the geometry, read from the boot sector with FreeBSD's
 //! checks; [`Alloc`] the allocation state (the free-cluster map, its
@@ -70,7 +70,7 @@ pub enum Fill {
     Zero,
 }
 
-/// Where the bytes come from (the same shape as `lib/ufs`'s).
+/// Where the bytes come from (the same shape as `lib/fs/ufs`'s).
 pub trait BlockIo {
     /// What every call needs (the kernel's `Sleepable`; `()` elsewhere).
     type Cx: ?Sized;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! UFS2 (P5.4, P5.5; docs/VFS.md §10.3): `lib/ufs` over a disk, read-only
+//! UFS2 (P5.4, P5.5; docs/VFS.md §10.3): `lib/fs/ufs` over a disk, read-only
 //! or read-write.
 //!
 //! Metadata (the superblock, groups, inodes, indirect and directory
@@ -22,7 +22,7 @@
 //!
 //! A file system with soft updates on (`FS_DOSOFTDEP`, as `newfs -U` and
 //! `tunefs -n enable` set) writes all metadata delayed, its order kept by
-//! `lib/ufs`'s tracker (docs/VFS.md §10.3): the buffer cache asks it before
+//! `lib/fs/ufs`'s tracker (docs/VFS.md §10.3): the buffer cache asks it before
 //! each write. What waits for the disk (frees, link counts dropping) is
 //! done by the syncer once a second, through in-core inodes shared with
 //! the vnodes'. What never reached the disk is not waited for (FreeBSD's

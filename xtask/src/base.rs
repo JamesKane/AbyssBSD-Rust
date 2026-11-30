@@ -259,7 +259,7 @@ pub(crate) const UFS_TEST: [&str; 4] = [
 ];
 
 /// An empty 32 MiB UFS2 file system with soft updates (`newfs -U`), for
-/// `lib/ufs`'s soft-updates tests where FreeBSD's tools are not.
+/// `lib/fs/ufs`'s soft-updates tests where FreeBSD's tools are not.
 pub(crate) const SOFT_TEST: &str = "soft-test.img";
 
 /// Makes [`SOFT_TEST`] in `dir`, unless it is there.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! The Radeon's display as a graphics card (`drivers/amd-kms`): the
+//! The Radeon's display as a graphics card (`drivers/gpu/amd/kms`): the
 //! firmware's running display adopted, its video memory written through
 //! BAR0, and the card registered in place of the firmware framebuffer's
 //! (docs/GRAPHICS.md §16.2).

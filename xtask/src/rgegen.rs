@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! `cargo xtask rgegen`: regenerate `drivers/rge`'s register programs
+//! `cargo xtask rgegen`: regenerate `drivers/net/rge`'s register programs
 //! (Realtek's microcode and PHY configuration) from FreeBSD's
 //! `sys/dev/rge`.
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! `rgegen`: the RTL8125/8126 register programs `drivers/rge` replays,
+//! `rgegen`: the RTL8125/8126 register programs `drivers/net/rge` replays,
 //! read from FreeBSD's `sys/dev/rge`.
 //!
 //! Realtek's controllers need vendor microcode and long fixed sequences
@@ -500,7 +500,7 @@ pub struct Chip {
     pub phy_config: Vec<Op>,
 }
 
-/// The chips `drivers/rge` supports, from FreeBSD's sources.
+/// The chips `drivers/net/rge` supports, from FreeBSD's sources.
 ///
 /// # Errors
 ///
@@ -546,7 +546,7 @@ pub fn chips(rgereg_h: &str, microcode_h: &str, hw_c: &str) -> Result<Vec<Chip>,
     Ok(out)
 }
 
-/// `drivers/rge/src/generated.rs`.
+/// `drivers/net/rge/src/generated.rs`.
 #[must_use]
 pub fn render(chips: &[Chip], provenance: &str) -> String {
     let mut s = String::new();

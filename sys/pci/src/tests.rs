@@ -604,7 +604,7 @@ impl msi::MsiPlatform for FakeIts {
 static FAKE_ITS: FakeIts = FakeIts;
 
 /// An IOMMU domain that maps one doorbell page, as `sys/iommu`'s does
-/// (the real one is tested against the SMMU model in `drivers/smmu`).
+/// (the real one is tested against the SMMU model in `drivers/iommu/smmu`).
 #[derive(Default)]
 struct FakeDomain {
     page: std::sync::Mutex<Option<u64>>,

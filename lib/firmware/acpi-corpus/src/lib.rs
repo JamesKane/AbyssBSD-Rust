@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! The ACPI firmware corpus (`tests/corpus/acpi`) for host tests: each
 //! machine's AML tables, loaded into an interpreter over a host seeded
-//! with the firmware state the AML reads (as `lib/aml`'s corpus tests
+//! with the firmware state the AML reads (as `lib/firmware/aml`'s corpus tests
 //! establish it from Linux's view of each machine), and its CSRT's DMA
 //! controllers. Used by `sys/acpi`, the platform crates, and
 //! `kernel/table`'s whole-machine checks.
@@ -15,7 +15,7 @@ use aml::{Config, Interpreter, Limits};
 
 /// Registers as sparse memory (unwritten bytes read as zero), with
 /// index/data port pairs, seeded with the firmware state each machine's
-/// AML reads (as `lib/aml`'s corpus tests establish it from Linux's view
+/// AML reads (as `lib/firmware/aml`'s corpus tests establish it from Linux's view
 /// of the machine).
 #[derive(Debug, Default)]
 pub struct Machine {

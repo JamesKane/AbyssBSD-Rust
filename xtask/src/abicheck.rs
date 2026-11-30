@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! `cargo xtask abi-check`: verify lib/abi's structure layouts against real
+//! `cargo xtask abi-check`: verify lib/base/abi's structure layouts against real
 //! FreeBSD headers (docs/COMPATIBILITY.md §2.2).
 //!
 //! The Rust layouts become C11 `_Static_assert`s, compiled with
@@ -47,9 +47,9 @@ const PRIVATE: &[(&str, &str)] = &[
 
 /// The boundary structures `abi-check` would not check
 /// (docs/MULTIUSER.md §13), from the workspace's Rust sources (path and
-/// text): a `#[repr(C)]` type in lib/abi that no layout names, or one
-/// outside lib/abi copied to or from user memory (`Plain`), which belongs
-/// in lib/abi with a layout.
+/// text): a `#[repr(C)]` type in lib/base/abi that no layout names, or one
+/// outside lib/base/abi copied to or from user memory (`Plain`), which belongs
+/// in lib/base/abi with a layout.
 pub(crate) fn unchecked(sources: &[(String, String)]) -> Vec<String> {
     let checked: std::collections::HashSet<&str> = LAYOUTS
         .iter()

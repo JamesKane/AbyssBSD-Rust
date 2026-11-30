@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! The persistent log ring (format: `lib/logring`).
+//! The persistent log ring (format: `lib/base/logring`).
 //!
 //! Its address is kept in an NV variable so the next boot finds it. If the
 //! memory there still holds a valid ring, its contents (the previous boot's

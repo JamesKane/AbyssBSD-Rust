@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! The VFS on the host: tarfs over the ustar sample bsdtar wrote (see
-//! lib/ustar's tests) with a fixed tree mounted on it, and tmpfs for
+//! lib/data/ustar's tests) with a fixed tree mounted on it, and tmpfs for
 //! everything that changes, including random operation sequences checked
 //! against a model.
 
