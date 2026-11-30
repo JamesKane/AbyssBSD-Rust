@@ -1,6 +1,6 @@
 # ADR-0028: The X870E's P10 performance exit: `syscall` accepted, `p3` exempt
 
-- Status: Accepted
+- Status: Accepted (the owner, 2026-11-29, the scope as written: P10's exit only)
 - Date: 2026-11-29
 - Amends: [ADR-0011](0011-performance-parity.md) and
   [ADR-0014](0014-performance-parity-per-component.md), for the X870E's P10 exit only
