@@ -97,7 +97,10 @@ under an old directory is placed in the new one and reported as a conflict ("fil
 confirmed (tried with Git 2.56). What merges without a word is a **relative path written for the old
 depth**: a test that skips when its file is missing then passes. So after such a merge, check that
 every relative path reaches something. A file that was split does not carry another branch's edits to
-what left it: those conflict, or need to be moved by hand. The moves are best merged when no other branch has drivers or
+what left it: those conflict, or need to be moved by hand. And where a directory was split, the place
+Git suggests for a new file is only where most of the files went: one added at the top of
+`amdgpu`'s old sources is suggested for `rdna2/`, whatever it serves, so choose its place by item 5.
+The moves are best merged when no other branch has drivers or
 libraries in progress.
 
 ## The mapping

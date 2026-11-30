@@ -5,7 +5,7 @@
 //! Attach only reads: no register is written, bus mastering stays off and no
 //! interrupt is asked for, so the firmware's display (which `gop-kms` shows)
 //! is left as it is. Starting power management is asked for later, by the
-//! sysctls of `si_power`. The hardware knowledge is in `amdgpu::si`.
+//! sysctls of [`power`]. The hardware knowledge is in `amdgpu::si`.
 
 pub(crate) mod power;
 
