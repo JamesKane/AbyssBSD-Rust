@@ -46,9 +46,9 @@ desktop that runs as FreeBSD userland ([ADR-0026](docs/adr/0026-desktop-scoria.m
 
 ## Status
 
-Phases 0 through 9 and the QEMU exit of the USB and input track (U.0–U.6) are complete:
+Phases 0 through 10 and the QEMU exit of the USB and input track (U.0–U.6) are complete:
 unmodified FreeBSD 15.1 boots multi-user and networked on both architectures in QEMU and bhyve,
-and on the Orange Pi 6 Plus (CIX Sky1, ARM64) from its own NVMe, hardened (Phase 9). The Ryzen 9 7900X / X870E (AMD64) has had its first AbyssBSD boots (Phase 10). See
+and on the Orange Pi 6 Plus (CIX Sky1, ARM64) from its own NVMe, hardened (Phase 9), and on the Ryzen 9 7900X / X870E (AMD64) from its second NVMe (Phase 10). See
 [docs/ROADMAP.md](docs/ROADMAP.md) for the detail.
 
 - **Boot (Phase 1):** our UEFI loader boots our kernel on x86_64 and aarch64, in QEMU and bhyve.
@@ -125,7 +125,7 @@ and on the Orange Pi 6 Plus (CIX Sky1, ARM64) from its own NVMe, hardened (Phase
   - The board occasionally does not return from a reboot (four times in about a hundred and forty,
     from both kernels; the firmware's reset path is the suspect), and a power cycle recovers it. It is
     recorded in [docs/compat-deviations.md](docs/compat-deviations.md) with what a next sighting needs.
-- **X870E (Phase 10, begun 2026-11-23):** the first boots on the AMD64 reference machine. The
+- **X870E (Phase 10, done 2026-11-30):** the bring-up of the AMD64 reference machine. The
   loader now allocates only `EfiLoaderData`, because its AMI firmware never returns from
   `ExitBootServices` otherwise, and the console no longer assumes a COM1 the machine lacks. It boots
   unattended from its media NVMe by `BootNext`. Idle CPUs wait in `MWAIT` and are woken by a write,
@@ -134,8 +134,15 @@ and on the Orange Pi 6 Plus (CIX Sky1, ARM64) from its own NVMe, hardened (Phase
   15.1's time). Drivers: `rge` for the RTL8125D (the board's NIC, revision 1; revision 2 is
   programmed but not yet run on hardware), the HD Audio
   controller with its codec and function group, and `vgapci`, FreeBSD's generic attachment for a
-  display function. Ahead: the framebuffer and USB keyboard `multiuser` scenario, fsx, the `devinfo`
-  comparison, and the rest of the performance gate.
+  display function.
+  - At exit: root logs in, reboots and shuts down at the machine's screen and USB keyboard; fsx with
+    `fsck_ffs` passes on the NVMe; the device tree's differences from FreeBSD's `devinfo` are
+    recorded. Every component of `p2` and `p4` to `p7` is within 2% of FreeBSD on the machine, `p7`
+    over its NIC, but `syscall` (1.040), which
+    [ADR-0028](docs/adr/0028-x870e-p10-exit-syscall-and-p3.md) accepts, as it exempts `p3` there.
+    kyua meets its target in all four areas, and `p2` to `p7` pass in bhyve (the ROADMAP records
+    what is weak in that).
+  - Open: lost clusters were found on the machine's ESP; the cause is not established.
 - **Graphics on the X870E (M-G, under way):** the Radeon 610M scans out as a graphics card
   (`amd-kms`): it flips between buffers, measures its refresh rate from the timing generator,
   runs stock Sway on its display, keeps the last frame (and shows the console on a panic) through
@@ -145,7 +152,7 @@ and on the Orange Pi 6 Plus (CIX Sky1, ARM64) from its own NVMe, hardened (Phase
   the EDID. The RTX 4070 is identified, its Video BIOS and firmware read, and the first firmware
   step (FRTS) has run.
 
-Next: Phase 10, then self-hosting and hardening (Phase 11, v1.0),
+Next: self-hosting and hardening (Phase 11, v1.0),
 then RV64, the Rust userland, and the desktop.
 
 ## License

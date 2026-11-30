@@ -525,7 +525,7 @@ named):
 - Small gaps (compat-deviations): `ichsmb` names, the old `mount(2)` for cd9660, writing BSD labels,
   `glabel`'s `label/` names, USB isochronous transfers and alternate settings.
 
-## Phase 10: Board bring-up, X870E (L)
+## Phase 10: Board bring-up, X870E (L) — done 2026-11-30
 
 **Goal:** the hardened system on the AMD64 reference machine
 ([ADR-0009](adr/0009-amd64-reference-machine-ryzen-x870e.md), HARDWARE.md §5), gating from then on.
@@ -780,8 +780,7 @@ stock 15.1. Open:
   `fsck_ffs` on the media NVMe; the device tree against FreeBSD's `devinfo`, each difference fixed or
   recorded in compat-deviations; every suite so far within 2% of FreeBSD on the machine, P7's over its
   physical NIC (`p3` and `syscall` as [ADR-0028](adr/0028-x870e-p10-exit-syscall-and-p3.md) decides).
-- **Exit status (2026-11-30, the kernel of `feb26ffe`): the checks have run; closing P10 is the
-  owner's call.** CI needs a tag, so `exit/p10` is on the build server's repository at `feb26ffe`.
+- **Exit status: closed 2026-11-30 (the owner), on the kernel of `feb26ffe`,** tagged `exit/p10`.
   Later commits are results, test scripts and documents; the kernel on the machine (`1acc30d4…`) is
   `feb26ffe`'s.
   - **CI:** passes whole (27 boot cases).
@@ -814,7 +813,8 @@ stock 15.1. Open:
       be credited with it alone. The x2APIC's write is now fenced as well (by reading only).
     - `vfs.root_mount_hold` was always empty (`feb26ffe`). It lists the holds now, and the shell
       boot case waits for it, so USB attach messages no longer split the output it expects.
-  - **Open: damage on the X870E's ESP, cause not established.** Stock's `fsck_msdosfs` found 12 lost
+  - **Open, carried past P10: damage on the X870E's ESP, cause not established.** The session working
+    on the `drm-commit-lock` branch owns it (the owner, 2026-11-30). Stock's `fsck_msdosfs` found 12 lost
     cluster chains there: 11 hold old `PREVLOG.TXT` text, 1 an old `CMDLINE`; it listed no damage to
     the live files. The four chains whose text has a boot date are from 11-25 to 11-29. The "`fsck`
     clean" results, here and above, are of UFS; the ESP had not been checked. A `p7` run added no
