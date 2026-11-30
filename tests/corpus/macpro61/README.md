@@ -18,6 +18,7 @@ built 2026-11-26, `__FreeBSD_version` 1600034; see `uname.txt`), not stock 16-CU
 | `freebsd/osi0/` | Verbose, `hw.acpi.apple_darwin_osi=0`, `kern.msgbufsize=1M` |
 | `freebsd/acpidump.dsl` | `acpidump -dt`, the same in all three boots apart from the temporary file name |
 | `macos/macos.txt` | `sw_vers`, `bless --getBoot`, `nvram -p`, `diskutil list` |
+| `macos/gpu-tree.txt` | macOS 12.7.6, 2026-11-29, over ssh, read-only (`ioreg`): the two GPUs' functions and framebuffers, with an allow list of properties (no serial numbers, no monitor identification), client nodes removed |
 | `display.txt` | The boot display and the GOP modes |
 
 Each FreeBSD directory has `pciconf -lvc`, `devinfo -rv`, `dmesg.boot`, `kenv`, `uname`,
@@ -36,4 +37,5 @@ What it settled (HARDWARE.md §9 has the rows):
 - The boot display is on Thunderbolt; GOP offers one mode, 2560×1440×32.
 
 The raw ACPI tables are in [`../acpi/macpro61/`](../acpi/macpro61/). Not here yet: `bless --info`,
-and which Thunderbolt port carries the display.
+and which physical Thunderbolt port carries the display (macOS: framebuffer port 5, `DP6`, of the
+GPU at bus 6).

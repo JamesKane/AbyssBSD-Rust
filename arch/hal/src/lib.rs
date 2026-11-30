@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! The architecture seam: the CPU primitives that arch-neutral kernel
-//! crates (`sys/*`, `drivers/*`) need, without naming an architecture.
+//! crates (`sys/*`, `drivers/*`, `platform/*`) need, without naming an architecture.
 //!
 //! Binding is static and happens at link time: this crate declares
 //! `extern "Rust"` hooks, and the one `arch/<isa>` crate linked into the

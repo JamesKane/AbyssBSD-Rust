@@ -6,17 +6,17 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-abi = { path = "../lib/abi" }
-crc = { path = "../lib/crc" }
-fat = { path = "../lib/fat" }
-font = { path = "../lib/font" }
-gpt = { path = "../lib/gpt" }
-guid = { path = "../lib/guid" }
-ktest = { path = "../lib/ktest" }
+abi = { path = "../lib/base/abi" }
+crc = { path = "../lib/data/crc" }
+fat = { path = "../lib/fs/fat" }
+font = { path = "../lib/data/font" }
+gpt = { path = "../lib/data/gpt" }
+guid = { path = "../lib/data/guid" }
+ktest = { path = "../lib/base/ktest" }
 rgegen = { path = "../tools/rgegen" }
 syscallgen = { path = "../tools/syscallgen" }
-ufs = { path = "../lib/ufs" }
-ustar = { path = "../lib/ustar" }
+ufs = { path = "../lib/fs/ufs" }
+ustar = { path = "../lib/data/ustar" }
 
 [lints]
 workspace = true

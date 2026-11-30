@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! The VFS on the host: tarfs over the ustar sample bsdtar wrote (see
-//! lib/ustar's tests) with a fixed tree mounted on it, and tmpfs for
+//! lib/data/ustar's tests) with a fixed tree mounted on it, and tmpfs for
 //! everything that changes, including random operation sequences checked
 //! against a model.
 
@@ -20,7 +20,7 @@ use super::namei::{Found, Lookup, Namespace};
 use super::tree::{Builder, Leaf, ROOT_INO};
 use super::*;
 
-const SAMPLE: &[u8] = include_bytes!("../../../lib/ustar/src/testdata/sample.tar");
+const SAMPLE: &[u8] = include_bytes!("../../../lib/data/ustar/src/testdata/sample.tar");
 const DEEP: &[u8] = b"a/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/\
 cccccccccccccccccccccccccccccccccccccccccccccccccc/file.txt";
 

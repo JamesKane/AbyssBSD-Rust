@@ -121,7 +121,7 @@ Each one lands somewhere in this design:
 | `01b65ffd609` host bridge windows | A PCI device's request to an address inside its host bridge's windows goes to the device there (peer to peer), not to memory. The board's PCIe 0 32-bit window is `0x6000_0000–0x7fff_ffff`, within reach of a lowest-first allocator | §4.6: each PCI domain reserves its host bridge's `_CRS` memory windows |
 | `1cc7e77320b` RMR bypass, stay off when disabled | Without parsing IORT RMRs, the display controllers' scanout of the firmware framebuffer faulted once the SMMU was enabled. With `hw.iommu.dma=0`, an enabled SMMU aborted all DMA | §4.9: RMR streams get bypass STEs before enable, and the message `smmu1: 10 streams bypassed (reserved memory)`. §4.12: translation off leaves the SMMU as firmware left it |
 | `cf75a5f809b` reserved regions on free | Freeing a domain that still held reserved and identity regions failed an assertion | §4.6: a domain drops its reservations as it goes |
-| `00f4c20e278`, `eebfc167ba9`, `036ff2d8f16`, `8931fe320eb` IORT named components | Named-component stream IDs, counted in 64 bits | §4.2 (`lib/acpi-tables`) |
+| `00f4c20e278`, `eebfc167ba9`, `036ff2d8f16`, `8931fe320eb` IORT named components | Named-component stream IDs, counted in 64 bits | §4.2 (`lib/firmware/acpi-tables`) |
 | `446348afb11` translate ACPI devices | Named components get contexts with several stream IDs (a display controller has five). RMR memory is identity-mapped before their streams are translated, and the streams go back to bypass when freed | §4.9, built in M-G |
 | `0dd7d31e2e6` non-coherent caches | busdma_iommu came from x86 and did no cache maintenance | Already structural here: `vm::dma` syncs by the tag's coherency whatever the backend (§4.5) |
 | `db2f0538c8b` relaxed ordering | With PCIe relaxed ordering, an NVMe completion overtook its data. The buffer was unmapped on completion, and the late data faulted and was lost (a Crucial P3, a gigabyte read back wrong within an hour). With RO off, four hours ran clean, twice | §4.4: clear `DEVCTL.RO` on every translated PCIe function, and print `nvme0: relaxed ordering disabled (IOMMU translation)`, `hw.iommu.relaxed_ordering` |
@@ -181,20 +181,20 @@ translates them, and they stay on the direct backend (risk in §12).
 
 | Crate | Contents | `unsafe` |
 |---|---|---|
-| `lib/acpi-tables` (`iort`) | Grows from the ITS walk to the whole table: SMMUv3, root complex, named component, and RMR nodes. Single mappings. Stream lookups (PCI RID → SMMU and stream, named-component path → SMMU and streams), the existing ITS lookup, and RMR iteration | forbidden |
-| `lib/iommu` (new) | Pure, ISA-neutral logic: the IOVA allocator (`gas` semantics, §4.6); the SMMUv3 formats: STE, CD, commands, events, gerror, queue index and wrap arithmetic, IDR decoding; and a host **SMMUv3 model** that consumes a command queue, walks stream table → CD → page tables, and produces events, for tests (§7) | forbidden |
-| `lib/pt` | A stage-1 SMMU `Format` beside the CPU's aarch64 one: the same VMSAv8-64 descriptors, with the CD's MAIR indexes, AF always set (no HTTU), and read/write permissions from the mapping's direction | forbidden |
+| `lib/firmware/acpi-tables` (`iort`) | Grows from the ITS walk to the whole table: SMMUv3, root complex, named component, and RMR nodes. Single mappings. Stream lookups (PCI RID → SMMU and stream, named-component path → SMMU and streams), the existing ITS lookup, and RMR iteration | forbidden |
+| `lib/cpu/iommu` (new) | Pure, ISA-neutral logic: the IOVA allocator (`gas` semantics, §4.6); the SMMUv3 formats: STE, CD, commands, events, gerror, queue index and wrap arithmetic, IDR decoding; and a host **SMMUv3 model** that consumes a command queue, walks stream table → CD → page tables, and produces events, for tests (§7) | forbidden |
+| `lib/cpu/pt` | A stage-1 SMMU `Format` beside the CPU's aarch64 one: the same VMSAv8-64 descriptors, with the CD's MAIR indexes, AF always set (no HTTU), and read/write permissions from the mapping's direction | forbidden |
 | `sys/vm::dma` | `Backend::Iommu` and the `IoDomain` trait it maps through (§4.5) | yes (already) |
-| `sys/bus` | The `Iommu` provider trait (§9.3's table gains its row). The broker's translation record per node, and `dma_tag` choosing the backend. `EdgeKind::Settle` (§4.3, in `lib/devtree`) | small (as now) |
-| `sys/iommu` (planned in DRIVER-MODEL §3.1; built now) | The framework, FreeBSD's sys/dev/iommu plus arm64/iommu/iommu.c: units, domains, contexts, requester resolution, IOVA spaces, and **the I/O page tables** (`lib/pt` over pages from `DmaMemory`, cleaned when the unit is not coherent). It implements `vm::dma::IoDomain` | yes: it writes page tables the hardware walks, as `sys/vm` does |
-| `drivers/smmu` (new) | The SMMUv3 hardware driver: registers (`lib/regs`), queues, stream table and CDs in `DmaCoherent` memory from its own direct tag, commands, sync, events, and errata. It implements the `sys/iommu` unit interface (map and unmap commands, STE install, TLBI) and publishes the provider | **forbidden**, as for every driver |
+| `sys/bus` | The `Iommu` provider trait (§9.3's table gains its row). The broker's translation record per node, and `dma_tag` choosing the backend. `EdgeKind::Settle` (§4.3, in `lib/firmware/devtree`) | small (as now) |
+| `sys/iommu` (planned in DRIVER-MODEL §3.1; built now) | The framework, FreeBSD's sys/dev/iommu plus arm64/iommu/iommu.c: units, domains, contexts, requester resolution, IOVA spaces, and **the I/O page tables** (`lib/cpu/pt` over pages from `DmaMemory`, cleaned when the unit is not coherent). It implements `vm::dma::IoDomain` | yes: it writes page tables the hardware walks, as `sys/vm` does |
+| `drivers/iommu/smmu` (new) | The SMMUv3 hardware driver: registers (`lib/base/regs`), queues, stream table and CDs in `DmaCoherent` memory from its own direct tag, commands, sync, events, and errata. It implements the `sys/iommu` unit interface (map and unmap commands, STE install, TLBI) and publishes the provider | **forbidden**, as for every driver |
 | `kernel/src/its.rs` | Composes MSI messages through the function's context (§4.8) | as now |
 
 The split follows FreeBSD's: hardware in the driver, policy in the framework. It also follows the
 project's rule that driver crates contain no `unsafe`. The one thing the driver cannot do safely
 is write page tables that a device walks, and DRIVER-MODEL §8.4 already put that with the DMA
 layer. GRAPHICS.md's `IoPageTable<F: PteFormat>` (device-walked tables for GPUs) can later share
-the same `lib/pt` format code.
+the same `lib/cpu/pt` format code.
 
 ### 4.2 The device tree
 
@@ -234,7 +234,7 @@ the same `lib/pt` format code.
 ### 4.3 Ordering: IORT edges and the `Settle` kind
 
 The ACPI bus already builds the dependency graph from firmware. The IORT adds edges with
-`Origin::Iort`, which `lib/devtree` already names:
+`Origin::Iort`, which `lib/firmware/devtree` already names:
 
 - `smmuN` → each PCI host bridge (`PNP0A08`/`PNP0A03`) whose segment (`_SEG`, default 0) matches
   a root-complex node that maps to `smmuN`. PCI functions are the bridge's descendants, so tree
@@ -350,7 +350,7 @@ pub trait IoDomain: Send + Sync {
 
 ### 4.6 IOVA allocation
 
-`lib/iommu::gas` follows `iommu_gas.c`'s behavior:
+`lib/cpu/iommu::gas` follows `iommu_gas.c`'s behavior:
 
 - address-ordered **first fit**, lowest addresses first, under the tag's limit;
 - a free-gap augmentation per node, so a search is logarithmic;
@@ -368,7 +368,7 @@ domain reserves its host bridge's `_CRS` memory windows at their bus addresses (
 never maps more than RAM, so its addresses stay far below 32 GiB. That matters on a root complex
 whose own reach is unknown (memory address size limit 0).
 
-Stage 1 notes (where `lib/iommu::gas` decides what FreeBSD leaves open):
+Stage 1 notes (where `lib/cpu/iommu::gas` decides what FreeBSD leaves open):
 - The tree is an AVL tree in an arena of nodes, with FreeBSD's `free_down` augmentation. It grows
   with `try_reserve` and recycles freed nodes, so running out is an error, not an abort, and
   `reserve_nodes` grows it ahead of a path that must not allocate.
@@ -379,7 +379,7 @@ Stage 1 notes (where `lib/iommu::gas` decides what FreeBSD leaves open):
 - An identity region is clipped where it overlaps identity regions at its ends, as FreeBSD's RMRR
   path does. One overlapping an identity region strictly inside it is `Busy`, where FreeBSD would
   corrupt its tree (its `XXXKIB` case).
-- `lib/pt`'s `map` refuses one range that crosses bit 47, the CPU formats' half boundary, though
+- `lib/cpu/pt`'s `map` refuses one range that crosses bit 47, the CPU formats' half boundary, though
   the SMMU's TTB0 covers all 48 bits. Lowest-first allocation does not get near it. If it ever
   does, stage 3 maps such a range in two calls.
 
@@ -414,7 +414,7 @@ Stage 1 notes (where `lib/iommu::gas` decides what FreeBSD leaves open):
   the device, `FromDevice` write-only. AF is always set, since HTTU is not used.
   - Stage 1 note: stage 1 descriptors cannot express write-only, since AP grants read-write or
     read-only. So `FromDevice` mappings and the doorbell are read-write, as FreeBSD's busdma maps
-    them, and only `ToDevice` is narrowed, to read-only (`lib/pt::smmu`).
+    them, and only `ToDevice` is narrowed, to read-only (`lib/cpu/pt::smmu`).
   - Every leaf has AP[1] set, since PCIe requests are unprivileged. Every leaf is also
     execute-never and not global (tagged with the domain's ASID), as FreeBSD's `iommu_pmap` makes
     them.
@@ -472,7 +472,7 @@ after compose). The choice is left to stage 4. Either way `sys/pci` learns nothi
 ### 4.10 Faults and errors
 
 - **Events** (translation, permission, and access faults, `C_BAD_STE`, `C_BAD_CD`, and the rest)
-  are drained in the event thread. Each is decoded (`lib/iommu`) and logged with the device it
+  are drained in the event thread. Each is decoded (`lib/cpu/iommu`) and logged with the device it
   belongs to (by stream), the IOVA, and the access: `smmu0: nvme0 (rid 0xc100): translation fault
   at 0x1234000 (write)`. A per-stream counter is exported, and logging is rate-limited per
   stream.
@@ -553,7 +553,7 @@ board's PCIe shape, minus named components and RMRs.
 
 ## 7. Host testing
 
-- `lib/acpi-tables::iort`, against `tests/corpus/acpi/opi6p/iort.dat` and a captured QEMU
+- `lib/firmware/acpi-tables::iort`, against `tests/corpus/acpi/opi6p/iort.dat` and a captured QEMU
   `iommu=smmuv3` IORT (added to the corpus in stage 0):
   - the node counts;
   - both SMMUs' bases, flags, and GSIVs;
@@ -561,7 +561,7 @@ board's PCIe shape, minus named components and RMRs.
   - every named component's stream list;
   - the RMR's range, attributes, and ten streams;
   - malformed tables, looping references, and truncated nodes fail cleanly.
-- `lib/iommu::gas`, against a model (a sorted interval list) under randomized
+- `lib/cpu/iommu::gas`, against a model (a sorted interval list) under randomized
   allocate/free/reserve sequences:
   - lowest-first;
   - guard pages;
@@ -570,15 +570,15 @@ board's PCIe shape, minus named components and RMRs.
   - reserve from 0;
   - identity regions;
   - free-on-fini.
-- `lib/iommu` formats: STE, CD, every command, every event against the specification's field
+- `lib/cpu/iommu` formats: STE, CD, every command, every event against the specification's field
   tables, and queue wrap arithmetic at the boundaries.
 - **The SMMU model**: a host implementation of the parts of IHI 0070 the driver uses. Registers,
   command consumption (CFGI, TLBI, SYNC with both completion forms), two-level stream table and CD
-  lookup, a stage-1 walk with the `lib/pt` SMMU format, a TLB that honors invalidation (so a
+  lookup, a stage-1 walk with the `lib/cpu/pt` SMMU format, a TLB that honors invalidation (so a
   missing TLBI is caught as a stale translation), and event production.
-  - `drivers/smmu` runs against it through `lib/regs`'s test backing, as other drivers' host tests
+  - `drivers/iommu/smmu` runs against it through `lib/base/regs`'s test backing, as other drivers' host tests
     do.
-  - Stage 1 notes on `lib/iommu::model`:
+  - Stage 1 notes on `lib/cpu/iommu::model`:
     - It owns the memory, a `PhysMemory`. `SparseMemory` is also a `pt::Memory`, so tables built
       with `pt::PageTable<Smmu>` are the ones it walks. Its registers are offsets
       (`read32`/`write32`/`read64`/`write64`), so the driver's register trait wraps it.
@@ -594,7 +594,7 @@ board's PCIe shape, minus named components and RMRs.
       while enabled.
   - `sys/iommu` and `vm::dma`'s `Iommu` backend run against it for map, unmap, coherent, pool,
     doorbell, and the strict-unmap property.
-- `lib/devtree`: `Settle` edges. A failed, unmatched, or attached supplier releases its consumers.
+- `lib/firmware/devtree`: `Settle` edges. A failed, unmatched, or attached supplier releases its consumers.
   Shutdown order.
 
 ## 8. Implementation plan
@@ -604,8 +604,8 @@ listed. Nothing touches the board before stage 5.
 
 | Stage | Work | Tests |
 |---|---|---|
-| **0. Tables and tree** | The IORT parser grows (§4.1). The `smmu` children of `acpi0` with FreeBSD's resources and order. A minimal `drivers/smmu` that probes, maps registers, reads the IDRs, prints FreeBSD's line, and leaves the hardware alone. `EdgeKind::Settle` and the IORT edges and records. `%iommu` as `rid=` on both ISAs (the requester walk). The `hw.iommu.*`, `hw.smmu.*` sysctls | IORT host tests on both corpora. `devtree` tests. `deps.rs` corpus graph tests (the board's edges). QEMU `aarch64-smmu` boots untranslated with `smmu0` in `devinfo`. The x86 boot case's `%iommu` strings against the bhyve corpus |
-| **1. Pure libraries** | `lib/iommu`: `gas`, the SMMUv3 formats, the model. The `lib/pt` SMMU format | Host tests (§7) |
+| **0. Tables and tree** | The IORT parser grows (§4.1). The `smmu` children of `acpi0` with FreeBSD's resources and order. A minimal `drivers/iommu/smmu` that probes, maps registers, reads the IDRs, prints FreeBSD's line, and leaves the hardware alone. `EdgeKind::Settle` and the IORT edges and records. `%iommu` as `rid=` on both ISAs (the requester walk). The `hw.iommu.*`, `hw.smmu.*` sysctls | IORT host tests on both corpora. `devtree` tests. `deps.rs` corpus graph tests (the board's edges). QEMU `aarch64-smmu` boots untranslated with `smmu0` in `devinfo`. The x86 boot case's `%iommu` strings against the bhyve corpus |
+| **1. Pure libraries** | `lib/cpu/iommu`: `gas`, the SMMUv3 formats, the model. The `lib/cpu/pt` SMMU format | Host tests (§7) |
 | **2. The SMMU running** | Queues, two-level and linear stream tables, sync (both forms), events and gerror, errata, the initial all-abort state with RMR bypass, quiesce and restore. Every PCI context pass-through for now. `hw.iommu.dma=0` | Model tests. QEMU `aarch64-smmu`: boots with the SMMU enabled and every stream bypassed. A ktest sets one idle device's stream to abort, provokes its DMA, and checks the logged `C_BAD_STE` event. The warm-reset case with the SMMU on |
 | **3. Translated DMA** | `sys/iommu` (units, domains, contexts, page tables), `vm::dma`'s `Iommu` backend, the broker's selection, host-bridge window reservations, relaxed ordering, the virtio pass-through rule. `DmaTag` becomes `Clone` | `vm::dma` host tests against the model. QEMU `aarch64-smmu` with `hw.pci.enable_msix=0`: storage and network ktests, the deliberate fault, unmap-before-reuse |
 | **4. MSI** | The doorbell window and message translation (§4.8) | QEMU `aarch64-smmu` with MSI-X (the default). The multi-user scenario with `--iommu` once |
@@ -616,7 +616,7 @@ listed. Nothing touches the board before stage 5.
 ## 9. Deferred
 
 - **x86 DMAR and AMD-Vi**, and **interrupt remapping**: amd64 `GENERIC` leaves them off by default
-  (§2.2), so P10's X870E runs untranslated as FreeBSD does there. The framework (`lib/iommu::gas`,
+  (§2.2), so P10's X870E runs untranslated as FreeBSD does there. The framework (`lib/cpu/iommu::gas`,
   `sys/iommu`, `IoDomain`) is ISA-neutral, so they plug in later as units. ROADMAP's P11 IOMMU
   bullet now means them.
 - **SMMUv2** (the SC8280XP's, Tier 2), and the Qualcomm apps-SMMU arrangement the sibling has.
@@ -733,8 +733,8 @@ smallest decision that follows FreeBSD:
    complexes' mappings that go to the unit (QEMU maps only buses 0 and 1 through its SMMU, the
    rest straight to the ITS); a RID no mapping covers has no stream and is untranslated. A device
    two SMMUs claim keeps the first.
-9. **Crates.** `lib/iommu` (package `iommu`) starts with the IDR decoding stage 1 would have put
-   there; `sys/iommu` (package `iommu-framework`) starts with the knobs; `drivers/smmu` is in
+9. **Crates.** `lib/cpu/iommu` (package `iommu`) starts with the IDR decoding stage 1 would have put
+   there; `sys/iommu` (package `iommu-framework`) starts with the knobs; `drivers/iommu/smmu` is in
    aarch64's driver table only (`files.arm64`'s `optional iommu`).
 10. **Knobs.** `hw.iommu.dma` is a tunable only (FreeBSD has no such sysctl): 1 by default on
     arm64. `hw.iommu.relaxed_ordering` (`RDTUN`), `hw.iommu.check_free` (`RWTUN`), and
@@ -748,13 +748,13 @@ smallest decision that follows FreeBSD:
 
 For stage 1: QEMU's SMMUv3 identifies as `IDR0 0xd44101b IDR1 0x2730010 IDR3 0x1414 IDR5 0x74`
 (two-level stream tables, 16-bit stream IDs, terminate model, coherent, 44-bit output, no MSI),
-which the `bootverbose` attach prints and `lib/iommu`'s tests use.
+which the `bootverbose` attach prints and `lib/cpu/iommu`'s tests use.
 
 
 ## 15. Stage 2 as built (2026-11-10)
 
-Stage 2 (§8) runs the SMMU: `drivers/smmu` over a register and memory trait (`smmu::hw::Hw`),
-host-tested against `iommu::model` (`drivers/smmu/src/tests.rs`), with the kernel's
+Stage 2 (§8) runs the SMMU: `drivers/iommu/smmu` over a register and memory trait (`smmu::hw::Hw`),
+host-tested against `iommu::model` (`drivers/iommu/smmu/src/tests.rs`), with the kernel's
 implementation over the granted registers and `DmaCoherent` memory. Where this design was silent
 or wrong, it made these decisions:
 
@@ -843,7 +843,7 @@ the device.
 
 Stage 3 (§8) translates DMA: `sys/iommu::domain::Domain` (an IOVA space and the I/O page tables
 over `pt::smmu`, implementing `vm::dma::IoDomain`), `vm::dma`'s `Backend::Iommu` (`DmaTag` is
-`Clone` now), the broker's backend choice, and the unit's contexts in `drivers/smmu`. Where this
+`Clone` now), the broker's backend choice, and the unit's contexts in `drivers/iommu/smmu`. Where this
 design was silent or wrong, it made these decisions:
 
 1. **MSI in stage 3 (what §8 missed).** §8's stage 3 row tests with `hw.pci.enable_msix=0`, but
@@ -940,7 +940,7 @@ design was silent or wrong, it made these decisions:
 15. **The boot disk** of `aarch64-smmu` stays virtio-blk (§14 note 11 put NVMe as the boot disk in
     stage 3): the storage ktests already read and write two NVMe namespaces under translation,
     and an NVMe boot disk would renumber the `nda` disks they name.
-16. **Tests.** Host: `drivers/smmu/src/tests_dma.rs` runs `vm::dma` tags over domains over the
+16. **Tests.** Host: `drivers/iommu/smmu/src/tests_dma.rs` runs `vm::dma` tags over domains over the
     driver's unit over `iommu::model`, in one memory that the CPU side reaches as `DmaMemory` and
     the model as `PhysMemory` (so the model walks the tables the kernel's code wrote): strict
     unmap and reuse, read-only `ToDevice`, scattered pages as one segment, rule 2's bounces,

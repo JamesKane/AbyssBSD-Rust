@@ -18,7 +18,7 @@
 //! - [`rman`]: the resource spaces as FreeBSD's rmans, for `devinfo -u`.
 //!
 //! The pure logic it builds on (ranking, the graph, units, FreeBSD's
-//! strings) is in `lib/devtree`.
+//! strings) is in `lib/firmware/devtree`.
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]

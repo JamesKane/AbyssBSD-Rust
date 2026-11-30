@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-crypto = { path = "../../lib/crypto" }
+crypto = { path = "../../lib/data/crypto" }
 hal = { path = "../../arch/hal" }
 sched = { path = "../sched" }
 

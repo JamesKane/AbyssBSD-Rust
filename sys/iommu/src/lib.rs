@@ -2,7 +2,7 @@
 //! The IOMMU framework (docs/IOMMU.md §4.1): FreeBSD's sys/dev/iommu and
 //! arm64/iommu/iommu.c. Translation domains with their IOVA spaces and
 //! I/O page tables ([`domain`]), which `vm::dma`'s IOMMU backend maps
-//! through; the unit driver (`drivers/smmu`) makes them, one per context,
+//! through; the unit driver (`drivers/iommu/smmu`) makes them, one per context,
 //! and owns its stream table, context descriptors, and command queue. And
 //! the knobs (IOMMU.md §4.12):
 //!

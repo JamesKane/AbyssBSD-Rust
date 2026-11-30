@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Parses FreeBSD's `sys/kern/syscalls.master` and renders the Rust syscall
-//! tables in `lib/abi`.
+//! tables in `lib/base/abi`.
 //!
 //! `syscalls.master` is the single source of truth for syscall numbers;
 //! generating from it means numbers can never drift by hand. Run through

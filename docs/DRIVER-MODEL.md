@@ -28,7 +28,7 @@ detach can drain all of them. Driver crates contain no `unsafe`.
 | G1 | **Exact FreeBSD userland view**: device names and units, `devinfo`, `devctl`, `devd` events, `sysctl dev.*`, `pciconf`, and `/dev` nodes behave as on FreeBSD 15.1 | [COMPATIBILITY.md](COMPATIBILITY.md), S§2.1 |
 | G2 | **Detach is always safe**: no use of a driver or its hardware after detach, whatever triggered it (devctl, surprise removal, shutdown, attach failure) | S§13.2 classes 1, 2, 4 |
 | G3 | **Ordering is derived, not configured**: attach, suspend, resume, and shutdown order come from one dependency graph | S§2.3.3, S§5.4.2 |
-| G4 | **Drivers are safe Rust**: `#![forbid(unsafe_code)]` in every `drivers/*` crate | S§9 (Asterinas), [ENGINEERING.md §4](ENGINEERING.md#4-unsafe-policy) |
+| G4 | **Drivers are safe Rust**: `#![forbid(unsafe_code)]` in every driver crate (`drivers/`, `platform/`) | S§9 (Asterinas), [ENGINEERING.md §4](ENGINEERING.md#4-unsafe-policy) |
 | G5 | **No performance cost against FreeBSD** on interrupt, I/O submission, completion, and DMA paths | [ADR-0011](adr/0011-performance-parity.md), S§13.4 |
 | G6 | **Wrong execution context is a compile error**: no sleeping in interrupt context, no blocking in a filter | S§7.2, S§13.2 class 5 |
 | G7 | **Hostile or broken devices do not crash the kernel**: device-written data is untrusted input, and DMA is confined once the IOMMU lands | S§12 (Thunderclap), [ENGINEERING.md §3.4](ENGINEERING.md#34-errors-are-values) |
@@ -105,20 +105,20 @@ Each principle comes from a failure that a surveyed system documented.
 
 | Crate | Contents | `unsafe` |
 |---|---|---|
-| `lib/devtree` (new) | Pure logic: match ranking, ID table types, dependency graph and topological order, unit allocation, pnpinfo and location formatting, `u_device`/`u_rman` encoding, devctl event grammar. Host-tested and fuzzed | forbidden |
+| `lib/firmware/devtree` (new) | Pure logic: match ranking, ID table types, dependency graph and topological order, unit allocation, pnpinfo and location formatting, `u_device`/`u_rman` encoding, devctl event grammar. Host-tested and fuzzed | forbidden |
 | `sys/bus` | Device manager, node table, lifecycle state machine, `Binding`, `Gate`, contexts, attach workers, `Driver` and `Bus` traits, devctl/devctl2, `hw.bus.*` and `dev.*` export | small, audited (binding storage) |
 | `sys/irq` (new, split out of the arch crates) | `IrqDomain` hierarchy, filter and ithread dispatch, MSI/MSI-X allocation, affinity | small (dispatch tables) |
 | `sys/vm::dma` | `DmaTag`, backends (direct, bounce, IOMMU), `DmaCoherent`, `Mapped`, pools | yes (it is the DMA layer) |
 | `sys/acpi`, `sys/pci`, `sys/virtio`, `sys/usb` | Bus drivers: enumeration, per-bus device views, child resources | `sys/pci`: config-space MMIO only |
-| `lib/iommu` | Pure IOMMU logic: the IOVA allocator, the SMMUv3's formats and identification registers, a host model of the SMMU ([IOMMU.md](IOMMU.md) §4.1) | forbidden |
-| `sys/iommu` | The IOMMU framework: units, domains, contexts, requesters, IOVA spaces, and the I/O page tables, the `IoDomain` the `Iommu` backend of `vm::dma` maps through. The SMMUv3 in P9 (driver in `drivers/smmu`, [ADR-0022](adr/0022-smmuv3-in-p9.md)); VT-d, AMD-Vi, and interrupt remapping later (P11) | yes (the page tables) |
-| `lib/regs` | Typed MMIO register blocks (extended with field-level definitions) | yes (already) |
-| `drivers/*` | Leaf drivers | **forbidden** |
+| `lib/cpu/iommu` | Pure IOMMU logic: the IOVA allocator, the SMMUv3's formats and identification registers, a host model of the SMMU ([IOMMU.md](IOMMU.md) §4.1) | forbidden |
+| `sys/iommu` | The IOMMU framework: units, domains, contexts, requesters, IOVA spaces, and the I/O page tables, the `IoDomain` the `Iommu` backend of `vm::dma` maps through. The SMMUv3 in P9 (driver in `drivers/iommu/smmu`, [ADR-0022](adr/0022-smmuv3-in-p9.md)); VT-d, AMD-Vi, and interrupt remapping later (P11) | yes (the page tables) |
+| `lib/base/regs` | Typed MMIO register blocks (extended with field-level definitions) | yes (already) |
+| `drivers/`, `platform/` | Leaf drivers, and their pure crates | **forbidden** |
 | `kernel` / platform config | The driver table for each build (§7.1) | — |
 
 The layering rules of [ARCHITECTURE.md §2](ARCHITECTURE.md#layering-rules) hold. Drivers depend on
 `sys/bus`, `sys/irq`, `sys/vm` (DMA only), `sys/sync`, `sys/sched` (locks), class crates, and
-`lib/regs`. They never depend on an `arch/<isa>` crate.
+`lib/base/regs`. They never depend on an `arch/<isa>` crate.
 
 ## 4. Objects and lifetimes
 
@@ -364,18 +364,18 @@ An extractor for vendor tables that live in AML (CIX's `CLKT`, `RSTL`, `RSNL`, `
 also belongs here: it evaluates them at graph build and produces the same typed entries, as do a
 vendor's `_DSD` property names (`cix,usb_syscon`). As built (ADR-0020):
 
-- A platform implements `acpi_platform::PlatformSource` (`lib/acpi-platform`): `applies` (by
+- A platform implements `acpi_platform::PlatformSource` (`lib/firmware/acpi-platform`): `applies` (by
   identity or a present namespace object), `extract` (its tables, into the common types), and
-  `reference_kinds` (its vendor `_DSD` names). The typed entries are `lib/devtree::platform`
-  (clock and reset lines, resource names, device links, reserved memory); `lib/devtree::dsd`
+  `reference_kinds` (its vendor `_DSD` names). The typed entries are `lib/firmware/devtree::platform`
+  (clock and reset lines, resource names, device links, reserved memory); `lib/firmware/devtree::dsd`
   holds only generic property names.
 - The platforms are listed in `kernel/table`'s `PLATFORMS` and reach `sys/acpi` through
   `acpi::Ops::platforms`. The graph builder runs every one that applies and concatenates their
   entries; two lines of one consumer under one name are a diagnostic. Clock, reset, and link
   entries make required edges (`Via::Platform`, origin `Platform`) from the line's provider, the
   reset controller, and the link's supplier.
-- The first platform is `platform/cix-sky1`, applying when a `CIXA1019` is present.
-- `sys/acpi`, `lib/devtree`, and `lib/acpi-platform` name no vendor in code; `cargo xtask
+- The first platform is `platform/cix/sky1/description`, applying when a `CIXA1019` is present.
+- `sys/acpi`, `lib/firmware/devtree`, and `lib/firmware/acpi-platform` name no vendor in code; `cargo xtask
   check`'s policy enforces it.
 - Declared shared ranges are built: `extract` lists them, and `acpi0` records them in the
   resource space (§8.1).
@@ -442,7 +442,7 @@ required edge, that is a diagnosable state, never a hang: the Sky1 DSDT's refere
 nonexistent `I2C0.UXC0` becomes a logged, typed error ([HARDWARE.md §4](HARDWARE.md)).
 
 The graph logic (insertion, cycle detection, topological order, and the "what is blocking whom"
-report) lives in `lib/devtree` and is tested on the host against the ACPI corpus.
+report) lives in `lib/firmware/devtree` and is tested on the host against the ACPI corpus.
 
 ### 6.2 Attach order
 
@@ -546,7 +546,7 @@ ISA, selected by the kernel's target, with no Cargo features
 ([ADR-0021](adr/0021-driver-selection-and-modules.md), [MODULES.md](MODULES.md) §3):
 
 ```rust
-// drivers/nvme/src/lib.rs
+// drivers/block/nvme/src/lib.rs
 pub const DRIVER: DriverDecl = DriverDecl::pci::<Nvme>();
 
 // kernel/table/src/lib.rs (sketch)
@@ -579,7 +579,7 @@ pub const NVME_IDS: &[PciId] = &[
 
 1. **Tables are data.** Each driver's `IDS` is a `const` slice of the bus's `Id` type. The manager
    evaluates every table against a new node's `Ident` without running driver code. The best rank
-   wins. Matches are host-tested like Fuchsia's bind rules: `lib/devtree` tests check that each
+   wins. Matches are host-tested like Fuchsia's bind rules: `lib/firmware/devtree` tests check that each
    corpus device (QEMU, bhyve, and the captured reference-machine `pciconf`/`acpidump` data) gets
    the expected driver.
 2. **Ambiguity is a build error.** `cargo xtask check` evaluates all tables in a build's driver set
@@ -724,7 +724,7 @@ Each bus that hands out ranges keeps a **resource space** (the `rman` equivalent
 | Kind | Examples | Notes |
 |---|---|---|
 | `Memory` | PCI BARs, ACPI `_CRS` memory ranges, host-bridge windows | Mapped Device-nGnRE (arm64) or UC (x86). Prefetchable BARs may request Normal-NC / WC |
-| `IoPort` | Legacy PCI I/O BARs, 16550 at `0x3f8` | **x86_64 only**, gated by `cfg`. The `RegisterIo` trait in `lib/regs` lets one driver serve both forms |
+| `IoPort` | Legacy PCI I/O BARs, 16550 at `0x3f8` | **x86_64 only**, gated by `cfg`. The `RegisterIo` trait in `lib/base/regs` lets one driver serve both forms |
 | `BusNumber` | PCI bus ranges | Validated, not reassigned on Day 1 (firmware assignment is kept) |
 | `Irq` | GSIs, SPIs, MSI vectors (§8.3) | Through IRQ domains |
 | `DmaWindow` | IOMMU address space (P11) | Through DMA tags (§8.4) |
@@ -761,7 +761,7 @@ Each bus that hands out ranges keeps a **resource space** (the `rman` equivalent
   its own lock.
 - **Splitting a claim.** `Mmio<R>::split` turns one granted window into typed sub-blocks, for a
   window that holds several register blocks (a GPU window that also holds its management unit).
-- **The resource spaces as FreeBSD's rmans** (`sys/bus::rman`, `lib/devtree::rman`), exported
+- **The resource spaces as FreeBSD's rmans** (`sys/bus::rman`, `lib/firmware/devtree::rman`), exported
   as `hw.bus.rman` for `devinfo -r` and `-u` (§11.1). Grants decide who may touch a range; the
   rmans only list who holds what, with FreeBSD's names, so `devinfo` and `libdevinfo` see
   FreeBSD's resource managers.
@@ -794,7 +794,7 @@ Each bus that hands out ranges keeps a **resource space** (the `rman` equivalent
 
 ### 8.2 Typed register blocks
 
-`lib/regs` grows from byte-register access to typed register blocks: a declarative macro defines a
+`lib/base/regs` grows from byte-register access to typed register blocks: a declarative macro defines a
 block's registers (offset, width, access mode) and fields (bit ranges and enums). `Mmio<R>` then
 gives `regs.read(R::CSTS).field(Csts::RDY)` and similar, with access width and offset fixed by the
 type. Writes to read-only registers do not compile. Barriers and ordering (`Mmio` accesses are
@@ -1158,7 +1158,7 @@ makes `/dev/iicN`.
   `AcpiInstallAddressSpaceHandler` on the controller's handle): an ACPI-hinted `iicbus` last in
   its `start`, after its children and `iic`; a `gpiobus` for an ACPI controller before
   `gpio_aei`. Each removes it in `stop`.
-- `lib/aml` keeps the handlers by node and space and names the one that serves an access: the
+- `lib/firmware/aml` keeps the handlers by node and space and names the one that serves an access: the
   nearest at or above the region with one installed, as ACPICA searches, which is the controller
   whose scope declares it (ACPI requires both kinds of region to be declared there). With none the
   access fails, as ACPICA's `AE_NOT_EXIST` does.
@@ -1292,7 +1292,7 @@ server (strings and behavior, from the same bhyve and QEMU configurations).
 | Node | Source | Notes |
 |---|---|---|
 | `hw.bus.info` | `u_businfo { ub_version: 2, ub_generation }` | The generation increments on every structural change and every state change visible in `u_device` |
-| `hw.bus.devices.<n>` | One `u_device` per node, in tree order | `dv_fields` packs `name\0desc\0driver\0pnpinfo\0location\0`. Encoding lives in `lib/devtree` and is host-tested |
+| `hw.bus.devices.<n>` | One `u_device` per node, in tree order | `dv_fields` packs `name\0desc\0driver\0pnpinfo\0location\0`. Encoding lives in `lib/firmware/devtree` and is host-tested |
 | `hw.bus.rman.<generation>.<n>.<m>` | `struct u_rman` for `m` -1, else the `m`th `struct u_resource` (allocations and free spans) of the `n`th rman (§8.1); `ENOENT` past the last, `EINVAL` for a stale generation, as `sysctl_rman` | For `devinfo -r` and `-u`. Built from the tree and the recorded holdings on each read |
 | `dev.<class>.<unit>.%desc`, `%driver`, `%location`, `%pnpinfo`, `%parent`, `%iommu`, `%domain` | Node fields | Created when a driver is chosen, removed when the node loses it |
 | `dev.<class>.%parent` | Parent bus class | |
@@ -1379,12 +1379,12 @@ each bus provides. All operations need root privileges and are refused inside ja
   submission path through the SIM trait (`cam::Sim`): `XPT_SCSI_IO` to `umass`'s worker queue
   (sense data fetched as the CCB asks), `XPT_ATA_IO` to an AHCI port (alone on it, the result
   registers from the received FIS), `XPT_NVME_IO`/`XPT_NVME_ADMIN` to the NVMe queues. The
-  CCB is marshalled in place at `lib/abi`'s offsets (`cam::ccb`), which `abi-check` holds to
+  CCB is marshalled in place at `lib/base/abi`'s offsets (`cam::ccb`), which `abi-check` holds to
   15.1's headers on both architectures. FreeBSD 15.1's `camcontrol` (`devlist`, `periphlist`,
   `inquiry`, `identify`, `readcap`, `tur`, `cmd`, `tags`, `rescan`) runs unmodified (the
   shell cases' `expect::cam`, `tests/user/cam.c`). SIMs hold their drivers weakly, so CAM never
   keeps a detached driver's grants.
-- **NVMe control devices** (`drivers/nvme/src/user.rs`; done 2026-11-10): `/dev/nvmeN` and
+- **NVMe control devices** (`drivers/block/nvme/src/user.rs`; done 2026-11-10): `/dev/nvmeN` and
   `/dev/nvmeNnM` with its alias `nvmeNnsM` (`root:wheel` 0600, as 15.1 makes them), with every
   ioctl of `nvme_ctrlr.c` and `nvme_ns.c` but the Linux-compatible ones and `perftest`'s:
   `NVME_PASSTHROUGH_CMD` (admin commands on the controller's node, polled on the admin queue;
@@ -1460,7 +1460,7 @@ allocator accounting checked after each cycle.
 
 ### 13.2 Host testing
 
-`lib/devtree` holds everything that does not touch hardware: matching, ranking, ambiguity checks,
+`lib/firmware/devtree` holds everything that does not touch hardware: matching, ranking, ambiguity checks,
 graph construction, cycle breaking, order computation, unit allocation, and all the userland
 encodings. It is tested against:
 
@@ -1537,7 +1537,7 @@ These are not Day-1 work. The design keeps room for them so they do not need a n
 
 | Phase | Driver-model work |
 |---|---|
-| **P3** | `lib/devtree`. `sys/bus` manager, lifecycle, ledger, gates, contexts, parallel attach. `sys/irq` domains (LAPIC, I/O APIC, GIC distributor, ITS, PCI MSI/MSI-X, and the threaded-only ACPI GED domain, which the arm64 power button needs). The kernel sysctl tree that `hw.bus.*` and `dev.*` hang from. Early-device adoption. ACPI bus (including the dependency sources in §6.1 that AML provides) and PCI bus (ECAM, BARs, capabilities). `vm::dma` direct and bounce backends, `DmaCoherent`, `DmaStream`, `DmaPool`. virtio-pci transport. virtio-blk, NVMe, AHCI on the storage class. Watchdogs, RTC, entropy. Shutdown ordering. `hw.bus.*` and `dev.*` sysctls. Verifier mode. The detach stress test |
+| **P3** | `lib/firmware/devtree`. `sys/bus` manager, lifecycle, ledger, gates, contexts, parallel attach. `sys/irq` domains (LAPIC, I/O APIC, GIC distributor, ITS, PCI MSI/MSI-X, and the threaded-only ACPI GED domain, which the arm64 power button needs). The kernel sysctl tree that `hw.bus.*` and `dev.*` hang from. Early-device adoption. ACPI bus (including the dependency sources in §6.1 that AML provides) and PCI bus (ECAM, BARs, capabilities). `vm::dma` direct and bounce backends, `DmaCoherent`, `DmaStream`, `DmaPool`. virtio-pci transport. virtio-blk, NVMe, AHCI on the storage class. Watchdogs, RTC, entropy. Shutdown ordering. `hw.bus.*` and `dev.*` sysctls. Verifier mode. The detach stress test |
 | **P4** | cdev publication through devfs (gated). The tty class on the serial console. `/dev/devctl` queue (readable once userland exists) |
 | **P5** | The storage class grows GEOM-lite partition providers and FreeBSD disk naming |
 | **USB track** | USB bus, hubs, surprise removal, threaded-only GPIO interrupt domains on arm64 (GED's arrives in P3), input class |
@@ -1559,10 +1559,10 @@ These are not Day-1 work. The design keeps room for them so they do not need a n
    unless the devclass was fixed at creation or `hw.bus.disable_failed_devices` is set (then the
    device stays, disabled, keeping its unit). A driver that later claims the device takes the
    lowest free unit of its own devclass. A device disabled by a hint keeps its unit.
-   `lib/devtree::units` implements this.
+   `lib/firmware/devtree::units` implements this.
 3. **Where class traits live.** One crate per class (`sys/storage`, `sys/net`), or a single
    `sys/class` with features? This doc assumes one crate per class, matching the existing plan.
-4. **Typed register macro.** `lib/regs` needs a register-block macro without external crates. A
+4. **Typed register macro.** `lib/base/regs` needs a register-block macro without external crates. A
    declarative `macro_rules!` design should be prototyped against NVMe's and the GIC's register
    maps before P3 drivers are written.
 5. **`DeviceShared` soundness.** A declarative macro cannot easily prove that a struct has no

@@ -81,8 +81,8 @@ what userland sees, not the source of the code ([ADR-0007](adr/0007-license-and-
 
 | Crate | Kind | Contents |
 |---|---|---|
-| `lib/abi` | pure | Grows to every Tier B structure and constant: `kevent`, `sockaddr_un`, `cmsghdr`, `xucred`, `cap_rights_t`, `jail` parameters, `kinfo_file`, `kinfo_vmentry`, ktrace records, `ptrace` requests, `umutex`/`ucond`/`urwlock`/`_usem2`, `thr_param` |
-| `lib/elf` | pure, fuzzed | `ET_DYN`, `PT_INTERP`, `PT_GNU_RELRO`, `PT_TLS`, `PT_GNU_STACK`, note parsing for the FreeBSD feature control note (`NT_FREEBSD_FEATURE_CTL`) |
+| `lib/base/abi` | pure | Grows to every Tier B structure and constant: `kevent`, `sockaddr_un`, `cmsghdr`, `xucred`, `cap_rights_t`, `jail` parameters, `kinfo_file`, `kinfo_vmentry`, ktrace records, `ptrace` requests, `umutex`/`ucond`/`urwlock`/`_usem2`, `thr_param` |
+| `lib/data/elf` | pure, fuzzed | `ET_DYN`, `PT_INTERP`, `PT_GNU_RELRO`, `PT_TLS`, `PT_GNU_STACK`, note parsing for the FreeBSD feature control note (`NT_FREEBSD_FEATURE_CTL`) |
 | `lib/caprights` | pure, host-tested | `cap_rights_t` encoding (version, index bits), the rights algebra (contains, merge, remove), the system-call rights table generated from `syscalls.master` (`CAPENABLED`) |
 | `lib/ktrace` | pure, host-tested | ktrace record encoding (`ktr_header` and every `KTR_*` payload) |
 | `sys/umtx` | kernel, host-tested | umtx keys, hashed wait chains, the mutex, condvar, rwlock, and semaphore protocols, priority-inheritance and -protection chains, robust lists (§5) |
@@ -569,7 +569,7 @@ would be behind the login shell's.
 `ktrace(2)` attaches a trace file and facility mask to processes (with `KTRFAC_INHERIT` and
 descendants), and records `KTR_SYSCALL`, `SYSRET`, `NAMEI`, `GENIO`, `PSIG`, `CSW`, `USER`, `STRUCT`,
 `STRUCT_ARRAY`, `SYSCTL`, `PROCCTOR`/`PROCDTOR`, `CAPFAIL`, `FAULT`, and `FAULTEND`, laid out by
-`lib/abi`'s `ktrace` module. As FreeBSD's `ktr_submitrequest`, a record made where the thread may
+`lib/base/abi`'s `ktrace` module. As FreeBSD's `ktr_submitrequest`, a record made where the thread may
 sleep is written at once, in the traced thread, after what it queued before; one made where it may
 not (signals, context switches, capability failures, faults) is queued on the process and written
 on the way back to user mode (`ktr_enqueuerequest`, `ktruserret`). Unmodified `kdump` reads them;
@@ -586,24 +586,24 @@ and `PT_SUSPEND`/`PT_RESUME`; process descriptors' `pdptrace` is outside 15.x. D
 ## 13. ABI checking
 
 `cargo xtask abi-check` covers every structure that crosses the boundary. Each `#[repr(C)]` type in
-`lib/abi` carries the FreeBSD header and name it mirrors; the tool generates a C program on the
+`lib/base/abi` carries the FreeBSD header and name it mirrors; the tool generates a C program on the
 build server that compares size, alignment, and every field's offset against FreeBSD 15.1's
 headers for both amd64 and arm64 (the arm64 headers from the release's `src.txz`). A type without a
 check fails, both in `abi-check` and in `cargo xtask policy`:
 
-- Every `#[repr(C)]` type in `lib/abi` is named in a layout's Rust type (generic arguments count,
+- Every `#[repr(C)]` type in `lib/base/abi` is named in a layout's Rust type (generic arguments count,
   so `Prstatus<regs_arm64::Reg>` checks both), is a part checked through the C type that holds it
   (`FpState` in `mcontext_t`), or mirrors a declaration private to a FreeBSD source file, listed
   with that file (`module_stat`'s 32-byte-name v1 and v2 records, `kern_module.c`).
-- A `#[repr(C)]` type outside `lib/abi` that the kernel copies to or from user memory (`Plain`)
-  is a violation: such a type belongs in `lib/abi`, with its check.
+- A `#[repr(C)]` type outside `lib/base/abi` that the kernel copies to or from user memory (`Plain`)
+  is a violation: such a type belongs in `lib/base/abi`, with its check.
 
 ## 14. Testing
 
 - **Host.** `sys/umtx` (mutex, condvar, rwlock, and semaphore protocols against a model under
   random thread interleavings, PI chains), `sys/event` (knote states against a model),
   `sys/socket` (socket buffers, the stream and datagram paths, the rights collector with built
-  cycles), `lib/caprights`, `sys/prison`, `lib/ktrace`, `lib/elf` fuzzing.
+  cycles), `lib/caprights`, `sys/prison`, `lib/ktrace`, `lib/data/elf` fuzzing.
 - **Kernel tests.** Threads (single-threading under load, signals to threads), umtx across
   processes, kqueue on every filter, socket pairs and `SCM_RIGHTS`, ptys, revoke, set-id exec,
   capability mode, jails.

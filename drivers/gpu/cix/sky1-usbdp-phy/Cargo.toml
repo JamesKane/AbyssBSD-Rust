@@ -1,0 +1,24 @@
+[package]
+name = "sky1-usbdp-phy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+acpi = { path = "../../../../sys/acpi" }
+bus = { path = "../../../../sys/bus" }
+devtree = { path = "../../../../lib/firmware/devtree" }
+regs = { path = "../../../../lib/base/regs" }
+sched = { path = "../../../../sys/sched" }
+sky1-dp-tx = { path = "../sky1-dp-tx" }
+sync = { path = "../../../../sys/sync" }
+
+[dev-dependencies]
+acpi-corpus = { path = "../../../../lib/firmware/acpi-corpus" }
+acpi-platform = { path = "../../../../lib/firmware/acpi-platform" }
+aml = { path = "../../../../lib/firmware/aml" }
+cix-sky1 = { path = "../../../../platform/cix/sky1/description" }
+
+[lints]
+workspace = true

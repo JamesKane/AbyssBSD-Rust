@@ -459,6 +459,7 @@ dependencies = [
  "abi",
  "amd-kms",
  "amdgpu",
+ "asmc",
  "bus",
  "drm",
  "edid",
@@ -1470,6 +1471,7 @@ dependencies = [
 name = "vgapci"
 version = "0.0.0"
 dependencies = [
+ "amdgpu",
  "bus",
  "devtree",
  "irq",

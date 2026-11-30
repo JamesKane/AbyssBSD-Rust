@@ -61,7 +61,7 @@ cargo xtask run     --arch <a> [--release] [--ktest] [--cmdline "..."] [--smp N]
 cargo xtask test    [--tier unit|boot|stress|all] [--arch <a|all>] [--duration S] [--verbose]
 cargo xtask check                                        # rustfmt, clippy (host, loader, kernel), policy
 cargo xtask policy                                       # path-only dependencies, SPDX headers
-cargo xtask syscallgen [--src ../freebsd-src] [--check]  # regenerate lib/abi syscall tables
+cargo xtask syscallgen [--src ../freebsd-src] [--check]  # regenerate lib/base/abi syscall tables
 cargo xtask abi-check  [--arch <a|all>]                  # layouts vs FreeBSD headers, on the build server
 cargo xtask unsafe-report
 cargo xtask --remote <command> ...                       # run any command on the build server
@@ -69,7 +69,7 @@ cargo xtask --remote <command> ...                       # run any command on th
 
 The ESP holds the loader at the removable-media path (`EFI/BOOT/BOOTX64.EFI`,
 `EFI/BOOT/BOOTAA64.EFI`), the kernel at `EFI/ABYSS/KERNEL`, and the kernel command line at
-`EFI/ABYSS/CMDLINE`. Names are 8.3 until `lib/fat` writes long names. `--el2` starts aarch64
+`EFI/ABYSS/CMDLINE`. Names are 8.3 until `lib/fs/fat` writes long names. `--el2` starts aarch64
 firmware at EL2 (`virtualization=on`, TCG only), so the kernel takes its EL2 exit path.
 `--iommu` puts an SMMUv3 in front of aarch64's PCIe root complex (`iommu=smmuv3`) and every
 virtio device behind it (`iommu_platform=on`; [IOMMU.md](IOMMU.md) §6).
@@ -174,7 +174,7 @@ File systems (on the build server; VFS.md §14):
 ```
 cargo xtask --remote fs-image --fs ufs2|msdos --out IMG [--from DIR] [--size S] [--softdep]
 cargo xtask --remote fs-check --fs ufs2|msdos IMG   # fsck read-only; fails unless clean
-cargo xtask --remote ufs-verify [--keep]            # lib/ufs against FreeBSD's images of base.txz
+cargo xtask --remote ufs-verify [--keep]            # lib/fs/ufs against FreeBSD's images of base.txz
 cargo xtask crash-test [--rounds N] [--arch A] [--seed S]   # soft updates against killed VMs
 cargo xtask --remote pjdfstest [--groups chmod,open] [--debug group/NN.t|command]
 cargo xtask --remote pjdfstest --baseline           # FreeBSD's results, on the server itself
@@ -198,7 +198,7 @@ repair the image alone, run again until `fsck_ffs -f -n` finds nothing; the roun
 repaired. Every other round boots on the crashed image as it is, so the kernel mounts an unclean
 file system with soft updates, as FreeBSD does.
 
-`lib/ufs`'s soft-updates tests replay random workloads through a cache that writes buffers back
+`lib/fs/ufs`'s soft-updates tests replay random workloads through a cache that writes buffers back
 in random order, and crash at random points. On FreeBSD (`cargo xtask --remote test --tier
 unit`), `fsck_ffs -p` preens every crash image; `UFS_SOFT_SEEDS` (workloads per case) and
 `UFS_SOFT_CRASHES` (one crash in that many steps, 100) run more. Elsewhere, they check each image
@@ -207,7 +207,7 @@ neither on `ufs-test.img` emptied through the engine. The cache leaves some writ
 the kernel's does, and both what a crash may then leave are checked.
 
 `ufs-verify` unpacks all of `base.txz`, images it with `makefs` and (through FreeBSD's UFS, on an
-`md` device) with `newfs -U` plus a sparse file. It then walks both images with `lib/ufs` and
+`md` device) with `newfs -U` plus a sparse file. It then walks both images with `lib/fs/ufs` and
 compares every entry's mode, owner, size, modification time, contents, and link target with the
 tree. `fetch-base` also makes the UFS2 test disk: `ufs-test.img` (`makefs` of `/rescue`, `/lib`,
 `/usr/include`) and FreeBSD's `ls -lRnT`, file list, and `md5 -r` of it, mounted read-only. The
@@ -219,7 +219,7 @@ links, modes, and fixed times, and FreeBSD's `ls -aliRnT` of it attached with `m
 and mounted by `mount_cd9660` five ways (Rock Ridge, `-r`, `-r -j`, `-r -j -g`, and with `-U`,
 `-G`, `-m`, `-M`), with `md5 -r` of its files. The memory disk carries them under
 `/usr/tests/iso`; the kernel test mounts the image the same five ways and must print the same, and
-`lib/cd9660`'s host test compares its own listing with them.
+`lib/fs/cd9660`'s host test compares its own listing with them.
 
 `cargo xtask deploy --machine x870e|opi6p [--kernel FILE] [--host H] [--reboot] [--dry-run]` puts
 a kernel (a release build, or `--kernel`) on a reference machine that is running AbyssBSD from its
@@ -244,7 +244,7 @@ cargo xtask perf    [--platform x870e|opi6p] [--compare <rev>]   # PERFORMANCE.m
   `cargo xtask` there over `ssh`. The server is `$ABYSS_BUILD_HOST` (default: the ssh alias `abyss-build`). Building UFS2 images (`makefs -t ffs -o version=2`),
   running `fsck_ffs` on images, `abi-check`, and bhyve runs default to remote.
 - Until our own `newfs`/`makefs` equivalents exist in Rust, UFS2 root images are built on the server
-  from `base.txz` plus our kernel. FAT32 ESPs are built locally by our own `lib/fat` writer, which
+  from `base.txz` plus our kernel. FAT32 ESPs are built locally by our own `lib/fs/fat` writer, which
   dogfoods that crate.
 
 ## 3. Virtual platforms
@@ -269,7 +269,7 @@ inside `tests/`.
 
 | Tier | What | Where | When |
 |---|---|---|---|
-| **Unit** | Pure crates (`lib/*`): parsers, AML, collections, on-disk formats, TCP state machine, allocator algorithms | Host `cargo test`, plus Miri for `unsafe` crates | Every commit |
+| **Unit** | Pure crates (`lib/`, and those beside drivers): parsers, AML, collections, on-disk formats, TCP state machine, allocator algorithms | Host `cargo test`, plus Miri for `unsafe` crates | Every commit |
 | **Property / fuzz** | ELF, GPT, FAT, UFS2, AML, ACPI tables, packet parsers. In-house harness: deterministic PRNG, coverage-free mutation, minimization | Host | Nightly on the server (20 threads) |
 | **Kernel unit** | `#[ktest]` functions compiled into a test kernel, run on boot, results over serial | QEMU, both arches | Every commit |
 | **Boot** | Loader → kernel → `/rescue/sh` → single-user → multi-user `login:` with expect scripts | QEMU both arches, bhyve | Every commit (fast subset), nightly (full) |
@@ -616,7 +616,11 @@ pipeline definition stays thin.
 - `cargo xtask run --gdb` starts QEMU with `-s -S`, boots with `kaslr=0`, and prints a ready-to-use
   `gdb` command line with the kernel symbol file.
 - The kernel mirrors its console into a persistent RAM ring. After a reset, the loader saves the
-  previous boot's log to `EFI/ABYSS/PREVLOG.TXT` on the ESP (the X870E has no serial port).
+  previous boot's log to `EFI/ABYSS/PREVLOG.TXT` on the ESP (the X870E has no serial port). Each
+  boot the loader also writes what it found to `EFI/ABYSS/LOGRING.TXT` (why there was no log, and
+  the first bytes of memory that held no ring), and the kernel says in `dmesg` whether a log was
+  saved. QEMU keeps RAM across a reset; a real machine need not
+  ([HARDWARE.md §4](HARDWARE.md#4-board-profile-orange-pi-6-plus-cix-p1--sky1)).
 - Panics print a symbolized backtrace. Frame pointers are kept in all kernel builds
   (`-C force-frame-pointers=yes`).
 - Serial logs from all test runs are kept as artifacts.

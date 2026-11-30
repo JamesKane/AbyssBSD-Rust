@@ -1,0 +1,24 @@
+[package]
+name = "sky1-gpt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+abi = { path = "../../../../lib/base/abi" }
+bus = { path = "../../../../sys/bus" }
+devtree = { path = "../../../../lib/firmware/devtree" }
+regs = { path = "../../../../lib/base/regs" }
+sync = { path = "../../../../sys/sync" }
+sysctl = { path = "../../../../sys/sysctl" }
+
+[dev-dependencies]
+acpi = { path = "../../../../sys/acpi" }
+acpi-corpus = { path = "../../../../lib/firmware/acpi-corpus" }
+acpi-platform = { path = "../../../../lib/firmware/acpi-platform" }
+aml = { path = "../../../../lib/firmware/aml" }
+cix-sky1 = { path = "../description" }
+
+[lints]
+workspace = true

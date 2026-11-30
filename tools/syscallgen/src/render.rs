@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! Renders parsed entries as the Rust tables in `lib/abi/src/syscall/`.
+//! Renders parsed entries as the Rust tables in `lib/base/abi/src/syscall/`.
 
 use std::collections::HashMap;
 use std::fmt::{self, Write};

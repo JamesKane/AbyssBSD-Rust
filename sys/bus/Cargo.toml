@@ -6,11 +6,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-abi = { path = "../../lib/abi" }
-devtree = { path = "../../lib/devtree" }
+abi = { path = "../../lib/base/abi" }
+devtree = { path = "../../lib/firmware/devtree" }
 hal = { path = "../../arch/hal" }
 irq = { path = "../irq" }
-regs = { path = "../../lib/regs" }
+regs = { path = "../../lib/base/regs" }
 sched = { path = "../sched" }
 sync = { path = "../sync" }
 sysctl = { path = "../sysctl" }

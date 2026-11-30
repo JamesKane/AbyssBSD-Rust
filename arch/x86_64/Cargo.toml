@@ -10,10 +10,10 @@ publish.workspace = true
 ktest = []
 
 [dependencies]
-addr = { path = "../../lib/addr" }
+addr = { path = "../../lib/base/addr" }
 hal = { path = "../hal" }
 mem = { package = "arch-x86_64-mem", path = "mem" }
-pt = { path = "../../lib/pt" }
+pt = { path = "../../lib/cpu/pt" }
 
 [lints]
 workspace = true

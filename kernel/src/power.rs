@@ -193,7 +193,10 @@ pub(crate) fn reset_saying(say: &dyn Fn(core::fmt::Arguments<'_>)) -> ! {
         settle();
     }
     #[cfg(target_arch = "aarch64")]
-    arch::smp::psci_system_reset(crate::smp::psci_conduit());
+    {
+        crate::console::flush_log();
+        arch::smp::psci_system_reset(crate::smp::psci_conduit());
+    }
     say(format_args!("power: reset (UEFI ResetSystem)"));
     crate::console::flush_log();
     crate::firmware::reset(efi::ResetKind::Cold)

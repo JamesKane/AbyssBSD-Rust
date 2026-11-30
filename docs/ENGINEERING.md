@@ -97,12 +97,13 @@ early boot and init-only code.
 ## 4. `unsafe` policy
 
 1. Every crate starts with `#![deny(unsafe_op_in_unsafe_fn)]`. Crates that do not need `unsafe`
-   use `#![forbid(unsafe_code)]`. That is the default for `lib/*` except `lib/regs` and
-   `lib/collections`.
+   use `#![forbid(unsafe_code)]`. That is the default for driver crates, and for every pure crate
+   ([ARCHITECTURE.md §2](ARCHITECTURE.md#layering-rules): all of `lib/` and the pure crates beside
+   drivers) except `lib/base/regs` and `lib/collections`.
 2. Every `unsafe` block carries a `// SAFETY:` comment that states the invariant relied on. Clippy
    `undocumented_unsafe_blocks` is set to deny.
 3. Every `unsafe fn` documents its contract under `# Safety`.
-4. `unsafe` is concentrated behind safe abstractions in: `arch/*`, `lib/regs` (MMIO and system
+4. `unsafe` is concentrated behind safe abstractions in: `arch/*`, `lib/base/regs` (MMIO and system
    registers), `sys/vm` (pmap, DMAP, user copy), `sys/sync` (lock internals), and the
    intrusive-collection primitives.
 5. Changes that add or modify `unsafe` need a second reviewer (or, for solo work, a written
@@ -121,9 +122,9 @@ early boot and init-only code.
 
 ## 6. Style and lints
 
-- `rustfmt` with a checked-in `rustfmt.toml`. `clippy` in pedantic mode for `lib/*`, and the
+- `rustfmt` with a checked-in `rustfmt.toml`. `clippy` in pedantic mode for the pure crates, and the
   default set plus a curated deny list everywhere else.
-- No `as` casts between integer types in new code. Use `From`/`TryFrom`, or `lib/abi` helpers that
+- No `as` casts between integer types in new code. Use `From`/`TryFrom`, or `lib/base/abi` helpers that
   make the truncation explicit.
 - Public items are documented. Each module starts with a doc comment that explains its role and,
   where relevant, the FreeBSD file(s) whose behavior it reimplements (for example

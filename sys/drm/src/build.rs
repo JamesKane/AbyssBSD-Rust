@@ -9,6 +9,7 @@ use abi::drm::*;
 use abi::errno::Errno;
 use drm_fourcc::{Fourcc, Modifier};
 use kms_check::ObjId;
+use sched::lock::Mutex;
 use sync::SpinLock;
 
 use crate::kms::*;
@@ -323,7 +324,7 @@ impl KmsBuilder {
                 .collect(),
             shown: SpinLock::new(alloc::vec![None; nplanes]),
             done: sched::WaitQueue::new(),
-            commit_lock: SpinLock::new(()),
+            commit_lock: Mutex::new(&COMMIT, ()),
             commit_id: core::sync::atomic::AtomicU64::new(1),
             unit: core::sync::atomic::AtomicU32::new(0),
             next_id: SpinLock::new(next),

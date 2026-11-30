@@ -6,11 +6,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-addr = { path = "../../lib/addr" }
+addr = { path = "../../lib/base/addr" }
 hal = { path = "../hal" }
 mem = { package = "arch-aarch64-mem", path = "mem" }
-pt = { path = "../../lib/pt" }
-regs = { path = "../../lib/regs" }
+pt = { path = "../../lib/cpu/pt" }
+regs = { path = "../../lib/base/regs" }
 
 [lints]
 workspace = true

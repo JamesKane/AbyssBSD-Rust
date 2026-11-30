@@ -98,7 +98,7 @@ follows them; where it departs from them, FreeBSD's behavior is the target.
 | `sys/tcp` (new) | TCP: segments, the state machine, timers, SACK, reassembly, syncache and cookies, hostcache, congestion control (NewReno, CUBIC), ECN, LRO, TSO sizing | Host-tested against a simulated network; takes over `sys/inet::tcp`'s states and errors |
 | `sys/crypto` (new) | AES (ECB core, CBC, GCM), ChaCha20-Poly1305, SHA-1, SHA-256, SHA-384, HMAC | Constant-time software; AES-NI, PCLMULQDQ, and the ARMv8 cryptographic extensions through `arch/*` |
 | `sys/ktls` (new) | TLS 1.0–1.3 record framing, encryption on send, decryption on receive | Uses `sys/crypto` and `sys/mbuf` |
-| `drivers/virtio-net` (new) | `vtnet`: multiple queue pairs, control queue, checksum offload, TSO and receive coalescing, mergeable receive buffers | On `sys/virtio` (PCI; split rings) |
+| `drivers/net/virtio-net` (new) | `vtnet`: multiple queue pairs, control queue, checksum offload, TSO and receive coalescing, mergeable receive buffers | On `sys/virtio` (PCI; split rings) |
 | `kernel/src/net/` (grows) | System calls, ioctls, sysctls, `/dev/bpf`, `sendfile`, the glue between crates | |
 
 `sys/socket` stays protocol-neutral; its socket buffers hold `sys/mbuf` chains, and UNIX-domain

@@ -2,7 +2,7 @@
 //! The kernel's ciphers for TLS: AES-GCM and AES-CBC on the CPU's
 //! instructions where it has them (AES-NI and PCLMULQDQ; the ARMv8 AES and
 //! PMULL instructions), as FreeBSD's `aesni` and `armv8crypto` drivers
-//! provide, and `lib/crypto`'s constant-time software otherwise.
+//! provide, and `lib/data/crypto`'s constant-time software otherwise.
 //! ChaCha20-Poly1305 and the hashes are software on every CPU, as in
 //! FreeBSD's `cryptosoft`.
 //!

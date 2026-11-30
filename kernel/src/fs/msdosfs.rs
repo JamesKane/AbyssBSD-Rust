@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! msdosfs (P5.6, docs/VFS.md §10.4): FAT12/16/32 over `lib/fat`'s engine,
+//! msdosfs (P5.6, docs/VFS.md §10.4): FAT12/16/32 over `lib/fs/fat`'s engine,
 //! as FreeBSD's msdosfs presents it.
 //!
 //! A file is named by where its directory entry lies, and its number is
@@ -161,7 +161,7 @@ impl MsdosFs {
         opts: Opts,
     ) -> Result<Self, Errno> {
         let size = disk.bytes();
-        let fat = Fat::open(s, DiskIo::new(disk), size).map_err(errno)?;
+        let fat = Fat::open(s, DiskIo::new(disk)?, size).map_err(errno)?;
         let alloc = fat.load_alloc(s).map_err(errno)?;
         if !read_only {
             fat.set_clean(s, false).map_err(errno)?;
@@ -554,6 +554,7 @@ impl FileSystem for MsdosFs {
             shared.fat.io().cache.sync(s).map_err(|_| Errno::EIO)?;
         }
         shared.fat.io().cache.invalidate();
+        shared.fat.io().release();
         Ok(())
     }
 

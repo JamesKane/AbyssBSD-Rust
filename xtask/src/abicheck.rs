@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! `cargo xtask abi-check`: verify lib/abi's structure layouts against real
+//! `cargo xtask abi-check`: verify lib/base/abi's structure layouts against real
 //! FreeBSD headers (docs/COMPATIBILITY.md §2.2).
 //!
 //! The Rust layouts become C11 `_Static_assert`s, compiled with
@@ -47,9 +47,9 @@ const PRIVATE: &[(&str, &str)] = &[
 
 /// The boundary structures `abi-check` would not check
 /// (docs/MULTIUSER.md §13), from the workspace's Rust sources (path and
-/// text): a `#[repr(C)]` type in lib/abi that no layout names, or one
-/// outside lib/abi copied to or from user memory (`Plain`), which belongs
-/// in lib/abi with a layout.
+/// text): a `#[repr(C)]` type in lib/base/abi that no layout names, or one
+/// outside lib/base/abi copied to or from user memory (`Plain`), which belongs
+/// in lib/base/abi with a layout.
 pub(crate) fn unchecked(sources: &[(String, String)]) -> Vec<String> {
     let checked: std::collections::HashSet<&str> = LAYOUTS
         .iter()
@@ -62,7 +62,7 @@ pub(crate) fn unchecked(sources: &[(String, String)]) -> Vec<String> {
     let c_types: std::collections::HashSet<&str> = LAYOUTS.iter().map(|l| l.c_type).collect();
     let mut out = Vec::new();
     for (path, text) in sources {
-        let in_abi = path.starts_with("lib/abi/");
+        let in_abi = path.starts_with("lib/base/abi/");
         for name in repr_c_types(text) {
             if in_abi {
                 let part = PARTS.iter().find(|(t, _)| *t == name);
@@ -75,14 +75,14 @@ pub(crate) fn unchecked(sources: &[(String, String)]) -> Vec<String> {
                     None if PRIVATE.iter().any(|(t, _)| *t == name) => {}
                     // libdrm's structures (a port's header, not base): their
                     // sizes are pinned at compile time in the file.
-                    None if path == "lib/abi/src/drm.rs" => {}
+                    None if path == "lib/base/abi/src/drm.rs" => {}
                     None => out.push(format!(
                         "{path}: `{name}` is #[repr(C)] but no abi::layout::LAYOUTS entry checks it"
                     )),
                 }
             } else if text.contains(&format!("Plain for {name} ")) {
                 out.push(format!(
-                    "{path}: `{name}` crosses the user boundary; it belongs in lib/abi with a layout"
+                    "{path}: `{name}` crosses the user boundary; it belongs in lib/base/abi with a layout"
                 ));
             }
         }
@@ -127,7 +127,7 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
     args.finish()?;
     let root = util::root();
     let mut sources = Vec::new();
-    for dir in ["lib", "sys", "kernel", "drivers"] {
+    for dir in ["lib", "sys", "kernel", "drivers", "platform"] {
         collect_sources(&root, &root.join(dir), &mut sources)?;
     }
     let missing = unchecked(&sources);
@@ -329,7 +329,7 @@ mod tests {
         let kernel = "#[repr(C)]\nstruct Arg { a: u32 }\nunsafe impl Plain for Arg {}\n\
                       #[repr(C)]\nstruct Inode { a: u32 }\n";
         let v = unchecked(&[
-            ("lib/abi/src/x.rs".into(), abi.into()),
+            ("lib/base/abi/src/x.rs".into(), abi.into()),
             ("kernel/src/y.rs".into(), kernel.into()),
         ]);
         assert_eq!(v.len(), 2, "{v:?}");

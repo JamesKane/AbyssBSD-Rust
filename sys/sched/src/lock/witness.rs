@@ -109,13 +109,21 @@ pub fn violations() -> u64 {
     VIOLATIONS.load(Ordering::Relaxed)
 }
 
+/// Violations reported in detail; the rest are only counted.
+const REPORTED: u64 = 8;
+
 /// Reports a violation (the first few in detail).
 fn violation(args: core::fmt::Arguments<'_>) {
     let n = VIOLATIONS.fetch_add(1, Ordering::Relaxed);
-    if n < 8
-        && let Some(report) = super::REPORTER.get()
-    {
+    let Some(report) = super::REPORTER.get() else {
+        return;
+    };
+    if n + 1 < REPORTED {
         report(args);
+    } else if n + 1 == REPORTED {
+        report(format_args!(
+            "{args}; later violations are counted but not printed"
+        ));
     }
 }
 

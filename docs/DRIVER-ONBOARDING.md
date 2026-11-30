@@ -10,9 +10,9 @@ framework and [docs/ENGINEERING.md](ENGINEERING.md) for the workspace-wide Rust 
 
 Before writing a line of code, internalize the project's non-negotiable constraints:
 
-1. **Zero `unsafe` in leaf drivers.** Every crate under `drivers/*` begins with `#![no_std]` and
+1. **Zero `unsafe` in leaf drivers.** Every driver crate, under `drivers/` or `platform/`, begins with `#![no_std]` and
    `#![forbid(unsafe_code)]`. All hardware access goes through safe, typed grants issued by the
-   bus and platform broker (`sys/bus`, `lib/regs`, `sys/vm::dma`, `sys/irq`).
+   bus and platform broker (`sys/bus`, `lib/base/regs`, `sys/vm::dma`, `sys/irq`).
 2. **Zero external crates.** Drivers may depend only on `core`, `alloc`, and workspace crates
    ([ADR-0002](adr/0002-dependency-policy.md)).
 3. **Both architectures from day one.** Every driver must compile and pass checks on both
@@ -47,7 +47,7 @@ mechanics are closer to Windows WDF.
 
 | FreeBSD (`newbus` in C) | AbyssBSD (`sys/bus` in Rust) | Key Difference |
 |---|---|---|
-| `DEVMETHOD(device_probe, …)` | `Driver::IDS` (`const` match table) + `Driver::describe` | Matching is pure data in `lib/devtree`, evaluated without running driver code. `BUS_PROBE_*` ranks are `devtree::matching::Rank`. Ties are rejected at build time. |
+| `DEVMETHOD(device_probe, …)` | `Driver::IDS` (`const` match table) + `Driver::describe` | Matching is pure data in `lib/firmware/devtree`, evaluated without running driver code. `BUS_PROBE_*` ranks are `devtree::matching::Rank`. Ties are rejected at build time. |
 | `DEVMETHOD(device_attach, …)` | Split into `Driver::attach` and `Driver::start` | `attach` claims resources, resets hardware, and returns `Self` by value. Once pinned in its `Binding<Self>`, `start(&self, …)` installs interrupt handlers, adds children, and publishes to classes. |
 | `DEVMETHOD(device_detach, …)` | `Driver::stop` + `Drop` | **There is no `detach` callback.** The framework detaches children, revokes gates, calls `stop` (where you halt DMA and mask device interrupts), removes IRQ handlers synchronously, drops `Self` (releasing all grants), and checks the ledger. |
 | `struct foo_softc` | `pub struct Foo` implementing `Driver` | Owned by the framework's `Binding<Foo>`. Never exported via `Arc<Foo>`. Callbacks receive `&Foo`. |
@@ -58,16 +58,21 @@ mechanics are closer to Windows WDF.
 | `bus_setup_intr` / `bus_teardown_intr` | `StartCx::interrupt(line, filter, thread, arg)` | Handlers are plain `fn(&Self, usize, &IrqCx)` and `fn(&Self, usize, &Sleepable)`—never closures that could capture state past detach. Removed automatically by the framework at detach. |
 | `bus_dma_tag_create` / `bus_dmamem_alloc` / `bus_dmamap_load` | `cx.dma_tag(DmaConstraints)` → `tag.coherent::<T>(len)` / `tag.map(buf)` | `DmaCoherent<T: DeviceShared>` for rings/queues; `Mapped<B, Dir>` moves the buffer by value while the device owns it, making missing syncs or CPU-device data races unrepresentable. |
 | `make_dev` / `destroy_dev` / `disk_alloc` | Class publication (`storage::publish`, `watchdog::register`, `Gate`) | User-visible handles reach the driver through a revocable `Gate` (`sys/bus/src/gate.rs`). |
-| `EARLY_DRIVER_MODULE(..., BUS_PASS_*)` | Firmware dependency graph (`_DEP`, `_CRS`, IORT) | Attach, shutdown, suspend, and resume ordering are derived from the topological graph in `lib/devtree::graph`, not numeric bus passes. |
+| `EARLY_DRIVER_MODULE(..., BUS_PASS_*)` | Firmware dependency graph (`_DEP`, `_CRS`, IORT) | Attach, shutdown, suspend, and resume ordering are derived from the topological graph in `lib/firmware/devtree::graph`, not numeric bus passes. |
 | `DRIVER_MODULE(foo, pci, ...)` | `pub const DRIVER: DriverDecl = DriverDecl::of::<Foo>();` | Listed explicitly in `kernel/table/src/lib.rs` (`DRIVERS`). No linker-section magic. |
 
 ---
 
 ## 3. Anatomy of an AbyssBSD Driver
 
-Every driver lives in `drivers/<name>/` and follows a consistent structure:
+A driver lives in `drivers/<class>/<name>/`, by what the hardware is
+([ADR-0029](adr/0029-source-layout-by-taxonomy.md): `block`, `net`, `usb`, `gpu`, `sound`, `input`,
+`char`, `bus`, `gpio`, `iommu`, `time`, `watchdog`, `monitoring`; under `gpu`, then by maker). A
+driver for a block that exists only in one SoC or board goes in
+`platform/<vendor>/<soc or board>/<name>/`. A driver that serves two kinds of hardware keeps each
+one's files in a subdirectory of its own. Every driver follows a consistent structure:
 
-1. **Pure protocol / hardware logic**, parameterized over a small register trait (or `lib/regs::RegisterIo`) so that unit tests on the host can exercise the state machine against a fake in-memory model.
+1. **Pure protocol / hardware logic**, parameterized over a small register trait (or `lib/base/regs::RegisterIo`) so that unit tests on the host can exercise the state machine against a fake in-memory model.
 2. **The `Driver` implementation**, wiring `AttachCx`, `StartCx`, and `StopCx` to the hardware logic and the appropriate device class (`sys/storage`, `sys/watchdog`, `sys/tty`, `sys/input`, etc.).
 3. **Host unit tests** (`#[cfg(test)] mod tests`) that run under `cargo test`.
 
@@ -192,25 +197,25 @@ When in doubt, read an existing driver of the same shape:
 
 | Shape | Crate | What it demonstrates |
 |---|---|---|
-| Simple I/O-port / MMIO watchdog | [`drivers/ichwd`](../drivers/ichwd/src/lib.rs), [`drivers/amdsbwd`](../drivers/amdsbwd/src/lib.rs), [`drivers/sbsa-gwdt`](../drivers/sbsa-gwdt/src/lib.rs) | Abstracting registers behind a trait for host unit tests, `watchdog::register`, quirk detection (`sbsa-gwdt` WOR refresh on Sky1). |
-| ACPI leaf driver | [`drivers/uart`](../drivers/uart/src/lib.rs), [`drivers/timers`](../drivers/timers/src/lib.rs) | `Ids::Acpi`, matching multiple `_HID`/`_CID`s, adopting early console resources. |
-| Virtio leaf driver | [`drivers/virtio-random`](../drivers/virtio-random/src/lib.rs), [`drivers/virtio-blk`](../drivers/virtio-blk/src/lib.rs) | `VirtioDevice` bus data, feature negotiation, `DmaTag::map`, `Gate` revocation (`virtio-random`), `storage::publish` (`virtio-blk`). |
-| Multi-queue PCIe storage | [`drivers/nvme`](../drivers/nvme/src/lib.rs) | `PciChild`, MSI-X per CPU, admin queue polling during `attach`, PRP lists with `DmaCoherent`, `Concurrency::Concurrent`, `DiskQueues`. |
-| Controller + channel children | [`drivers/ahci`](../drivers/ahci/src/lib.rs) | Adding per-channel `Ident::Channel` (`ahcich`) children via `StartCx::add_child` and `add_disabled_child`. |
-| Dual-bus (PCI + ACPI) host controller | [`drivers/xhci`](../drivers/xhci/src/lib.rs) + [`lib/xhci`](../lib/xhci/src/lib.rs) | Splitting pure protocol/ring logic into `lib/*` and exposing both `PCI` and `ACPI` (`PNP0D10`) `DriverDecl`s from `drivers/*`. |
+| Simple I/O-port / MMIO watchdog | [`drivers/watchdog/ichwd`](../drivers/watchdog/ichwd/src/lib.rs), [`drivers/watchdog/amdsbwd`](../drivers/watchdog/amdsbwd/src/lib.rs), [`drivers/watchdog/sbsa-gwdt`](../drivers/watchdog/sbsa-gwdt/src/lib.rs) | Abstracting registers behind a trait for host unit tests, `watchdog::register`, quirk detection (`sbsa-gwdt` WOR refresh on Sky1). |
+| ACPI leaf driver | [`drivers/char/uart`](../drivers/char/uart/src/lib.rs), [`drivers/time/timers`](../drivers/time/timers/src/lib.rs) | `Ids::Acpi`, matching multiple `_HID`/`_CID`s, adopting early console resources. |
+| Virtio leaf driver | [`drivers/char/virtio-random`](../drivers/char/virtio-random/src/lib.rs), [`drivers/block/virtio-blk`](../drivers/block/virtio-blk/src/lib.rs) | `VirtioDevice` bus data, feature negotiation, `DmaTag::map`, `Gate` revocation (`virtio-random`), `storage::publish` (`virtio-blk`). |
+| Multi-queue PCIe storage | [`drivers/block/nvme`](../drivers/block/nvme/src/lib.rs) | `PciChild`, MSI-X per CPU, admin queue polling during `attach`, PRP lists with `DmaCoherent`, `Concurrency::Concurrent`, `DiskQueues`. |
+| Controller + channel children | [`drivers/block/ahci`](../drivers/block/ahci/src/lib.rs) | Adding per-channel `Ident::Channel` (`ahcich`) children via `StartCx::add_child` and `add_disabled_child`. |
+| Dual-bus (PCI + ACPI) host controller | [`drivers/usb/xhci/driver`](../drivers/usb/xhci/driver/src/lib.rs) + [`drivers/usb/xhci/hw`](../drivers/usb/xhci/hw/src/lib.rs) | Splitting pure protocol/ring logic into `lib/*` and exposing both `PCI` and `ACPI` (`PNP0D10`) `DriverDecl`s from `drivers/*`. |
 
 ---
 
 ## 4. Core Abstractions Reference
 
-### 4.1 Register Access (`lib/regs`)
+### 4.1 Register Access (`lib/base/regs`)
 
-Never cast addresses to raw pointers. Choose one of three mechanisms in [`lib/regs`](../lib/regs/src/lib.rs):
+Never cast addresses to raw pointers. Choose one of three mechanisms in [`lib/base/regs`](../lib/base/regs/src/lib.rs):
 
 1. **Typed register blocks (`register_block!` + `cx.mmio::<B>(bar_index)`):**
    Preferred for fixed-offset MMIO blocks. Checks offsets, alignment, and total block size at
-   compile time, and enforces `Ro` / `Wo` / `Rw` in the type system. Use [`Field<T>`](../lib/regs/src/block.rs)
-   and the [`Bits`](../lib/regs/src/block.rs) trait (`.field(F)`, `.has(F)`, `.with(F, val)`) for bitfields.
+   compile time, and enforces `Ro` / `Wo` / `Rw` in the type system. Use [`Field<T>`](../lib/base/regs/src/block.rs)
+   and the [`Bits`](../lib/base/regs/src/block.rs) trait (`.field(F)`, `.has(F)`, `.with(F, val)`) for bitfields.
 2. **Untyped byte-offset MMIO (`cx.mmio_bytes(bar_index)` → `MmioGrant<Bytes>`):**
    Use when register offsets are reported dynamically by the hardware (e.g., PCIe or xHCI capability
    chains, or variable doorbell strides). Every `.read32(off)` / `.write32(off, val)` bounds-checks
@@ -219,7 +224,7 @@ Never cast addresses to raw pointers. Choose one of three mechanisms in [`lib/re
    Use when hardware (such as a 16550 UART) can be wired in x86 I/O space or MMIO with a configurable
    stride.
 
-### 4.2 DMA and Shared Memory (`sys/vm::dma` and `lib/regs::DeviceShared`)
+### 4.2 DMA and Shared Memory (`sys/vm::dma` and `lib/base/regs::DeviceShared`)
 
 1. **Create a tag in `attach`:**
    ```rust
@@ -232,7 +237,7 @@ Never cast addresses to raw pointers. Choose one of three mechanisms in [`lib/re
    })?;
    ```
 2. **Long-lived rings and descriptors (`DmaCoherent<T>`):**
-   Allocate with `tag.coherent::<T>(count)`. `T` must implement [`DeviceShared`](../lib/regs/src/shared.rs)
+   Allocate with `tag.coherent::<T>(count)`. `T` must implement [`DeviceShared`](../lib/base/regs/src/shared.rs)
    via `regs::device_shared!`.
    - `device_shared!` verifies at compile time that `T` is `#[repr(C)]`, has **zero implicit padding**,
      and contains only integers and arrays of `DeviceShared` types (no pointers, references, `bool`,
@@ -289,13 +294,13 @@ Never cast addresses to raw pointers. Choose one of three mechanisms in [`lib/re
 
 ### Step 2: Scaffold the Crate
 
-1. Create `drivers/<name>/Cargo.toml` and `drivers/<name>/src/lib.rs`:
+1. Create `drivers/<class>/<name>/Cargo.toml` and `src/lib.rs` beside it (or under `platform/`):
    - Inherit `version.workspace = true`, `edition.workspace = true`, `license.workspace = true`,
      `publish.workspace = true`, and `[lints] workspace = true`.
-   - Use only `path = "../../..."` dependencies.
+   - Use only `path = "../…"` dependencies (how many steps up depends on how deep the crate is).
    - Start `src/lib.rs` with `// SPDX-License-Identifier: BSD-2-Clause`, `#![no_std]`, and
      `#![forbid(unsafe_code)]`.
-2. Add `"drivers/<name>"` to both `members` and `default-members` in the root
+2. Add the crate's directory to both `members` and `default-members` in the root
    [`Cargo.toml`](../Cargo.toml).
 
 ### Step 3: Write Host-Testable Hardware Logic First
@@ -304,11 +309,12 @@ Before touching `AttachCx`, model the register interface or command rings so the
 isolation on the host:
 
 - For register-driven devices, either define a `register_block!` (which can be backed by a `Vec<u64>`
-  in unit tests via `Mmio::block` inside `lib/regs`, or wrapped in a small register trait like
-  [`TcoRegs`](../drivers/ichwd/src/lib.rs#L48-L53) in `drivers/ichwd` or
-  [`Frame`](../drivers/sbsa-gwdt/src/lib.rs#L49-L54) in `drivers/sbsa-gwdt`).
-- For complex ring/descriptor protocols (like `lib/xhci` or `lib/scsi`), consider putting the pure
-  state machine and descriptor parsers in `lib/<name>` with `#![forbid(unsafe_code)]` and thorough
+  in unit tests via `Mmio::block` inside `lib/base/regs`, or wrapped in a small register trait like
+  [`TcoRegs`](../drivers/watchdog/ichwd/src/lib.rs#L48-L53) in `drivers/watchdog/ichwd` or
+  [`Frame`](../drivers/watchdog/sbsa-gwdt/src/lib.rs#L49-L54) in `drivers/watchdog/sbsa-gwdt`).
+- For complex ring/descriptor protocols (like `drivers/usb/xhci/hw` or `lib/protocol/scsi`), consider putting the pure
+  state machine and descriptor parsers in a pure crate beside the driver (`<driver>/hw`, with the
+  driver in `<driver>/driver`), with `#![forbid(unsafe_code)]` and thorough
   unit tests.
 - Run `cargo test -p <name>` on the host until edge cases, boundary math, and error paths are
   covered.
@@ -374,7 +380,7 @@ Always check permissive and primary sources in this order:
    - **illumos**, **Fuchsia**, **Tock**, **Hubris**, **Asterinas**, **EDK2** (BSD-2-Clause-Patent)
    - **BSD/MIT vendor HALs or reference code** (check the SPDX header on every file before reading!)
 3. **Captured hardware ground truth (`tests/corpus/`):**
-   ACPI tables (`acpidump` / DSDT / SSDT AML, which our own AML interpreter in `lib/aml` reads), PCI
+   ACPI tables (`acpidump` / DSDT / SSDT AML, which our own AML interpreter in `lib/firmware/aml` reads), PCI
    config space dumps (`pciconf -lv`, `lspci -xxxx`), and black-box hardware register dumps.
 4. **Two-Team Clean-Room Reverse Engineering** (when only GPL sources exist).
 

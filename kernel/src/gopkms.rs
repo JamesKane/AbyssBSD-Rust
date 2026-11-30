@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! The firmware framebuffer as a graphics card (`drivers/gop-kms`): the
+//! The firmware framebuffer as a graphics card (`drivers/gpu/firmware/gop-kms`): the
 //! loader's framebuffer memory handed to the driver, and the card
 //! registered so `/dev/dri/card0` exists on any machine that booted with
 //! one. `vt` keeps drawing the console on it until a client puts its

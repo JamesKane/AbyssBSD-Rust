@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! A CAM control block as the bytes `CAMIOCOMMAND` copies in and out,
-//! read and written in place at the offsets `lib/abi`'s structures give.
+//! read and written in place at the offsets `lib/base/abi`'s structures give.
 //!
 //! Every member a request uses is reached through an accessor here, so
 //! the marshalling is one place, checked on the host against those

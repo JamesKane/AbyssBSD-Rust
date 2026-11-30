@@ -118,9 +118,9 @@ pub static AARCH64: &[DriverDecl] = drivers![sbsa_gwdt::DRIVER, xhci_driver::ACP
 
   ```toml
   [target.'cfg(any(target_arch = "aarch64", not(target_os = "none")))'.dependencies]
-  sky1-clk = { path = "../../drivers/sky1-clk" }
+  sky1-clk = { path = "../../platform/cix/sky1/clk" }
   [target.'cfg(any(target_arch = "x86_64", not(target_os = "none")))'.dependencies]
-  ichwd = { path = "../../drivers/ichwd" }
+  ichwd = { path = "../../drivers/watchdog/ichwd" }
   ```
 
   On the host (`target_os = "linux"`, `"freebsd"`) every crate is present, so the tie check and
@@ -136,7 +136,7 @@ pub static AARCH64: &[DriverDecl] = drivers![sbsa_gwdt::DRIVER, xhci_driver::ACP
   It is a hand-written list of FreeBSD module names (file systems, GEOM classes, `bus/driver`
   pairs) and names no arch-only driver, so there is nothing to derive from the table yet.
 - Driver crates themselves stay ISA-neutral and host-testable (DRIVER-MODEL.md G8, G9). No
-  `cfg(target_arch)` appears in `drivers/*`.
+  `cfg(target_arch)` appears in `drivers/` or `platform/`.
 
 No Cargo features are introduced. There is exactly one configuration per ISA, so a feature matrix
 would be untested surface. (The `#[cfg(feature = "nvme")]` sketch in DRIVER-MODEL.md §7.1 is
@@ -170,7 +170,7 @@ needs from it is returned as a `ModuleDecl`. Consequences:
 
 - The kernel can keep fat LTO and full internalization. It exports nothing, so no symbol must
   survive optimization and no kernel symbol table becomes ABI.
-- The in-kernel linker is small: verify, map, apply `R_*_RELATIVE` relocations (which `lib/elf`
+- The in-kernel linker is small: verify, map, apply `R_*_RELATIVE` relocations (which `lib/data/elf`
   already decodes for the PIE kernel and the vDSO), call `e_entry`. No symbol lookup, no
   PLT, no aarch64 branch-range veneers, no x86 `-mcmodel=kernel` placement constraint.
 - Rust's unstable ABI is contained to one boundary whose types are checked at load (§6.3).
@@ -206,9 +206,9 @@ modules/amdgpu/     a generated shim crate: a no_main bin, `kapi::module!(amdgpu
 
 - **The `kapi` crates hold types, traits, and inline code only, never `static` items or code that
   touches kernel state.** A module links its own copy of every crate it uses. A copied pure crate
-  (`lib/regs`, `lib/edid`, `core`, `alloc`) is harmless; a copied `static` would be a second,
+  (`lib/base/regs`, `drivers/gpu/common/edid`, `core`, `alloc`) is harmless; a copied `static` would be a second,
   disconnected instance of kernel state. `cargo xtask check`'s policy check enforces it: the
-  dependency closure of a `modules/*` crate may contain only `lib/*` crates without mutable or
+  dependency closure of a `modules/*` crate may contain only pure crates without mutable or
   interior-mutable statics, `kapi` crates, and the driver.
 - A driver that can be a module is written against `kapi` interfaces, never against `sys/bus` or
   `sys/vm` directly. The built-in kernel implements the same traits, so the same driver crate
@@ -331,12 +331,12 @@ and modules. The syscalls in `kernel/src/syscall/misc.rs` move onto it.
 1. **Policy** (FreeBSD's `kern_kldload`): securelevel ≤ 0, `PRIV_KLD_LOAD`, the file resolved
    along `kern.module_path`, `EEXIST` if a module of that name is loaded or built in (today's
    behavior for built-ins, kept).
-2. **Read and parse** with `lib/elf`. The file is untrusted input until verified: parse errors are
+2. **Read and parse** with `lib/data/elf`. The file is untrusted input until verified: parse errors are
    `ENOEXEC`, never a panic, and the parser is fuzzed.
 3. **Map** into a kernel VA region reserved for modules: text `RX`, read-only and RELRO data `R`,
    data and BSS `RW`, guard pages between modules. W^X holds at every instant: segments are
    written while mapped `RW`, then remapped.
-4. **Relocate**: `base + addend` for each `RELATIVE` entry (decoded by `lib/elf`'s `Relocation`), then
+4. **Relocate**: `base + addend` for each `RELATIVE` entry (decoded by `lib/data/elf`'s `Relocation`), then
    RELRO goes read-only.
 5. **Enter**: call `e_entry(&KERNEL_SERVICES)`. Compare `BuildId` and the layout table.
    Then check `depends`. Any failure unmaps and returns `ENOEXEC` or `ENOENT` (missing
@@ -443,7 +443,7 @@ needs one.
 ## 9. Testing
 
 - **Host**: the per-architecture tie checks and corpus checks of §3.2; the tie check over each
-  table plus every module of that architecture; `lib/elf` relocation and verification against
+  table plus every module of that architecture; `lib/data/elf` relocation and verification against
   generated and hostile objects (fuzzed); the layout comparison including a mismatch; the
   `linker.hints` encoder against files `kldxref` produced on the build server.
 - **Boot tier (QEMU)**: a test module (`modules/ktest-dummy`, a driver for a QEMU `pci-testdev` or

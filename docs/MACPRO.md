@@ -10,7 +10,7 @@ scope and firmware floor are [ADR-0023](adr/0023-hardware-scope-consumer-decade.
 |---|---|
 | Disk AbyssBSD may write | **A dedicated USB stick** booted through the Startup Manager, as the FreeBSD-fork project's live stick is (replanned 2026-11-27, MP4): `disk-board.img` written to it by the owner, identified by serial number. The internal Apple SSD holds macOS 12.7.6 and is never written: `ahci` may attach to it, `deploy` refuses it by serial number |
 | Sharing the machine | **QEMU and host tests first.** The FreeBSD-fork project (`../AbyssBSD`) is running thermal experiments on the machine now, booted from its own FreeBSD stick. This track goes to the machine only when that work is done or the owner hands it over. The full ground-truth capture (§5, MP0) is asked of that project, since it already has FreeBSD running there |
-| Where the fan table lives | **`platform/apple-mac` states it as typed properties of the SMC's `APP0001` node; `asmc` holds all the behavior** ([ADR-0027](adr/0027-platform-osi-and-device-properties.md), which also settles the `_OSI` hook). A Mac with no such properties runs the SMC's own curve |
+| Where the fan table lives | **`platform/apple/mac/description` states it as typed properties of the SMC's `APP0001` node; `asmc` holds all the behavior** ([ADR-0027](adr/0027-platform-osi-and-device-properties.md), which also settles the `_OSI` hook). A Mac with no such properties runs the SMC's own curve |
 | Roadmap placement | **Its own track**, parallel to P10/P11. Per ADR-0023 a Tier 2 machine is checked for correctness, booted at milestone exits, and gates nothing. It has no performance gate |
 
 ## 2. What is already measured
@@ -90,7 +90,7 @@ The clean-room specification for all of this is `~/Projects/OS/chinese-wall/spec
    `asmc` runs the fan floor policy. Until then, boots are short and interactive. The SMC's own
    PROCHOT protects the CPU; nothing protects undriven GPUs except the fan.
 2. **"Nothing special."** No `loader.conf` knob makes this machine work. The model's fan table and
-   limit keys are device properties from `platform/apple-mac` (ADR-0027), so `asmc` and `sys/acpi`
+   limit keys are device properties from `platform/apple/mac/description` (ADR-0027), so `asmc` and `sys/acpi`
    name no model.
 3. **FreeBSD 16-CURRENT is the behavioral reference** for `_OSI("Darwin")` (ADR-0023 §4) and for
    `asmc`. The fork's additions are the reference for the fan policy. macOS is observation only:
@@ -108,9 +108,9 @@ The clean-room specification for all of this is `~/Projects/OS/chinese-wall/spec
 |---|---|---|
 | CPU model | QEMU boot cases use `-cpu host` or `-cpu max` (`xtask/src/qemu.rs`); every machine so far is 2021 or later. Not audited for newer-CPU assumptions | An Ivy Bridge boot case: AVX but no AVX2, BMI, INVPCID, SMAP, XSAVEC/XSAVES or RDSEED. `arch/x86_64/src/fpu.rs` uses `xsave64`, which Ivy Bridge has |
 | EFI 1.10 | ADR-0023 promises unit tests of the loader's protocol lookups against a 1.10-sized system table and runtime table; a search found none (to confirm at MP1) | The tests, and a fallback at each newer service |
-| `_OSI("Darwin")` | `lib/aml` answers 0 (`lib/aml/src/tests/corpus.rs:151`) | `platform/apple-mac` with a pre-DSDT `_OSI` hook; ADR-0020's interface gains the SMBIOS maker and the hook (ADR-0023 §4) |
+| `_OSI("Darwin")` | `lib/firmware/aml` answers 0 (`lib/firmware/aml/src/tests/corpus.rs:151`) | `platform/apple/mac/description` with a pre-DSDT `_OSI` hook; ADR-0020's interface gains the SMBIOS maker and the hook (ADR-0023 §4) |
 | ACPI corpus | No table older than ACPI 5.0 | `tests/corpus/macpro61/`: older FADT/MADT revisions tested, not assumed |
-| Watchdog | `ichwd` stops at ICH10 (`drivers/ichwd/src/lib.rs:129`) | Patsburg LPC `0x1d40` and `0x1d41`, TCO version 2, as FreeBSD's `ichwd.c:165` |
+| Watchdog | `ichwd` stops at ICH10 (`drivers/watchdog/ichwd/src/lib.rs:129`) | Patsburg LPC `0x1d40` and `0x1d41`, TCO version 2, as FreeBSD's `ichwd.c:165` |
 | SMC | None | `asmc` (MMIO and port back ends, keys, sensors, fans), the fan floor policy, the platform-limit state |
 | CPU temperature | None (`coretemp` absent) | `coretemp` (`IA32_THERM_STATUS`, `0x1A2`), for observation and `sysctl dev.cpu.N.temperature`. The fan policy reads the SMC's keys, not this |
 | Ethernet | None for Broadcom | `bge` for the BCM57762 (the 57765 family); FreeBSD's `if_bge.c` is about 6,900 lines |
@@ -130,7 +130,9 @@ Each milestone runs only the tests it touches (targeted runs). The full gates ru
   measured rows).
 - The raw ACPI tables, read from FreeBSD's `/dev/mem` without `VFCT`, are in
   `tests/corpus/acpi/macpro61/`.
-- Still missing: `bless --info`, and which Thunderbolt port carries the display.
+- Still missing: `bless --info`, and which physical Thunderbolt port carries the display. macOS
+  says it is framebuffer port 5 (`DP6`) of the GPU at bus 6 (2026-11-29,
+  [GRAPHICS.md §18.7](GRAPHICS.md#187-what-macos-shows-2026-11-29)).
 
 - HARDWARE.md §9: replace "Expected" rows with the measured facts in §2, dated and attributed.
 - Ask the fork project, on its next FreeBSD boot, for the read-only capture HARDWARE.md §9 lists.
@@ -176,7 +178,7 @@ On the planned checks:
 ### MP2: ACPI for Apple firmware, against the corpus
 
 **Done 2026-11-27.** The corpus tests run Apple's real tables:
-- `lib/aml`:
+- `lib/firmware/aml`:
   - all nine AML tables load without warnings and `_INI` runs without errors under both answers;
     integers are 32 bits (DSDT revision 1);
   - `OSYS` is 10000 and `OSDW()` 1 under Darwin, and 2012 and 0 under FreeBSD's default strings;
@@ -184,35 +186,35 @@ On the planned checks:
     bridge's `RMCR` runs `RMC1`: link disabled, 2 s, power off) and Darwin cuts none. That is
     FreeBSD's `apple_darwin_osi=0` boot, which saw no Thunderbolt functions;
   - the SMC is at `\_SB.PCI0.LPCB.SMC` with FreeBSD's `asmc0` resources.
-- `lib/acpi-tables`, against FreeBSD's `acpidump -t` decode:
+- `lib/firmware/acpi-tables`, against FreeBSD's `acpidump -t` decode:
   - MADT revision 2: 24 APICs, IO APICs 8 and 9, the SCI override active high and level;
   - FADT revision 4: SCI 9, PM registers at 0x400, a 24-bit timer, reset 0xcf9/6;
   - HPET and MCFG.
 
   The FADT showed a real bug: `minor_version()` read the reserved byte of a revision 4 FADT as
   minor 0. It is now `None` before revision 5.
-- `lib/acpi-corpus` lists the machine, so `sys/acpi`'s and `kernel/table`'s whole-machine checks
+- `lib/firmware/acpi-corpus` lists the machine, so `sys/acpi`'s and `kernel/table`'s whole-machine checks
   run it:
   - every device is in its machine's driver table;
   - nothing with a driver waits forever;
   - the firmware-shared ranges include `PLMT`, the SMC power-limit bytes the CPU methods read at
     ports 0x310-0x319.
-- `platform/apple-mac`, end to end on the real tables: the Mac Pro's identity and the tunable through
+- `platform/apple/mac/description`, end to end on the real tables: the Mac Pro's identity and the tunable through
   `osi_interfaces` give `OSYS` 10000, or 2012 with the tunable at 0. Every `MACPRO6_1` property names
   a device the namespace has.
 
 The interface work:
-- `lib/acpi-platform` (ADR-0027 §1–2):
+- `lib/firmware/acpi-platform` (ADR-0027 §1–2):
   - `FirmwareIdentity` carries the SMBIOS system maker, product and family.
   - `PlatformSource::osi` returns `OsiChanges`.
   - `osi_interfaces` applies every platform's changes to FreeBSD's defaults, drops before additions.
     A tunable at 0 vetoes a change, and a vendor string added against a drop is reported.
-- `lib/aml`: `OSI_FEATURE_GROUPS`, so dropping the vendor strings keeps "Extended Address Space
+- `lib/firmware/aml`: `OSI_FEATURE_GROUPS`, so dropping the vendor strings keeps "Extended Address Space
   Descriptor", as ACPICA's `ACPI_DISABLE_ALL_VENDOR_STRINGS` does. The interpreter already took
   its `_OSI` list as configuration.
 - `sys/acpi`: the AML service settles `_OSI` before the DSDT loads and logs what a platform
   changed. `Ops::tunable` reads `hw.acpi.apple_darwin_osi` from the kernel environment.
-- `platform/apple-mac`, in `PLATFORMS_X86_64`:
+- `platform/apple/mac/description`, in `PLATFORMS_X86_64`:
   - it matches the makers `Apple Inc.` and `Apple Computer, Inc.`, and answers Darwin and no
     Windows string unless the tunable is 0;
   - tests run a DSDT in Apple's pattern (Darwin, then Windows strings, each setting `OSYS`): 10000
@@ -229,12 +231,12 @@ Left for the capture: the corpus tests below against `tests/corpus/macpro61/`.
 
 The planned checks:
 
-- `platform/apple-mac`: matches the SMBIOS maker `Apple Inc.` or `Apple Computer, Inc.`, as
+- `platform/apple/mac/description`: matches the SMBIOS maker `Apple Inc.` or `Apple Computer, Inc.`, as
   `acpi_apple_darwin_osi` does. It supplies the `_OSI` change (answer `Darwin`, drop the Windows
   strings) before the DSDT loads. The tunable is `hw.acpi.apple_darwin_osi`, default on.
 - The interface change of ADR-0027: `FirmwareIdentity` gains the SMBIOS identity, the `osi` hook
   runs before the DSDT loads, and the generic device-property applier lands with its first user.
-- `lib/acpi-tables` and `lib/aml` against `macpro61`: the old FADT and MADT revisions, `OSYS` =
+- `lib/firmware/acpi-tables` and `lib/firmware/aml` against `macpro61`: the old FADT and MADT revisions, `OSYS` =
   10000 after `_INI`, and the namespace FreeBSD 16-CURRENT shows (`devinfo`) for both `_OSI`
   answers.
 
@@ -254,7 +256,7 @@ The planned checks:
   otherwise carries a raised floor into the next OS. After a panic the floor stays raised, as in
   the fork: a fan stuck high fails safe, and a power-off clears it.
   The model table (fwmin 790, top 2600, the sensor keys and curve points, the `MSLT`/`MSTc`/`MSLG`
-  keys) is `APP0001`'s device properties from `platform/apple-mac` (ADR-0027); `asmc` reads them
+  keys) is `APP0001`'s device properties from `platform/apple/mac/description` (ADR-0027); `asmc` reads them
   through the `_DSD` property accessor and runs the SMC's own curve when there are none. The
   platform-limit state is exported (`dev.asmc.0.plimit.*`) and published as a kernel event, with
   the fork's off hysteresis (15 samples), for a GPU driver to consume later.
@@ -267,7 +269,7 @@ The planned checks:
 **MP3 status, 2026-11-27.** `ichwd` (Patsburg), `coretemp`, the ADR-0027 property applier,
 `asmc` and a first `bge` are done.
 
-- **`drivers/bge`**, the BCM57765 family only (`BGE_FLAG_57765_PLUS`), from a line-cited digest of
+- **`drivers/net/bge`**, the BCM57765 family only (`BGE_FLAG_57765_PLUS`), from a line-cited digest of
   `if_bge.c` and `brgphy.c`:
   - identification by the `GEN15_PRODID_ASICREV` chip ID;
   - `bge_reset` with the bootcode handshake, the configuration header and MSI capability saved and
@@ -294,14 +296,14 @@ The planned checks:
   - ktests for the decoding and the TjMax choice;
   - KVM shows no sensor, so the driver declines in QEMU.
 - **Property applier:**
-  - `lib/acpi-platform` has `DeviceProperty` and `PlatformSource::properties`;
+  - `lib/firmware/acpi-platform` has `DeviceProperty` and `PlatformSource::properties`;
   - `sys/acpi::properties::property` returns the device's `_DSD` value first, then a platform's
     value for its `_HID`;
   - a property for an absent device is logged once per device.
-- **`platform/apple-mac`:** `MacPro6,1`'s `APP0001` properties are
+- **`platform/apple/mac/description`:** `MacPro6,1`'s `APP0001` properties are
   `apple,fan-floor-{fan,firmware-minimum,top,gpu-keys,gpu-range,cpu-keys,cpu-range}` and
   `apple,power-limit-keys`.
-- **`drivers/asmc`:**
+- **`platform/apple/mac/smc`:**
   - memory window first, else ports;
   - every transaction bounded at 200 ms;
   - set-aside rule:
@@ -318,7 +320,7 @@ The planned checks:
   of the fork's cold-boot dump (`fbsd-keys-cold.txt`):
   - the encodings;
   - missing keys, which do not set the SMC aside, and the back-off and retry;
-  - the driver's own sampling (`machine.rs`), with `platform/apple-mac`'s `MACPRO6_1` properties:
+  - the driver's own sampling (`machine.rs`), with `platform/apple/mac/description`'s `MACPRO6_1` properties:
     - cold boot: the GPUs at 62 °C put the floor at 2328 rpm;
     - a stale 1600 rpm floor from a warm reboot goes back to 790;
     - a missing GPU sensor sends the floor to 2600;
@@ -445,7 +447,9 @@ Mesa's RADV takes GCN 1 (GFX6) as FreeBSD packages build it is to check before t
 
 ## 6. Later work (not in the track exit)
 
-- **Southern Islands graphics** (M-G, after RDNA2). `lib/amdgpu`'s AtomBIOS interpreter
+- **Southern Islands graphics** (M-G, after RDNA2). Started 2026-11-29: stages, reference and state
+  are in [GRAPHICS.md §18](GRAPHICS.md#18-southern-islands-on-the-mac-pro-2013-two-firepro-d700).
+  `drivers/gpu/amd/amdgpu`'s AtomBIOS interpreter
   (`atom.rs`) is the part likely to carry over. SI has no IP discovery, PSP or DMCUB, its display
   is DCE 6, and its power management is the GPU SMC (`si_dpm`). Requirements already known from
   the fork:
@@ -456,6 +460,9 @@ Mesa's RADV takes GCN 1 (GFX6) as FreeBSD packages build it is to check before t
   - when the SMC's platform limit is active, both GPUs drop to their lowest state (macOS's
     behavior, 300 MHz).
 
+  Power management's start is on request only (GRAPHICS 18.27, 18.28; `drmn` reads `asmc`'s power
+  limit while it runs): after MP4, its first run follows
+  that section, with `tahiti_smc.bin` and `tahiti_mc.bin` on the stick in `/lib/firmware/amdgpu/`.
   Until then the GPUs idle undriven at boot clocks, and the fan policy covers them.
 - **EIST** through `_PSS`, and `_CST` idle (P11 has `_CST`).
 - **HD Audio** on the C602J, and the HDMI audio of the display GPU.

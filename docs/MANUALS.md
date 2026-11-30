@@ -9,7 +9,7 @@
   of scope except where §3.3 says how the two relate
 - Inputs: the Amiga ROM Kernel Reference Manuals as a model of tone and structure, FreeBSD's
   manual pages and `mandoc` as the base it must sit beside, [ENGINEERING.md](ENGINEERING.md) §6
-  (doc comments), [compat-deviations.md](compat-deviations.md), `tools/syscallgen`, `lib/abi`,
+  (doc comments), [compat-deviations.md](compat-deviations.md), `tools/syscallgen`, `lib/base/abi`,
   and `sys/sysctl`
 
 The short version: **a small set of bound volumes, versioned with the kernel, written in one strict
@@ -168,9 +168,9 @@ Volume 3 is generated, not written, from the places the facts already live:
 
 | Entries | Source of truth | How it is read |
 |---|---|---|
-| System calls: name, number, arguments, AbyssBSD status | `lib/abi/src/syscall/generated.rs` (from `tools/syscallgen`) and the kernel's dispatch table | Host tool parses the generated table; status from the dispatch table (implemented, partial, `ENOSYS`) |
+| System calls: name, number, arguments, AbyssBSD status | `lib/base/abi/src/syscall/generated.rs` (from `tools/syscallgen`) and the kernel's dispatch table | Host tool parses the generated table; status from the dispatch table (implemented, partial, `ENOSYS`) |
 | Deviations | `docs/compat-deviations.md` | Its tables gain a key column naming the interface (`syscall:cap_enter`, `sysctl:…`, `device:…`) so each row attaches to its entries |
-| ABI structures and constants, with offsets and sizes per architecture | `lib/abi` | The host build prints them from `lib/abi` itself (no source parsing); `abi-check` already proves them against FreeBSD's headers |
+| ABI structures and constants, with offsets and sizes per architecture | `lib/base/abi` | The host build prints them from `lib/base/abi` itself (no source parsing); `abi-check` already proves them against FreeBSD's headers |
 | sysctl nodes: name, type, format, description, flags | The running kernel's tree (`sys/sysctl` already keeps descriptions) | A boot test dumps `sysctl -aNdt` equivalent from each architecture into the build, as `devinfo` trees are recorded today |
 | ioctls | The dispatcher tables of each device class | A registry next to the dispatch code that names the request, its structure, and its direction |
 | Boot options and loader variables | Loader and kernel option parsers | Each option is declared once, with a description, and parsed from that declaration |

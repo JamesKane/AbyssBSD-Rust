@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! `cargo xtask rgegen`: regenerate `drivers/rge`'s register programs
+//! `cargo xtask rgegen`: regenerate `drivers/net/rge`'s register programs
 //! (Realtek's microcode and PHY configuration) from FreeBSD's
 //! `sys/dev/rge`.
 
@@ -9,7 +9,7 @@ use crate::cli::Args;
 use crate::codegen;
 use crate::util::{self, Result};
 
-const OUTPUT: &str = "drivers/rge/src/generated.rs";
+const OUTPUT: &str = "drivers/net/rge/src/generated.rs";
 
 pub(crate) fn cmd(mut args: Args) -> Result<()> {
     let (src, check) = codegen::source_args(&mut args)?;

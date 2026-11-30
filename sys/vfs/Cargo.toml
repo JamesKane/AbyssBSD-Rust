@@ -6,13 +6,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-abi = { path = "../../lib/abi" }
+abi = { path = "../../lib/base/abi" }
 security = { path = "../security" }
 event = { path = "../event" }
-intmap = { path = "../../lib/intmap" }
+intmap = { path = "../../lib/base/intmap" }
 sched = { path = "../sched" }
 sync = { path = "../sync" }
-ustar = { path = "../../lib/ustar" }
+ustar = { path = "../../lib/data/ustar" }
 vm = { path = "../vm" }
 
 [lints]

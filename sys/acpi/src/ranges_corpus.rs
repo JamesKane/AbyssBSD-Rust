@@ -172,7 +172,7 @@ fn device_overlaps() {
     // in one page, mailboxes, CRUs, HDA, DMA and I2S inside the audio
     // subsystem's window, PCIe controllers' shared control block, xHCI
     // inside its Cadence USB wrapper, and the SCMI shared memory inside
-    // its mailbox (which `platform/cix-sky1` declares).
+    // its mailbox (which `platform/cix/sky1/description` declares).
     let sky1 = report("opi6p").1;
     assert_eq!(sky1.len(), 33, "{sky1:?}");
     for pair in [

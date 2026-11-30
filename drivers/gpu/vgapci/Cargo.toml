@@ -1,0 +1,20 @@
+[package]
+name = "vgapci"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+amdgpu = { path = "../amd/amdgpu" }
+bus = { path = "../../../sys/bus" }
+devtree = { path = "../../../lib/firmware/devtree" }
+irq = { path = "../../../sys/irq" }
+pci = { path = "../../../sys/pci" }
+regs = { path = "../../../lib/base/regs" }
+sched = { path = "../../../sys/sched" }
+sync = { path = "../../../sys/sync" }
+vm = { path = "../../../sys/vm" }
+
+[lints]
+workspace = true

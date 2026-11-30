@@ -6,10 +6,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-abi = { path = "../../lib/abi" }
+abi = { path = "../../lib/base/abi" }
 bus = { path = "../bus" }
-geom = { path = "../../lib/geom" }
-gpt = { path = "../../lib/gpt" }
+geom = { path = "../../lib/fs/geom" }
+gpt = { path = "../../lib/data/gpt" }
 sched = { path = "../sched" }
 sync = { path = "../sync" }
 vm = { path = "../vm" }

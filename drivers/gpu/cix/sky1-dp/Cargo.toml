@@ -1,0 +1,30 @@
+[package]
+name = "sky1-dp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+abi = { path = "../../../../lib/base/abi" }
+acpi = { path = "../../../../sys/acpi" }
+bus = { path = "../../../../sys/bus" }
+devtree = { path = "../../../../lib/firmware/devtree" }
+drm = { path = "../../../../sys/drm" }
+edid = { path = "../../common/edid" }
+irq = { path = "../../../../sys/irq" }
+kms-check = { path = "../../common/kms-check" }
+regs = { path = "../../../../lib/base/regs" }
+sched = { path = "../../../../sys/sched" }
+sky1-dp-tx = { path = "../sky1-dp-tx" }
+sky1-usbdp-phy = { path = "../sky1-usbdp-phy" }
+sync = { path = "../../../../sys/sync" }
+
+[dev-dependencies]
+acpi-corpus = { path = "../../../../lib/firmware/acpi-corpus" }
+acpi-platform = { path = "../../../../lib/firmware/acpi-platform" }
+aml = { path = "../../../../lib/firmware/aml" }
+cix-sky1 = { path = "../../../../platform/cix/sky1/description" }
+
+[lints]
+workspace = true

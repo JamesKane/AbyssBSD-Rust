@@ -200,7 +200,7 @@ pub struct BootInfo {
     pub boot_partition: Opt<[u8; 16]>,
 }
 
-/// The persistent log ring (format: `lib/logring`), in memory of kind
+/// The persistent log ring (format: `lib/base/logring`), in memory of kind
 /// [`MemoryKind::LogRing`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

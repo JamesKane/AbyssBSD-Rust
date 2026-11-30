@@ -238,7 +238,7 @@ const TABLE: &[Def] = &[
         k::add_fb2
     ),
     def!(DRM_IOCTL_MODE_RMFB, "MODE_RMFB", k::Id, k::rm_fb),
-    def!(
+    defs!(
         DRM_IOCTL_MODE_DIRTYFB,
         "MODE_DIRTYFB",
         DrmModeFbDirtyCmd,

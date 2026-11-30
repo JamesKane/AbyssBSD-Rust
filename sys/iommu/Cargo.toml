@@ -6,9 +6,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-abi = { path = "../../lib/abi" }
-iommu = { path = "../../lib/iommu" }
-pt = { path = "../../lib/pt" }
+abi = { path = "../../lib/base/abi" }
+iommu = { path = "../../lib/cpu/iommu" }
+pt = { path = "../../lib/cpu/pt" }
 sync = { path = "../sync" }
 sysctl = { path = "../sysctl" }
 vm = { path = "../vm" }

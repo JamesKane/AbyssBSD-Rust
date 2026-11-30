@@ -497,6 +497,20 @@ pub(crate) fn init(info: &BootInfo) {
         let _ = uart::CONSOLE.set(&PORT);
     }
     CONSOLES_KNOWN.store(true, core::sync::atomic::Ordering::Release);
+    // What the loader did with the last boot's log, where `dmesg` has it:
+    // on a machine without a serial port nobody sees the loader say it.
+    if let Some(l) = info.log.get() {
+        match l.recovered {
+            0 => print(format_args!(
+                "logring: boot {}: no log of the previous boot was saved (EFI/ABYSS/LOGRING.TXT on the boot partition says why)\n",
+                l.boots
+            )),
+            n => print(format_args!(
+                "logring: boot {}: the loader saved {n} bytes of the previous boot's log to EFI/ABYSS/PREVLOG.TXT\n",
+                l.boots
+            )),
+        }
+    }
     if let Some(port) = absent_port {
         print(format_args!(
             "console: no UART answers at I/O port {port:#x}: no serial console (the video console is the console)\n"

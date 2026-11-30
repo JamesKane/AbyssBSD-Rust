@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! cd9660 (docs/VFS.md §10.7): ISO 9660 volumes with Rock Ridge and
-//! Joliet, read-only, over `lib/cd9660`'s engine, as FreeBSD 15.1's cd9660
+//! Joliet, read-only, over `lib/fs/cd9660`'s engine, as FreeBSD 15.1's cd9660
 //! presents them.
 //!
 //! Directory records go through the disk's buffer cache; file data through
@@ -104,7 +104,7 @@ impl Cd9660Fs {
         opts: &Options,
     ) -> Result<Self, Errno> {
         let sector = disk.sector_size();
-        let io = DiskIo::new(disk);
+        let io = DiskIo::new(disk)?;
         let vol = Volume::open(&io, s, sector, opts).map_err(errno)?;
         Ok(Self {
             shared: Arc::new(Shared {
@@ -251,6 +251,11 @@ impl FileSystem for Cd9660Fs {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn unmount(&self, _: &Sleepable) -> Result<(), Errno> {
+        self.shared.io.release();
+        Ok(())
     }
 }
 

@@ -1768,7 +1768,8 @@ pub(crate) mod bus_test {
     }
 
     pub(crate) struct TestDev {
-        regs: MmioGrant<Fake>,
+        regs: alloc::sync::Arc<MmioGrant<Fake>>,
+        unit: u32,
     }
 
     impl Driver for TestDev {
@@ -1781,9 +1782,34 @@ pub(crate) mod bus_test {
             "Test device".into()
         }
         fn attach(cx: &mut AttachCx<'_>) -> Result<Self, AttachError> {
-            let regs = cx.mmio::<Fake>(0)?;
+            let regs = alloc::sync::Arc::new(cx.mmio::<Fake>(0)?);
             regs.write(Fake::VALUE, 0xabcd_0000 | cx.unit());
-            Ok(Self { regs })
+            Ok(Self {
+                regs,
+                unit: cx.unit(),
+            })
+        }
+        fn start(&self, cx: &mut StartCx<'_, Self>) -> Result<(), AttachError> {
+            // A sysctl that reads a register holds the grant: the
+            // framework frees a device's sysctls before it counts what a
+            // detach left outstanding.
+            let (regs, unit) = (alloc::sync::Arc::clone(&self.regs), self.unit);
+            bus::manager().sysctl(cx.sleepable(), &mut |t| {
+                let Some(node) = bus::device_node(t, Self::NAME, unit) else {
+                    return;
+                };
+                let regs = alloc::sync::Arc::clone(&regs);
+                let _ = t.add_value(
+                    node,
+                    sysctl::Number::Auto,
+                    "value",
+                    "A register",
+                    sysctl::Value::Int(alloc::boxed::Box::new(move || {
+                        regs.read(Fake::VALUE) as i32
+                    })),
+                );
+            });
+            Ok(())
         }
         fn stop(&self, _: &mut StopCx<'_>, _: StopReason) {
             self.regs.write(Fake::VALUE, 0x5709);
@@ -6285,12 +6311,41 @@ mod user_memory {
     }
 
     ktest! {
+        /// A mounted UFS2 disk cannot be mounted a second time; forced
+        /// off with a file in use, it mounts again at once and checks
+        /// clean afterwards.
+        fn ufs_disk_has_one_mount() {
+            let s = cx();
+            if crate::md::archive().is_none() {
+                return;
+            }
+            let script = "mount -t tmpfs tmpfs /mnt || exit 1; mkdir /mnt/a /mnt/b || exit 2; \
+                mdconfig -a -t swap -s 16m -u 7 > /dev/null || exit 3; \
+                newfs /dev/md7 > /dev/null || exit 4; mount /dev/md7 /mnt/a || exit 5; \
+                echo hello > /mnt/a/f || exit 6; \
+                if mount /dev/md7 /mnt/b 2>/dev/null; then exit 7; fi; \
+                if mount -o ro /dev/md7 /mnt/b 2>/dev/null; then exit 8; fi; \
+                exec 4< /mnt/a/f; umount -f /mnt/a || exit 9; \
+                mount /dev/md7 /mnt/b || exit 10; [ \"$(cat /mnt/b/f)\" = hello ] || exit 11; \
+                exec 4<&-; umount /mnt/b || exit 12; \
+                fsck_ffs -f -n /dev/md7 > /dev/null 2>&1 || exit 13; \
+                mdconfig -d -u 7 || exit 14; exit 0";
+            let exit = rescue_sh(&s, script);
+            let cleaned = rescue_sh(&s, "umount /mnt");
+            assert_eq!(exit, crate::proc::Exit::Code(0), "the script failed");
+            assert_eq!(cleaned, crate::proc::Exit::Code(0));
+        }
+    }
+
+    ktest! {
         /// The ESP on /boot/efi (msdosfs, read-write): the loader's files
         /// are there; long and mixed-case names, copies, renames across
         /// directories, removal, and fsx work over it; FreeBSD's
         /// `fsck_msdosfs -n` finds it clean after unmounting; and mounted
         /// again with `/rescue`'s `mount_msdosfs`, it holds what was
-        /// written.
+        /// written. While mounted it cannot be mounted a second time,
+        /// read-write or read-only (`EBUSY`). Forced off with a file and a
+        /// directory in use, it mounts again at once.
         fn msdosfs_esp_read_write_survives_fsck() {
             use crate::proc::Process;
             let s = cx();
@@ -6319,8 +6374,19 @@ mod user_memory {
                  cd / && umount /boot/efi || exit 12; \
                  fsck_msdosfs -n DEV > /tmp/fsck.out 2>&1 || exit 13; \
                  mount -t msdosfs DEV /boot/efi || exit 14; \
+                 mkdir -p /tmp/second || exit 19; \
+                 if mount -t msdosfs DEV /tmp/second 2>/tmp/second.out; then umount /tmp/second; exit 20; fi; \
+                 if mount -t msdosfs -o ro DEV /tmp/second 2>>/tmp/second.out; then umount /tmp/second; exit 21; fi; \
+                 case \"$(cat /tmp/second.out)\" in *'Device busy'*) ;; *) exit 22;; esac; \
                  [ \"$(cat /boot/efi/Moved/'renamed file.TXT')\" = hello ] || exit 15; \
-                 [ -f /boot/efi/EFI/ABYSS/KERNEL ] || exit 16; exit 7",
+                 [ -f /boot/efi/EFI/ABYSS/KERNEL ] || exit 16; \
+                 exec 4< /boot/efi/Moved/'renamed file.TXT'; cd /boot/efi/Moved || exit 23; \
+                 umount -f /boot/efi || exit 24; \
+                 mount -t msdosfs DEV /boot/efi || exit 25; \
+                 [ -f /boot/efi/EFI/ABYSS/KERNEL ] || exit 26; exec 4<&-; cd /; \
+                 umount /boot/efi || exit 27; \
+                 fsck_msdosfs -n DEV > /tmp/fsck.out 2>&1 || exit 28; \
+                 mount -t msdosfs DEV /boot/efi || exit 29; exit 7",
             )
             .replace("DEV", &dev);
             let p = Process::spawn(
@@ -6333,7 +6399,7 @@ mod user_memory {
             .unwrap();
             let exit = p.wait(&s);
             if exit != crate::proc::Exit::Code(7) {
-                for f in [&b"/tmp/fsck.out"[..], b"/tmp/fsx.out"] {
+                for f in [&b"/tmp/fsck.out"[..], b"/tmp/fsx.out", b"/tmp/second.out"] {
                     if let Some(out) = read_whole(&s, f) {
                         kprintln!("{}:\n{}", core::str::from_utf8(f).unwrap_or("?"), alloc::string::String::from_utf8_lossy(&out));
                     }

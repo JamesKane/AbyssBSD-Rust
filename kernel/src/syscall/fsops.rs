@@ -32,7 +32,7 @@ use crate::proc::Process;
 use crate::uaccess::{Plain, UserPtr};
 
 // SAFETY: integers and pointers as integers, padding explicit
-// (`abi-check` holds the layout; msdosfs's is pinned in lib/abi).
+// (`abi-check` holds the layout; msdosfs's is pinned in lib/base/abi).
 unsafe impl Plain for abi::mount::UfsArgs {}
 // SAFETY: as above.
 unsafe impl Plain for abi::mount::MsdosfsArgs {}

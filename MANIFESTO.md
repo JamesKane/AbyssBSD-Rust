@@ -71,12 +71,12 @@ compiler in charge of invariants:
 - **Execution context is typed.** Interrupt handlers cannot sleep because the type system refuses to
   give them a sleepable context token. User memory is reachable only through `UserPtr<T>` and
   audited fault-recovering copies—the kernel cannot dereference a user pointer by construction.
-- **Drivers are safe Rust.** Every crate under `drivers/*` is `#![forbid(unsafe_code)]`. The device
+- **Drivers are safe Rust.** Every driver crate, under `drivers/` or `platform/`, is `#![forbid(unsafe_code)]`. The device
   framework owns driver lifecycles, typed hardware grants, revocation gates, and the dependency
   graph derived from ACPI. Detach, surprise removal, and shutdown drain every entry point safely by
   construction.
 - **`unsafe` is small, confined, and accounted for.** It lives behind safe abstractions in `arch/*`,
-  `lib/regs`, `sys/vm`, and `sys/sync`. Every `unsafe` block states its invariant in a `// SAFETY:`
+  `lib/base/regs`, `sys/vm`, and `sys/sync`. Every `unsafe` block states its invariant in a `// SAFETY:`
   comment, and `unsafe` counts are tracked in CI.
 - **Untrusted input never panics the kernel.** Data from user space, disks, networks, ACPI/AML
   firmware, and hostile or broken hardware produces typed `Result` errors. A `panic` means a kernel
@@ -131,7 +131,7 @@ same security posture—and the goal is to be faster.
 Code is not done when it compiles; a phase is done when its exit criteria pass in CI on both
 architectures.
 
-- **QEMU and bhyve first; bare metal when ready.** Pure logic lives in `lib/*` and is tested on the
+- **QEMU and bhyve first; bare metal when ready.** Pure logic lives in pure crates (`lib/`, and beside its driver) and is tested on the
   host with `cargo test`, fuzzers, and Miri. Full subsystems are proven in QEMU and bhyve before
   touching physical machines, and physical reference machines gate merges once brought up.
 - **Differential proof.** Struct layouts are verified against real FreeBSD 15.1 headers for both

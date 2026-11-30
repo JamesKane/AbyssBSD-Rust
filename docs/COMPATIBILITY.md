@@ -53,12 +53,12 @@ compatibility test suite.
 Every structure that crosses the boundary (`stat`, `statfs`, `dirent`, `sigaction`, `siginfo_t`,
 `ucontext_t`/`mcontext_t`, `kevent`, `timespec`, `rusage`, `termios`, `sockaddr_*`, `kinfo_proc`,
 `kinfo_file`, `xvnode`, `if_data`, `rt_msghdr`, netlink messages, and others) is defined
-`#[repr(C)]` in `lib/abi` with compile-time size and offset assertions.
+`#[repr(C)]` in `lib/base/abi` with compile-time size and offset assertions.
 
 **`cargo xtask abi-check`** checks that those layouts are correct, rather than merely
 self-consistent:
 
-1. `lib/abi::layout::LAYOUTS` lists every mirrored struct, with sizes and offsets taken from the
+1. `lib/base/abi::layout::LAYOUTS` lists every mirrored struct, with sizes and offsets taken from the
    Rust definitions (`size_of`, `offset_of!`).
 2. `abi-check` turns them into C11 `_Static_assert`s on `sizeof`, `_Alignof`, `offsetof`, and
    field sizes.

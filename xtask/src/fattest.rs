@@ -10,7 +10,7 @@
 //!   them, mounted read-only as root with mode 0755, in the C locale (no
 //!   `kiconv`, as AbyssBSD's msdosfs has none).
 //!
-//! On the way, `lib/fat` reads the volume back and must predict every
+//! On the way, `lib/fs/fat` reads the volume back and must predict every
 //! short name FreeBSD's kernel chose, generation numbers included.
 
 use std::fs;
@@ -169,7 +169,7 @@ pub(crate) fn build(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `lib/fat` predicts the short name FreeBSD gave each entry: replaying
+/// `lib/fs/fat` predicts the short name FreeBSD gave each entry: replaying
 /// each directory in its on-disk order, the first generation number not
 /// yet taken.
 fn check_short_names(img: &Path) -> Result<()> {
@@ -211,7 +211,7 @@ fn check_dir(
             .unwrap_or([b'?'; 11]);
         if want != n.entry.name {
             bad.push(format!(
-                "{:?}: FreeBSD {:?}, lib/fat {:?}",
+                "{:?}: FreeBSD {:?}, lib/fs/fat {:?}",
                 String::from_utf8_lossy(&n.name),
                 String::from_utf8_lossy(&n.entry.name),
                 String::from_utf8_lossy(&want)

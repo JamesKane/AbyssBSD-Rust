@@ -86,11 +86,11 @@ commands:
                                                          make a file-system image with FreeBSD's tools (server only)
   fs-check    --fs ufs2|msdos IMG                        fsck an image read-only; fails unless clean (server only)
   crash-test  [--rounds N] [--arch A] [--seed S] [--debug]  kill QEMU mid-workload on a soft-updates disk; fsck_ffs -p must repair
-  ufs-verify  [--keep]                                   lib/ufs against makefs and newfs images of base.txz (server only)
+  ufs-verify  [--keep]                                   lib/fs/ufs against makefs and newfs images of base.txz (server only)
   check                                                  fmt, clippy (host and targets), policy
   policy                                                 dependency and license-header rules
-  syscallgen  [--src DIR] [--check]                      regenerate lib/abi syscall tables
-  rgegen      [--src DIR] [--check]                      regenerate drivers/rge register programs
+  syscallgen  [--src DIR] [--check]                      regenerate lib/base/abi syscall tables
+  rgegen      [--src DIR] [--check]                      regenerate drivers/net/rge register programs
   abi-check   [--arch <a|all>]                           verify ABI layouts on the build server
   unsafe-report                                          count unsafe per crate
 

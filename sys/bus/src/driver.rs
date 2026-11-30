@@ -1452,8 +1452,15 @@ pub(crate) trait Bound: Send + Sync {
     fn may_detach(&self) -> Result<(), Busy>;
     /// Children created by `start` (detached first).
     fn children(&self) -> Vec<DeviceId>;
-    /// Steps 3 to 7 of the detach protocol.
-    fn detach(self: Box<Self>, why: StopReason, s: &Sleepable) -> DetachReport;
+    /// Steps 3 to 7 of the detach protocol. `stopped` runs between the
+    /// driver's `stop` and its instance's drop: the framework frees there
+    /// what it holds for the driver that may hold the driver's grants.
+    fn detach(
+        self: Box<Self>,
+        why: StopReason,
+        s: &Sleepable,
+        stopped: &mut dyn FnMut(),
+    ) -> DetachReport;
 }
 
 // SAFETY: the instance is `Send + Sync`; the sources are only touched by
@@ -1492,13 +1499,19 @@ impl<D: Driver> Bound for Binding<D> {
             .collect()
     }
 
-    fn detach(mut self: Box<Self>, why: StopReason, s: &Sleepable) -> DetachReport {
+    fn detach(
+        mut self: Box<Self>,
+        why: StopReason,
+        s: &Sleepable,
+        stopped: &mut dyn FnMut(),
+    ) -> DetachReport {
         // 3. Revoke publications (none yet: classes arrive in P3.7).
         // 4. Stop the hardware.
         if let Some(d) = self.driver {
             // SAFETY: alive until step 6 below.
             unsafe { d.as_ref() }.stop(&mut StopCx { s }, why);
         }
+        stopped();
         // 5. Tear down async sources, newest first.
         while let Some(src) = self.sources.pop() {
             match src {

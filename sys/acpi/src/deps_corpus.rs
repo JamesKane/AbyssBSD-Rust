@@ -336,7 +336,7 @@ fn q8b_graph() {
 
 /// The X870E names few suppliers: its I2C devices' controllers and GPIO
 /// interrupts. (The power resources of its PCIe bridges belong to devices
-/// AMD's CPM library hides from the test host; see `lib/aml`'s corpus.)
+/// AMD's CPM library hides from the test host; see `lib/firmware/aml`'s corpus.)
 #[test]
 fn x870e_graph() {
     let (i, _, deps) = machine("x870e");

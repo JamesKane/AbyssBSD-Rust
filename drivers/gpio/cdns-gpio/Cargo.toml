@@ -1,0 +1,26 @@
+[package]
+name = "cdns-gpio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+acpi = { path = "../../../sys/acpi" }
+aml = { path = "../../../lib/firmware/aml" }
+bus = { path = "../../../sys/bus" }
+devtree = { path = "../../../lib/firmware/devtree" }
+gpiobus = { path = "../../../sys/gpio" }
+irq = { path = "../../../sys/irq" }
+regs = { path = "../../../lib/base/regs" }
+sched = { path = "../../../sys/sched" }
+sync = { path = "../../../sys/sync" }
+
+[dev-dependencies]
+hal = { path = "../../../arch/hal" }
+acpi-corpus = { path = "../../../lib/firmware/acpi-corpus" }
+acpi-platform = { path = "../../../lib/firmware/acpi-platform" }
+cix-sky1 = { path = "../../../platform/cix/sky1/description" }
+
+[lints]
+workspace = true

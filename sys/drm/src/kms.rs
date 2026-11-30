@@ -6,7 +6,7 @@
 //! Display hardware is several drivers (GRAPHICS.md §7.2): each publishes
 //! a narrow trait for its object, and the aggregate that owns the card
 //! builds the graph with [`KmsBuilder`]. The core owns the state, checks
-//! it (`lib/kms-check`) and tells the objects to commit.
+//! it (`drivers/gpu/common/kms-check`) and tells the objects to commit.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -18,12 +18,18 @@ use abi::drm::*;
 use abi::errno::Errno;
 use drm_fourcc::{Fourcc, MOD_LINEAR, Modifier};
 use kms_check::{DstRect, Mode, ObjId, SrcRect};
-use sched::WaitQueue;
+use sched::lock::{LockClass, Mutex};
+use sched::{Sleepable, WaitQueue};
 use sync::SpinLock;
 
 use crate::Ticker;
 use crate::card::Open;
 use crate::gem::Gem;
+
+/// The lock one commit holds while it programs the hardware. It sleeps,
+/// because the hardware may: clocks and resets are asked of firmware, and
+/// their locks are above this one in the order (260 and up).
+pub(crate) static COMMIT: LockClass = LockClass::new("drm commit", 240);
 
 /// A property's number in a device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -127,7 +133,7 @@ pub struct CrtcUpdate<'a> {
     pub modeset: bool,
     /// The requesting thread, for a commit (`None` while checking): a
     /// controller that sets clocks may sleep on it.
-    pub s: Option<&'a sched::Sleepable>,
+    pub s: Option<&'a Sleepable>,
 }
 
 /// What a plane is being asked to do in a commit.
@@ -219,12 +225,15 @@ pub trait PlaneHw: Send + Sync {
 pub trait EncoderHw: Send + Sync {
     /// `DRM_MODE_ENCODER_*`.
     fn kind(&self) -> u32;
-    /// Starts sending display controller `crtc`'s output in `mode`.
-    fn enable(&self, crtc: usize, mode: &Mode) {
-        let _ = (crtc, mode);
+    /// Starts sending display controller `crtc`'s output in `mode`. Called
+    /// on the committing thread, which may sleep on `s`.
+    fn enable(&self, s: &Sleepable, crtc: usize, mode: &Mode) {
+        let _ = (s, crtc, mode);
     }
-    /// Stops sending.
-    fn disable(&self) {}
+    /// Stops sending. As [`EncoderHw::enable`], it may sleep on `s`.
+    fn disable(&self, s: &Sleepable) {
+        let _ = s;
+    }
 }
 
 /// A connector's hardware: a port, and what is plugged into it.
@@ -415,8 +424,9 @@ pub struct Kms {
     pub(crate) rt: Vec<SpinLock<CrtcRt>>,
     /// Woken when a completion is sent.
     pub(crate) done: WaitQueue,
-    /// One commit programs the hardware at a time.
-    pub(crate) commit_lock: SpinLock<()>,
+    /// One commit programs the hardware at a time. A sleepable lock:
+    /// what it is held over may sleep.
+    pub(crate) commit_lock: Mutex<()>,
     pub(crate) commit_id: AtomicU64,
     /// The framebuffer each plane shows, kept while the device has
     /// forgotten it (removed, but still on screen).

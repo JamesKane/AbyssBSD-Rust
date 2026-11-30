@@ -44,7 +44,7 @@ artwork, icons, or layout.
 - The loader prints a few `loader:` lines on the firmware's console, finds the GOP framebuffer
   (`boot/loader-efi/src/devices.rs`), maps it write-combining, and passes it in
   `bootproto::Framebuffer`. It never sets a mode: the kernel inherits the firmware's.
-- The kernel draws text on it from the first line of `kmain` (`drivers/fb-console`, 8×16 cells),
+- The kernel draws text on it from the first line of `kmain` (`drivers/gpu/firmware/fb-console`, 8×16 cells),
   and `vt` takes it over when it attaches (`kernel/src/vtcons.rs`, `sys/vt`).
 - `kern.boottrace` exists as FreeBSD's nodes, off. There is no `TSLOG`, and nothing reads the
   FPDT.
