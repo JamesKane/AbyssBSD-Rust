@@ -74,6 +74,8 @@ pub(crate) struct SiPower {
     words: SpinLock<Arc<str>>,
     /// Runs on a GPU with a picture are allowed.
     allow_display: AtomicBool,
+    /// A thread is watching: there is never a second.
+    watching: AtomicBool,
     /// The driver is stopping: the watching ends.
     stopping: AtomicBool,
     /// The Mac's limit changed: the watching looks at once.
@@ -98,6 +100,7 @@ impl SiPower {
             state: SpinLock::new(Power::default()),
             words: SpinLock::new(describe(&Power::default()).into()),
             allow_display: AtomicBool::new(false),
+            watching: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             limit_changed: AtomicBool::new(false),
             wake: WaitQueue::new(),
@@ -190,13 +193,14 @@ impl SiPower {
         })
     }
 
-    /// A run: the checks, and the steps up to `last`.
-    fn run(&self, s: &Sleepable, power: &mut Power, last: Option<Step>) {
+    /// A run: the checks, and the steps up to `last`. Whether it started
+    /// power management that is to be watched.
+    fn run(&self, s: &Sleepable, power: &mut Power, last: Option<Step>) -> bool {
         let Some(gpu) = self.aperture.upgrade() else {
-            return;
+            return false;
         };
         let Some(files) = self.files(s, &gpu) else {
-            return;
+            return false;
         };
         self.log(format_args!("power: checking, then steps up to {last:?}"));
         // Relaxed: a setting, read once for the run.
@@ -206,9 +210,11 @@ impl SiPower {
             Pictures::Refused
         };
         let mut wrote = false;
+        let mut watched = false;
         self.with_machine(s, &gpu, |machine| {
             match power.start(machine, files, last, pictures) {
-                Ok(()) => {
+                Ok(to_watch) => {
+                    watched = to_watch;
                     wrote = last.is_some();
                     self.log(format_args!("power: finished: {}", describe(power)));
                 }
@@ -223,6 +229,7 @@ impl SiPower {
                 crate::si::log_sensors(&gpu, &log);
             }
         }
+        watched
     }
 
     /// `si_power`'s write: a run on its own thread.
@@ -232,10 +239,7 @@ impl SiPower {
             n => Some(Step::from_number(n).ok_or(Errno::EINVAL)?),
         };
         let power = self.take().ok_or(Errno::EBUSY)?;
-        self.on_a_thread(power, move |me, s, power| {
-            me.run(s, power, last);
-            matches!(power, Power::Running(_))
-        })
+        self.on_a_thread(power, move |me, s, power| me.run(s, power, last))
     }
 
     /// Does `work` on a new kernel thread with the state taken. If it says
@@ -272,6 +276,9 @@ impl SiPower {
     /// Watches over running power management: every second, and when `asmc`
     /// says the Mac's limit changed. Ends when it no longer runs.
     fn watch(self: &Arc<Self>, s: &Sleepable) {
+        if self.watching.swap(true, Ordering::AcqRel) {
+            return;
+        }
         // The listener only wakes this thread, which reads the limit itself:
         // `asmc` calls it without a context to work in, and its first call,
         // of the limit at registering, may arrive after a later change's.
@@ -304,6 +311,7 @@ impl SiPower {
             );
         }
         asmc::off_platform_limit(&listener);
+        self.watching.store(false, Ordering::Release);
         self.log(format_args!("power: no longer watching"));
     }
 

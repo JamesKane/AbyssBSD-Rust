@@ -281,6 +281,10 @@ impl Power {
     /// Checks the GPU and, if `last` names a step, makes the steps up to it.
     /// With `None` only the checks are made, which may be done again.
     ///
+    /// The answer is whether this call started power management that is to
+    /// be watched ([`Power::supervise`]): true once at most, after the first
+    /// switch.
+    ///
     /// # Errors
     ///
     /// [`Refusal`]: nothing was written. A step that fails is not one: it is
@@ -292,7 +296,7 @@ impl Power {
         files: Files,
         last: Option<Step>,
         pictures: Pictures,
-    ) -> Result<(), Refusal> {
+    ) -> Result<bool, Refusal> {
         if !matches!(self, Self::Untouched) {
             return Err(Refusal::AlreadyRun);
         }
@@ -301,7 +305,9 @@ impl Power {
         if let Some(last) = last {
             *self = run(machine, facts, &smc, &mc, last);
         }
-        Ok(())
+        // A refused call returned above: whatever this finds, it began.
+        let watched = matches!(self, Self::Running(controlled) if controlled.watch.is_some());
+        Ok(watched)
     }
 
     /// Looks at the GPU's temperature and tells power management of what has

@@ -1017,10 +1017,12 @@ fn a_logged_survey_matches_the_machines_first_reads() {
     let mut differences = Vec::new();
     for (bus, _) in GPUS {
         let trace = Trace::read(&dir, bus);
-        let ours: BTreeMap<u32, u32> = log
-            .lines()
-            .filter_map(survey::parse_line)
-            .filter(|(b, _)| *b == bus)
+        // The first survey and golden preview the log holds for this GPU:
+        // attach's. A run logs both again at its end, with what it changed.
+        let first_report = first_report(&log, bus);
+        let ours: BTreeMap<u32, u32> = first_report
+            .iter()
+            .filter_map(|l| survey::parse_line(l))
             .flat_map(|(_, values)| values)
             .collect();
         let firmware = early_tests::firmware_state(bus);
@@ -1044,10 +1046,9 @@ fn a_logged_survey_matches_the_machines_first_reads() {
         let Some(expected) = early_tests::golden_preview(bus) else {
             continue;
         };
-        let ours: Vec<golden::Difference> = log
-            .lines()
-            .filter_map(golden::parse_line)
-            .filter(|(b, _)| *b == bus)
+        let ours: Vec<golden::Difference> = first_report(&log, bus)
+            .iter()
+            .filter_map(|l| golden::parse_line(l))
             .map(|(_, d)| d)
             .collect();
         for d in ours.iter().filter(|d| !expected.contains(d)) {
@@ -1076,4 +1077,46 @@ fn the_one_golden_register_the_machine_read_held_its_setting() {
         assert_eq!(read, [(0x2698, entry.set)], "bus {bus}");
         assert_eq!(entry.clear, u32::MAX);
     }
+}
+
+/// The survey and golden lines of the first report `log` holds for the GPU
+/// on `bus`: up to where its survey starts over.
+fn first_report(log: &str, bus: u8) -> Vec<&str> {
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for line in log.lines() {
+        if let Some((b, values)) = survey::parse_line(line) {
+            if b != bus {
+                continue;
+            }
+            if values.iter().any(|(r, _)| seen.contains(r)) {
+                break;
+            }
+            seen.extend(values.iter().map(|v| v.0));
+            out.push(line);
+        } else if golden::parse_line(line).is_some_and(|(b, _)| b == bus) {
+            out.push(line);
+        }
+    }
+    out
+}
+
+#[test]
+fn only_the_first_report_of_a_log_is_compared() {
+    let log = "\
+x: si survey 2: 180=00000001\n\
+x: si survey 6: 180=00000006\n\
+x: si survey 2: 181=00000002\n\
+x: si golden 2: 17bc 00000001 00000011\n\
+x: power: Before(Golden)\n\
+x: si survey 2: 180=00000099\n\
+x: si golden 2: 2684 00000000 00000001\n";
+    let first = first_report(log, 2);
+    assert_eq!(first.len(), 3, "{first:?}");
+    assert!(
+        first
+            .iter()
+            .all(|l| !l.contains("99") && !l.contains("2684"))
+    );
+    assert_eq!(first_report(log, 6).len(), 1);
 }

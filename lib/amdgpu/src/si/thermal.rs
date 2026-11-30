@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+// Copyright 2013 Advanced Micro Devices, Inc.
 // Copyright 2021 Advanced Micro Devices, Inc.
 // Copyright (c) 2026 The AbyssBSD Project
 //! Watching the GPU's heat and the Mac's power limit while power management

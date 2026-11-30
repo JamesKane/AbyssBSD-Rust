@@ -1908,7 +1908,8 @@ The survey also reads three registers the trace did not log: the timer clock's t
 and the revision strap.
 
 **On the first boot, from power off** (18.25), save the kernel messages to a file and compare,
-before any hardware trigger exists:
+before any run. (The comparison takes each GPU's first survey and golden preview in the file,
+attach's, so what a later run logs does not disturb it.)
 
 ```sh
 AMDGPU_SI_CAPTURE_DIR=<capture>/freebsd AMDGPU_SI_SURVEY_LOG=<messages> \
@@ -2306,8 +2307,8 @@ allowed. After a run, a failure or a shutdown, the lifecycle refuses another unt
 restarts, and after a warm restart the "as at power on" check does, once the memory engine was
 loaded. (A run stopped after the golden settings alone leaves no engine running, so a warm restart
 is not refused then: **power off** is still the rule.) A failure from
-`enable` on shuts the controller down. `drmn`'s `stop` (shutdown, reboot, detach) shuts down what a
-run left running, but not a run still in progress.
+`enable` on shuts the controller down. `drmn`'s `stop` (shutdown, reboot, detach) waits for a run in progress (18.28) and shuts down what
+one left running.
 
 **Checked on the host:**
 
@@ -2387,7 +2388,8 @@ Only what changes is said to power management, the GPU's heat before the limit, 
 the limit from a warm GPU does not for a moment allow every level. A limit already on is applied at
 the first look after the first switch, as `si_dpm_hw_init` does. A switch that fails while watching
 shuts power management down (`Abandoned`): it may leave the controller halted. A run stopped after
-`enable` is not watched. **Slower than the reference:** up to a second for heat, where it has an
+`enable` is not watched. `Power::start` says whether the call began something to watch, and `drmn`
+keeps one watcher: a later write to `si_power`, refused, starts no second. (The first version did.) **Slower than the reference:** up to a second for heat, where it has an
 interrupt. The limit arrives as soon as `asmc` says it. The controller's own thermal protection is
 set up either way.
 
@@ -2397,8 +2399,9 @@ the mode, and the pixel clock is in none of the display controller's registers, 
 are timed:** the blank is its lines' share of a frame. Two runs of eight frames each are timed, the
 shorter is taken and rounded down, and they must agree to 0.5 %. A thread kept from looking can
 then only make the answer short or lost, never long. (With one run only, a stall of 20 ms gave
-471 µs for 461.) A blank that cannot be measured is **0**, which the policy treats as too short, so
-the memory's clock stays as it is. On the Mac's second GPU as the third capture's snapshot read it
+471 µs for 461.) A blank that cannot be measured is **0**, which the policy treats as too short to
+change the memory clock in: every level then runs the top memory clock, so it never changes between
+them. On the Mac's second GPU as the third capture's snapshot read it
 (2560 by 1440 in 1481 lines, at the 59.95 frames a second of a 241.5 MHz clock, which no register
 read gives), it finds controller 5 and **461 µs**, the reference's figure. That is 11 µs over the
 450 µs that decides whether the memory's clock may change, so **the first boot's `si_power=0` run
@@ -2406,7 +2409,11 @@ should be compared with it.**
 
 **Runs on a GPU with a picture** are an opt-in (`si_allow_display`). With one, the start follows
 the machine's trace: the first switch with no display, the thermal range, then the displays found
-(on bus 6 the trace's later monitor update). **Still unverified, and the reason it is off:** the
+(on bus 6 the trace's later monitor update). **What the last of those does depends on the blank.**
+At 461 µs the levels do not change, so the controller is only told of the display. At 0 (not
+measured) they do: one more switch, to levels that all run the top memory clock, which raises the
+memory's clock once **while the picture shows**. (The first switch, with no display said, is as
+traced either way.) **Still unverified, and the reason it is off:** the
 memory engine's loading retrains the memory under the live picture, which the reference did on this
 machine only after turning VGA access off. The firmware's picture is also on controller 5, while
 the reference had moved it to controller 0 by its first switch, so the slow clock's selection is
@@ -2421,6 +2428,11 @@ capture, on both GPUs, now through the watching, with its temperature read answe
 probe against the reference's formula and against stalls. Said at every look, the replay and the
 model test fail; said in the other order, or with warm not hot at a change, the model test does.
 **Not checked:** `drmn`'s thread, listener and `stop` wait, and anything on hardware.
+
+**The controller's lifecycle** is checked while running (`bring_up::Power`, and the consumed
+`Running`), not by types for stopped, running and halted. That finer typestate is not done: a halt
+is only ever followed by a resume inside one sequence, and a sequence that fails between them ends in
+shutdown.
 
 **What is left of S2d needs the Mac booted:** the first run (18.27), then a GPU with its picture,
 and the measurements those give.

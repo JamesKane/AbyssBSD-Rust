@@ -84,6 +84,8 @@ struct Bench<'a> {
     /// Advances only as it is waited on.
     now: Cell<u64>,
     pictures: Cell<Pictures>,
+    /// What each start that was not refused said of watching.
+    to_watch: RefCell<Vec<bool>>,
 }
 
 impl<'a> Bench<'a> {
@@ -98,6 +100,7 @@ impl<'a> Bench<'a> {
             events: RefCell::default(),
             now: Cell::new(0),
             pictures: Cell::new(Pictures::Refused),
+            to_watch: RefCell::default(),
         }
     }
 
@@ -117,7 +120,9 @@ impl<'a> Bench<'a> {
 
     fn start(&self, power: &mut Power, files: Files, last: Option<Step>) -> Result<(), Refusal> {
         let pictures = self.pictures.get();
-        self.with(|m| power.start(m, files, last, pictures))
+        let watched = self.with(|m| power.start(m, files, last, pictures))?;
+        self.to_watch.borrow_mut().push(watched);
+        Ok(())
     }
 
     fn running(&self) -> bool {
@@ -249,6 +254,7 @@ fn the_checks_alone_write_nothing_and_may_be_made_again() {
     assert!(matches!(power, Power::Untouched));
     assert_eq!(*bench.watched.writes.borrow(), []);
     assert_eq!(*bench.events.borrow(), [Event::Checked, Event::Checked]);
+    assert_eq!(*bench.to_watch.borrow(), [false, false]);
 }
 
 #[test]
@@ -266,6 +272,8 @@ fn a_whole_run_is_each_step_in_order_and_there_is_only_one() {
     let mut expected = std::vec![Event::Checked];
     expected.extend(Step::ALL.map(Event::Before));
     assert_eq!(*bench.events.borrow(), expected);
+    // To be watched, and said once: the next call is refused.
+    assert_eq!(*bench.to_watch.borrow(), [true]);
     assert_eq!(
         bench.start(&mut power, files().unwrap(), None),
         Err(Refusal::AlreadyRun)
@@ -292,6 +300,8 @@ fn a_run_stops_where_it_is_told_to() {
             bench.start(&mut power, files().unwrap(), Some(last)),
             Ok(())
         );
+        // Short of the first switch there is nothing to watch.
+        assert_eq!(*bench.to_watch.borrow(), [false], "{last:?}");
         let made = Step::ALL.iter().filter(|s| **s <= last).count();
         assert_eq!(bench.events.borrow().len(), 1 + made, "{last:?}");
         if last == Step::Enable {
@@ -328,6 +338,7 @@ fn a_step_that_fails_leaves_the_controller_stopped() {
         let mut power = Power::default();
         let all = Some(Step::FirstSwitch);
         assert_eq!(bench.start(&mut power, files().unwrap(), all), Ok(()));
+        assert_eq!(*bench.to_watch.borrow(), [false]);
         assert!(!bench.running());
         let Power::Failed(failure) = &power else {
             panic!("{power:?}");
@@ -460,9 +471,8 @@ fn the_function_makes_the_machines_accesses_in_order() {
         report: &report,
     };
     let mut state = Power::default();
-    state
-        .start(&machine, files, Some(Step::FirstSwitch), Pictures::Refused)
-        .unwrap();
+    let watched = state.start(&machine, files, Some(Step::FirstSwitch), Pictures::Refused);
+    assert_eq!(watched, Ok(true));
     assert!(matches!(state, Power::Running(_)), "{state:?}");
     // Each step used its part of the logs to the end: what follows the
     // golden settings is the memory block reading the memory's kind, what

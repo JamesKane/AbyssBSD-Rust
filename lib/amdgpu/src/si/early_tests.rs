@@ -18,6 +18,7 @@ use super::survey::{self, Engines};
 use crate::regs::Window;
 
 const BUSES: [u8; 2] = [2, 6];
+const INTERRUPT_CONTROL: u32 = 0xf86;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Line {
@@ -100,6 +101,19 @@ pub(super) fn firmware_state(bus: u8) -> BTreeMap<u32, u32> {
             state.entry(*register).or_insert(*value);
         }
     }
+    // `IH_CNTL` is not in the snapshot: the interrupt block's first read of
+    // it, nothing having written it before.
+    let ih = after_mark(&lines, "si_ih_hw_init");
+    assert!(
+        !lines[..ih]
+            .iter()
+            .any(|(_, l)| matches!(l, Line::Write(INTERRUPT_CONTROL, _)))
+    );
+    let first = lines[ih..].iter().find_map(|(_, l)| match l {
+        Line::Read(INTERRUPT_CONTROL, value) => Some(*value),
+        _ => None,
+    });
+    state.insert(INTERRUPT_CONTROL, first.unwrap());
     state
 }
 

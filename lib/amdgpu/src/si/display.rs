@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+// Copyright (C) 2016 Advanced Micro Devices, Inc.
 // Copyright 2021 Advanced Micro Devices, Inc.
 // Copyright (c) 2026 The AbyssBSD Project
 //! What the display controllers are scanning out, found by reading them
@@ -12,7 +13,9 @@
 //! is its share of a frame: blank lines over all lines.
 //!
 //! A blank that cannot be measured soundly is reported as 0, which the policy
-//! treats as too short, so that the memory's clock stays as it is.
+//! treats as too short to change the memory's clock in: every level then runs
+//! the top memory clock, so that it does not change while the picture shows.
+//! Switching to those levels still raises it once, from the clock it has.
 
 use super::dpm::Heads;
 use super::survey::DISPLAY_OFFSETS;
