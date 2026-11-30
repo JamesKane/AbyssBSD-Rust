@@ -151,13 +151,32 @@ impl Dev {
         if self.boot_failed.lock().is_some() {
             return Err(Errno::ENODEV);
         }
+        if self.core.lock(s).fw.is_some() {
+            return Ok(());
+        }
+        // The image first, with no lock held.
+        let log = |a: core::fmt::Arguments<'_>| self.log(a);
+        let image = mcu::read_image(s, &self.info, &log);
+        // Another caller may have booted it, or failed to, meanwhile.
         let mut core = self.core.lock(s);
         if core.fw.is_some() {
             return Ok(());
         }
-        match mcu::boot(s, &self.regs, &self.tag, &self.info, self.core_hz, &|a| {
-            self.log(a)
-        }) {
+        if self.boot_failed.lock().is_some() {
+            return Err(Errno::ENODEV);
+        }
+        let booted = image.and_then(|image| {
+            mcu::boot(
+                s,
+                &self.regs,
+                &self.tag,
+                &self.info,
+                self.core_hz,
+                &image,
+                &log,
+            )
+        });
+        match booted {
             Ok(b) => {
                 *self.status.lock() = alloc::format!(
                     "MCU running, interface {}, {} groups, firmware {}",

@@ -99,13 +99,44 @@ pub(crate) struct Booted {
     pub(crate) git_sha: String,
 }
 
-/// Boots the MCU. `log` writes one line.
+/// The MCU's firmware image as read from the filesystem, not yet checked.
+pub(crate) struct Image {
+    path: String,
+    file: Vec<u8>,
+}
+
+/// Reads the image for this GPU. Call it with no driver lock held: reading
+/// takes the filesystem's locks, which come before the driver's.
+pub(crate) fn read_image(
+    s: &Sleepable,
+    info: &panthor::id::Info,
+    log: &dyn Fn(core::fmt::Arguments<'_>),
+) -> Result<Image, &'static str> {
+    let mut name = [0u8; 64];
+    let n = fw::path(
+        info.gpu_id.arch_major(),
+        info.gpu_id.arch_minor(),
+        &mut name,
+    );
+    let path = format!("{STORE}{}", core::str::from_utf8(&name[..n]).unwrap_or(""));
+    let file = crate::firmware()
+        .ok_or("no firmware reader")?
+        .read(s, &path)
+        .map_err(|e| {
+            log(format_args!("reading {path}: {e:?}"));
+            "firmware image missing"
+        })?;
+    Ok(Image { path, file })
+}
+
+/// Boots the MCU with `image`. `log` writes one line.
 pub(crate) fn boot(
     s: &Sleepable,
     gpu: &Window,
     tag: &DmaTag,
     info: &panthor::id::Info,
     core_hz: u64,
+    image: &Image,
     log: &dyn Fn(core::fmt::Arguments<'_>),
 ) -> Result<Booted, &'static str> {
     // 1. The L2, after the coherency protocol and the system-cache allocation.
@@ -121,21 +152,8 @@ pub(crate) fn boot(
     log(format_args!("L2 ready {:#x}", gpu.read64(r::L2_READY)));
 
     // 2. The image.
-    let mut name = [0u8; 64];
-    let n = fw::path(
-        info.gpu_id.arch_major(),
-        info.gpu_id.arch_minor(),
-        &mut name,
-    );
-    let path = format!("{STORE}{}", core::str::from_utf8(&name[..n]).unwrap_or(""));
-    let file = crate::firmware()
-        .ok_or("no firmware reader")?
-        .read(s, &path)
-        .map_err(|e| {
-            log(format_args!("reading {path}: {e:?}"));
-            "firmware image missing"
-        })?;
-    let img = fw::parse::<SECTIONS>(&file).map_err(|e| {
+    let Image { path, file } = image;
+    let img = fw::parse::<SECTIONS>(file).map_err(|e| {
         log(format_args!("firmware image refused: {e:?}"));
         "firmware image refused"
     })?;
@@ -160,7 +178,7 @@ pub(crate) fn boot(
     let mut sections = Vec::new();
     let mut shared_index = None;
     for sec in img.sections.iter().flatten() {
-        let mem = load(tag, &file, sec)?;
+        let mem = load(tag, file, sec)?;
         let m = Map {
             read_only: !sec.writable(),
             no_exec: !sec.executable(),
