@@ -464,7 +464,7 @@ Mesa's RADV takes GCN 1 (GFX6) as FreeBSD packages build it is to check before t
   limit while it runs): after MP4, its first run follows
   that section, with `tahiti_smc.bin` and `tahiti_mc.bin` on the stick in `/lib/firmware/amdgpu/`.
   Until then the GPUs idle undriven at boot clocks, and the fan policy covers them.
-- **EIST** through `_PSS`, and `_CST` idle (P11 has `_CST`).
+- **EIST** through `_PSS`, and `_CST` idle (`_CST` is after v1.0).
 - **HD Audio** on the C602J, and the HDMI audio of the display GPU.
 - **Thunderbolt 2** (three controllers, powered only under `_OSI("Darwin")`): enumeration, then hot
   plug.

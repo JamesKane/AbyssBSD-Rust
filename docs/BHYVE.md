@@ -505,7 +505,7 @@ of AbyssBSD's `sys/iommu` and `drivers/iommu/smmu` (and future Intel VT-d / AMD-
    `arm64` boot model and simplifies `FEAT_HCX` / `SCTLR_EL2` handling). Should the VHE boot
    change land independently ahead of `V3`?
 2. **IOMMU dependency for `V4`**: `drivers/iommu/smmu` is already underway for `aarch64` ([ADR-0022](adr/0022-smmuv3-in-p9.md)),
-   whereas Intel VT-d (DMAR) and AMD-Vi (IVRS) are planned for P11. Should `V4` ship `ppt` on
+   whereas Intel VT-d (DMAR) and AMD-Vi (IVRS) are planned after v1.0. Should `V4` ship `ppt` on
    `aarch64` SMMUv3 first and add x86 `ppt` as VT-d/AMD-Vi land?
 3. **`nmdm(4)` vs. PTY consoles**: `vm-bhyve` and many `bhyve(8)` scripts expect `/dev/nmdm*`
    null-modem devices. Include a small `nmdm` char-device driver in `V2`?

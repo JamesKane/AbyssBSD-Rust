@@ -1,7 +1,7 @@
 # The AbyssBSD Reference Manuals
 
 - Status: **Draft**. A forward design for the system's own documentation. It becomes an ADR when
-  the first step (§11, D1) starts, at the latest with P11's documentation item
+  the first step (§11, D1) starts, after v1.0 (ADR-0032)
 - Date: 2026-10-27
 - Scope: the documentation AbyssBSD installs and ships to the people who use it, program for it,
   and write drivers for it: what it contains, its source format, how it is built, checked,

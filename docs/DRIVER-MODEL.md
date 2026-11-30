@@ -111,7 +111,7 @@ Each principle comes from a failure that a surveyed system documented.
 | `sys/vm::dma` | `DmaTag`, backends (direct, bounce, IOMMU), `DmaCoherent`, `Mapped`, pools | yes (it is the DMA layer) |
 | `sys/acpi`, `sys/pci`, `sys/virtio`, `sys/usb` | Bus drivers: enumeration, per-bus device views, child resources | `sys/pci`: config-space MMIO only |
 | `lib/cpu/iommu` | Pure IOMMU logic: the IOVA allocator, the SMMUv3's formats and identification registers, a host model of the SMMU ([IOMMU.md](IOMMU.md) §4.1) | forbidden |
-| `sys/iommu` | The IOMMU framework: units, domains, contexts, requesters, IOVA spaces, and the I/O page tables, the `IoDomain` the `Iommu` backend of `vm::dma` maps through. The SMMUv3 in P9 (driver in `drivers/iommu/smmu`, [ADR-0022](adr/0022-smmuv3-in-p9.md)); VT-d, AMD-Vi, and interrupt remapping later (P11) | yes (the page tables) |
+| `sys/iommu` | The IOMMU framework: units, domains, contexts, requesters, IOVA spaces, and the I/O page tables, the `IoDomain` the `Iommu` backend of `vm::dma` maps through. The SMMUv3 in P9 (driver in `drivers/iommu/smmu`, [ADR-0022](adr/0022-smmuv3-in-p9.md)); VT-d, AMD-Vi, and interrupt remapping after v1.0 | yes (the page tables) |
 | `lib/base/regs` | Typed MMIO register blocks (extended with field-level definitions) | yes (already) |
 | `drivers/`, `platform/` | Leaf drivers, and their pure crates | **forbidden** |
 | `kernel` / platform config | The driver table for each build (§7.1) | — |
@@ -406,7 +406,7 @@ firmware, before any driver runs:
 | ACPI power resources (`_PR0`, `_PR3`) | power resource provider → device |
 | PCC operation regions | `acpi0` (which owns the PCCT) → device whose AML uses that channel |
 | IORT (P9, [ADR-0022](adr/0022-smmuv3-in-p9.md)) | SMMU → each PCI host bridge whose root complex maps to it, and each named component it translates (**Settle**). ITS group → each device whose MSIs it receives (the ITS is set up before the bus, so this is not an edge) |
-| DMAR / IVRS (P11) | IOMMU unit → each device in its scope |
+| DMAR / IVRS (after v1.0) | IOMMU unit → each device in its scope |
 | MADT / GSI routing | interrupt controller → each device using its GSIs (mostly satisfied by adoption) |
 | `_PRT` link devices | PCI interrupt link → device |
 | `_CRS` `FixedDMA` | DMA engine → device (with `_DSD` `dma-names` for the channel's role). Optional: a driver that cannot work without its channel declares the need in attach (a PL011 runs on programmed I/O) |
@@ -475,7 +475,7 @@ The same graph orders every system transition:
   Each binding's `quiesce` stops DMA and masks the device's interrupts before firmware takes over
   (ACPI S5 or PSCI `SYSTEM_OFF`). This matters for warm reset, where devices left running can DMA
   into the next boot's memory.
-- **Suspend** (stretch, P11): reverse topological order. **Resume**: topological order.
+- **Suspend** (after v1.0): reverse topological order. **Resume**: topological order.
 - Independent subtrees run their transitions in parallel, as attach does.
 
 Ordering by the graph rather than by sibling order (S§2.3.4) means an IOMMU, a power resource, or
@@ -727,7 +727,7 @@ Each bus that hands out ranges keeps a **resource space** (the `rman` equivalent
 | `IoPort` | Legacy PCI I/O BARs, 16550 at `0x3f8` | **x86_64 only**, gated by `cfg`. The `RegisterIo` trait in `lib/base/regs` lets one driver serve both forms |
 | `BusNumber` | PCI bus ranges | Validated, not reassigned on Day 1 (firmware assignment is kept) |
 | `Irq` | GSIs, SPIs, MSI vectors (§8.3) | Through IRQ domains |
-| `DmaWindow` | IOMMU address space (P11) | Through DMA tags (§8.4) |
+| `DmaWindow` | IOMMU address space (after v1.0) | Through DMA tags (§8.4) |
 
 - **Grants are vetted.** A driver can only claim resources in its own node's resource list. The
   broker additionally refuses **sensitive ranges** to leaf drivers: interrupt controller, IOMMU, and
@@ -810,7 +810,7 @@ Interrupts form a hierarchy of **IRQ domains**, as in FreeBSD's INTRNG and Linux
 (S§2.1, S§5.1). The same model serves both ISAs:
 
 ```
- amd64:  device MSI-X entry → PCI MSI domain → (remapping, P11) → LAPIC vector domain → CPU
+ amd64:  device MSI-X entry → PCI MSI domain → (remapping, after v1.0) → LAPIC vector domain → CPU
          ACPI GSI           → I/O APIC domain                    → LAPIC vector domain → CPU
  arm64:  device MSI-X entry → PCI MSI domain → ITS domain (DeviceID/EventID → LPI) → GIC redist → CPU
          ACPI GSI (SPI)     → GIC distributor domain                                 → CPU
@@ -855,7 +855,7 @@ Interrupts form a hierarchy of **IRQ domains**, as in FreeBSD's INTRNG and Linux
   for these domains; the GIC and I/O APIC refuse them.
 - **Wake.** An interrupt firmware marks as a wake source (`GpioInt` with `…AndWake`, `_PRW`)
   carries that flag on its `IrqLine`. `IrqLine::set_wake(bool)` arms it for suspend, through the
-  owning domain (on Sky1, a firmware call; §8.7). This is used from P11.
+  owning domain (on Sky1, a firmware call; §8.7). This is used after v1.0.
 
 ### 8.4 DMA
 
@@ -885,7 +885,7 @@ impl AttachCx<'_, B> {
 |---|---|---|
 | `Direct` | No IOMMU and the device reaches all memory | Address arithmetic only |
 | `Bounce` | The device cannot reach some memory (`addr_bits` below the top of RAM) | Copy, for out-of-range pages only |
-| `Iommu` (SMMUv3 in P9, ADR-0022; VT-d, AMD-Vi in P11) | One DMA domain per requester (FreeBSD's arm64 policy), or per isolation group once groups exist | Page-table updates. IOTLB invalidation is strict: every unmap invalidates and waits before it returns the buffer, batched within the unmap (one sync for all of a mapping's pages), never deferred across unmaps |
+| `Iommu` (SMMUv3 in P9, ADR-0022; VT-d, AMD-Vi after v1.0) | One DMA domain per requester (FreeBSD's arm64 policy), or per isolation group once groups exist | Page-table updates. IOTLB invalidation is strict: every unmap invalidates and waits before it returns the buffer, batched within the unmap (one sync for all of a mapping's pages), never deferred across unmaps |
 
 **Types.**
 
@@ -925,7 +925,7 @@ impl AttachCx<'_, B> {
    network traffic). A buffer type says which it is with `DmaBuf::payload_only`.
 3. Unmapping completes before the CPU reuses a buffer, including the IOTLB invalidation: strict,
    per unmap, batched only within it. The CPU never gets back a page the device can still reach.
-4. Interrupt remapping is enabled together with DMA remapping (P11).
+4. Interrupt remapping is enabled together with DMA remapping (after v1.0).
 
 **Windows and offsets.** Some masters see memory at an offset, or only through a window: Sky1's
 audio DMA sees DRAM at the CPU address minus `0x9000_0000` inside 2 GiB, and the TC956x adds
@@ -945,7 +945,7 @@ bus addresses into memory the device walks. The plan is an opaque `BusAddr`, obt
 mapping and writable only into a page-table format type or an address-typed register field, and
 an `IoPageTable<F: PteFormat>` whose table pages and cache maintenance the DMA layer owns. Buffers
 mapped by the CPU and several devices at once (dma-buf, GEM objects) and fences belong with it.
-These are designed with the IOMMU backends (P11) and the graphics milestone, in a separate
+These are designed with the IOMMU backends (after v1.0) and the graphics milestone, in a separate
 document, and are listed in §17.
 
 **Untrusted device data.** Anything read from a `DmaCoherent` or a register is untrusted input:
@@ -1335,7 +1335,7 @@ The `devreq` ioctls map onto manager operations:
 | `DEV_ATTACH` | Match and attach a `NotPresent` or `Failed` node |
 | `DEV_DETACH` | Detach (`Requested`, or `Forced` with `DEVF_FORCE_DETACH`) |
 | `DEV_ENABLE`, `DEV_DISABLE` | Clear or set `DF_ENABLED`; disable detaches |
-| `DEV_SUSPEND`, `DEV_RESUME` | Per-device suspend and resume (P11; `EOPNOTSUPP` before) |
+| `DEV_SUSPEND`, `DEV_RESUME` | Per-device suspend and resume (after v1.0; `EOPNOTSUPP` before) |
 | `DEV_SET_DRIVER`, `DEV_CLEAR_DRIVER` | Driver pin (§7.2) |
 | `DEV_RESCAN` | `Bus::enumerate` again on a bus node |
 | `DEV_DELETE` | Detach and delete a node, if its bus allows it |
@@ -1411,7 +1411,7 @@ The design keeps the framework off every hot path:
 | I/O submission | GEOM → `d_strategy` pointer → driver | Class → gate enter (per-CPU) → `&dyn DiskQueues` call | Gate enter is comparable to `si_threadcount`. Batching amortizes it |
 | Completion | Filter or ithread → `biodone` | Filter or ithread → class completion, batched | None |
 | DMA map (no IOMMU) | `_bus_dmamap_load_*` with callbacks | `DmaTag::map`: address arithmetic, inline no-op syncs when coherent | Expected faster (no callback, no deferred-load machinery) |
-| DMA map (IOMMU, P11) | DMAR or SMMU page-table updates, deferred invalidation | Pools for steady-state buffers, batched invalidation for the rest | Same or better, and measured |
+| DMA map (IOMMU, after v1.0) | DMAR or SMMU page-table updates, deferred invalidation | Pools for steady-state buffers, batched invalidation for the rest | Same or better, and measured |
 | Serialized driver | Driver's own mutex | Framework mutex around the entry point | None. Same lock, taken in a different place |
 
 Rules for hot paths:
@@ -1498,7 +1498,7 @@ Most driver recovery is a device reset, not a driver restart (S§7.1, TDR):
 
 These are not Day-1 work. The design keeps room for them so they do not need a new model:
 
-- **Runtime power management (P11).** The driver interface is in §8.5. What remains is
+- **Runtime power management (after v1.0).** The driver interface is in §8.5. What remains is
   power-managed class queues that resume the device before submission (WDF, S§7.1), and idle
   policy for storage and network. The dependency graph already gives the order.
 - **Hotplug (USB track, then PCIe).** Gone handling (§10.3) is part of the base design, and USB
@@ -1506,8 +1506,8 @@ These are not Day-1 work. The design keeps room for them so they do not need a n
   driver on bridges, `_OSC` control requests per feature as FreeBSD's
   `acpi_pcib_request_feature` makes them, and bus numbers and windows sub-allocated from the
   parent bridge, including firmware's hotplug padding. Devices behind an `ExternalFacingPort`
-  get an IOMMU or bounce DMA tag, never `Direct`, so tunnels stay off until P11.
-- **IOMMU groups (P11).** The DMA domain is per group, and the broker reports the group as
+  get an IOMMU or bounce DMA tag, never `Direct`, so tunnels stay off until after v1.0.
+- **IOMMU groups (after v1.0).** The DMA domain is per group, and the broker reports the group as
   `%iommu`. bhyve passthrough (`ppt`) would attach to a group, not to a function.
 - **Low-rate drivers outside the kernel** (after v1.0, if ever). Because drivers see hardware only
   through grants (MMIO, IRQ, DMA) and classes only through traits, a grant proxy could host a
@@ -1545,7 +1545,7 @@ These are not Day-1 work. The design keeps room for them so they do not need a n
 | **P7** | Net class (queue pairs, offloads), virtio-net. `miibus` and PHY drivers as a child bus of the MAC. Driver-published IRQ domains (§8.3) |
 | **P8** | Board bring-up: the platform description (§5.5) with the Sky1 entries (the Q8B's are Tier 2, best effort), the Order and Power edge kinds and the new edge sources (§6.1), the `Clock`, `Reset`, and `PowerDomain` provider traits with their first providers (§8.5, §9.3), `PciFunction::acpi_companion`, firmware-shared and declared-shared ranges (§8.1), and the firmware store (§8.6) if a P8 driver needs an image. The physical machines' NICs: e1000e, igc, rge |
 | **P9** | The SMMUv3 ([IOMMU.md](IOMMU.md), [ADR-0022](adr/0022-smmuv3-in-p9.md)): `smmu` units from the IORT, the **Settle** edge kind and the IORT edges, `sys/iommu` and the `Iommu` backend of `vm::dma` (§8.4), MSI through translation, RMR bypass, `%iommu` |
-| **P11** | IOMMU backends on x86 (VT-d, AMD-Vi) and SMMUv2 for the SC8280XP, and interrupt remapping, on P9's framework. DMAR and IVRS dependency edges. Suspend and resume (stretch), wake interrupts. Runtime PM (§8.5). `PerfDomain` and `Interconnect` providers. Firmware calls and the secure-monitor provider (§8.7). PCIe hotplug |
+| **After v1.0** (ADR-0032) | IOMMU backends on x86 (VT-d, AMD-Vi) and SMMUv2 for the SC8280XP, and interrupt remapping, on P9's framework. DMAR and IVRS dependency edges. Suspend and resume (stretch), wake interrupts. Runtime PM (§8.5). `PerfDomain` and `Interconnect` providers. Firmware calls and the secure-monitor provider (§8.7). PCIe hotplug |
 | **M-G** | Display and GPU classes. Function children and aggregates in anger: synthetic aggregate nodes, `Phy` lane leasing, Type-C events. Device-walked page tables, shared buffers, and fences (§8.4, §17) |
 
 ## 17. Open questions

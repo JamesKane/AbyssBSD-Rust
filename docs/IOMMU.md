@@ -617,14 +617,14 @@ listed. Nothing touches the board before stage 5.
 
 - **x86 DMAR and AMD-Vi**, and **interrupt remapping**: amd64 `GENERIC` leaves them off by default
   (§2.2), so P10's X870E runs untranslated as FreeBSD does there. The framework (`lib/cpu/iommu::gas`,
-  `sys/iommu`, `IoDomain`) is ISA-neutral, so they plug in later as units. ROADMAP's P11 IOMMU
+  `sys/iommu`, `IoDomain`) is ISA-neutral, so they plug in later as units. ROADMAP's IOMMU
   bullet now means them.
 - **SMMUv2** (the SC8280XP's, Tier 2), and the Qualcomm apps-SMMU arrangement the sibling has.
 - **Stage 2, nesting, bhyve passthrough (`ppt`), IOMMU groups.** The IORT root complex advertises
   ATS, but **ATS and PRI** are off (STE `EATS` 0, no PRI queue), as on FreeBSD. So are **PASIDs**
   and substreams, **HTTU**, and the SMMU's own MSIs.
 - **Hotplug** and devices behind an `ExternalFacingPort` (DRIVER-MODEL §14). With an IOMMU,
-  their tags are translated from the first DMA. Hotplug itself stays P11.
+  their tags are translated from the first DMA. Hotplug itself is after v1.0.
 - **PMCG** (SMMU performance counters): no such node on the board.
 
 ## 10. Performance
@@ -881,7 +881,7 @@ design was silent or wrong, it made these decisions:
 4. **Context lifetime.** Domains are counted (`Arc`): tags, `DmaCoherent` memory, pools, and the
    unit's context table hold them. A context lives as long as its unit, which covers a detach and
    re-attach (§4.4). Ending one when its node is deleted needs node deletion, which only hotplug
-   brings (P11); `smmu::release_context` does it for tests: the STE invalid, then the ASID's TLB
+   brings (after v1.0); `smmu::release_context` does it for tests: the STE invalid, then the ASID's TLB
    entries invalidated and its descriptor freed; the domain's tables go with its last reference.
 5. **Rule 2** (§13 decision 5) is `DmaBuf::payload_only`, false by default. `PageRun` and
    `IoBuf`'s lent and fresh pages (buffer-cache pages) say true. A buffer that does not is mapped

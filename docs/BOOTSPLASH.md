@@ -451,7 +451,7 @@ original to AbyssBSD, BSD-licensed, with sources (SVG) in the tree and PNGs buil
   would host it; the loader's GELI support comes first.
 - A boot chime (needs audio before `Ready`, which nothing has).
 - Multiple displays: GOP gives one. A native driver may later mirror the splash.
-- Suspend and resume animations (P11 power management).
+- Suspend and resume animations (power management, after v1.0).
 
 ## 12. Open questions
 
