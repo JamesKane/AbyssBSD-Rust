@@ -8,8 +8,9 @@
  * marked for it fail with ECAPMODE, paths resolve only beneath a directory
  * descriptor (no AT_FDCWD, no absolute paths, no escaping ".."), a file
  * opened through a limited directory inherits its rights, signals go only
- * to the process itself, sysctl reads only what is marked for it (EPERM
- * otherwise, as 15.1 has it), and
+ * to the process itself, ptrace(2) and clock_nanosleep(2) are refused (as
+ * 15.1 refuses them; 16 lets ptrace in, behind checks of its own), sysctl
+ * reads only what is marked for it (EPERM otherwise, as 15.1 has it), and
  * PROC_TRAPCAP_CTL turns capability errors into SIGTRAP (TRAP_CAP).
  *
  * Exits 0 on success; prints what failed otherwise.
@@ -19,6 +20,7 @@
 #include <sys/capsicum.h>
 #include <sys/filio.h>
 #include <sys/procctl.h>
+#include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -32,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static int failed;
@@ -233,6 +236,22 @@ sandboxed(void)
 	size_t len;
 	u_int mode;
 	int d, fd, openfiles;
+	/* A process of this one's user, to try to trace from the sandbox:
+	 * it lives until the pipe closes. */
+	struct timespec nap = { 0, 1000 };
+	int hold[2];
+	pid_t other;
+	char c;
+
+	CHECK(pipe(hold) == 0, "%s", strerror(errno));
+	other = fork();
+	if (other == 0) {
+		(void)close(hold[1]);
+		(void)read(hold[0], &c, 1);
+		_exit(0);
+	}
+	CHECK(other > 0, "%s", strerror(errno));
+	(void)close(hold[0]);
 
 	d = open(dir, O_RDONLY | O_DIRECTORY);
 	CHECK(d >= 0, "%s", strerror(errno));
@@ -252,6 +271,13 @@ sandboxed(void)
 	/* Signals only to itself. */
 	CHECK(kill(getpid(), 0) == 0, "%s", strerror(errno));
 	FAILS(kill(getppid(), 0), ECAPMODE);
+	/* No tracing, of another process or of itself. */
+	FAILS(ptrace(PT_ATTACH, other, NULL, 0), ECAPMODE);
+	FAILS(ptrace(PT_TRACE_ME, 0, NULL, 0), ECAPMODE);
+	errno = 0;
+	CHECK(clock_nanosleep(CLOCK_MONOTONIC, 0, &nap, NULL) != 0 &&
+	    errno == ECAPMODE, "%s (%d)", strerror(errno), errno);
+	(void)close(hold[1]);
 	/* Some sysctl nodes, not others. */
 	len = sizeof(ostype);
 	CHECK(sysctlbyname("kern.ostype", ostype, &len, NULL, 0) == 0,

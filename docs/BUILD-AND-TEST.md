@@ -61,7 +61,7 @@ cargo xtask run     --arch <a> [--release] [--ktest] [--cmdline "..."] [--smp N]
 cargo xtask test    [--tier unit|boot|stress|all] [--arch <a|all>] [--duration S] [--verbose]
 cargo xtask check                                        # rustfmt, clippy (host, loader, kernel), policy
 cargo xtask policy                                       # path-only dependencies, SPDX headers
-cargo xtask syscallgen [--src ../freebsd-src] [--check]  # regenerate lib/base/abi syscall tables
+cargo xtask syscallgen [--check] [--src DIR]             # regenerate lib/base/abi syscall tables (15.1)
 cargo xtask abi-check  [--arch <a|all>]                  # layouts vs FreeBSD headers, on the build server
 cargo xtask unsafe-report
 cargo xtask --remote <command> ...                       # run any command on the build server

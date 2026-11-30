@@ -57,6 +57,7 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
     if matches!(tier, Tier::Unit | Tier::All) {
         println!("== unit tests (host)");
         util::run(util::cargo().args(["test", "--quiet"]))?;
+        crate::syscalls::check()?;
     }
     if matches!(tier, Tier::Boot | Tier::All) && only.is_none() && jobs > 1 {
         let mut flags = Vec::new();
