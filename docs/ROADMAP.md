@@ -814,13 +814,19 @@ stock 15.1. Open:
       be credited with it alone. The x2APIC's write is now fenced as well (by reading only).
     - `vfs.root_mount_hold` was always empty (`feb26ffe`). It lists the holds now, and the shell
       boot case waits for it, so USB attach messages no longer split the output it expects.
-  - **Open: the ESP can be mounted twice.** AbyssBSD lets a mounted file system's device be mounted
-    again. The X870E harnesses did so with the ESP mounted on `/boot/efi`; stock's `fsck_msdosfs` found
-    12 lost cluster chains there (old copies of `PREVLOG.TXT` and `CMDLINE`; it listed no damage to
-    the live files). The "`fsck` clean" results, here and above, are of UFS. With the harnesses
-    writing through `/boot/efi`, a `p7` run added no lost chain, and the old ones were cleared. That
-    the second mount made them is likely, not reproduced on this machine. A fix (`EBUSY`) is on an
-    unmerged branch.
+  - **Open: damage on the X870E's ESP, cause not established.** Stock's `fsck_msdosfs` found 12 lost
+    cluster chains there: 11 hold old `PREVLOG.TXT` text, 1 an old `CMDLINE`; it listed no damage to
+    the live files. The four chains whose text has a boot date are from 11-25 to 11-29. The "`fsck`
+    clean" results, here and above, are of UFS; the ESP had not been checked. A `p7` run added no
+    chain, and the old ones were then cleared. That run shows no leak on every boot; it says little
+    about the cause, and it made no large boot log. Candidates, none reproduced here:
+    - **a second mount:** AbyssBSD lets a mounted file system's device be mounted again, and the
+      X870E harnesses did so with the ESP mounted on `/boot/efi` (they no longer do). A fix
+      (`EBUSY`) is on an unmerged branch; it may not be the fix for this damage. But only the loader
+      writes `PREVLOG.TXT`;
+    - **the loader's rewrite:** on each boot it has the firmware delete `PREVLOG.TXT` and create it
+      anew, and the lost copies (144-512 clusters) are much larger than the live one (43);
+    - something else, as AbyssBSD's `msdosfs` or a reset.
   - **Earlier on 2026-11-30, on `5c6b600f`** (CI passed whole, `fsx` and `fsck_ffs` passed, `p2` and
     `p4`-`p6` passed all components), before the fixes that followed:
   - **`kyua` on `5c6b600f`:** the four target areas meet ADR-0016 (98.6% to 99.3% of FreeBSD's passes, no
