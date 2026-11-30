@@ -813,8 +813,8 @@ stock 15.1. Open:
       be credited with it alone. The x2APIC's write is now fenced as well (by reading only).
     - `vfs.root_mount_hold` was always empty (`feb26ffe`). It lists the holds now, and the shell
       boot case waits for it, so USB attach messages no longer split the output it expects.
-  - **Damage on the X870E's ESP, carried past P10: cause found 2026-11-30, fixed in the loader and
-    tried on the machine; its installed loader is still the old one.** Stock's `fsck_msdosfs` had found 12 lost cluster
+  - **Damage on the X870E's ESP, carried past P10: cause found and
+    fixed 2026-11-30; the machine has the new loader.** Stock's `fsck_msdosfs` had found 12 lost cluster
     chains there, 11 of old `PREVLOG.TXT` text and 1 of an old `CMDLINE`. (The "`fsck` clean"
     results here and above are of UFS.) Two causes:
     - **The `CMDLINE` chain: a second mount** (the harnesses wrote it through one, with the ESP on
@@ -843,9 +843,12 @@ stock 15.1. Open:
       printed, and `fsck_msdosfs -n` found no lost cluster. Stock's check afterwards was clean.
     - **Not shown there:** the delete after a failed write (no write failed in the 26 boots with
       pieces or the 12 from an aligned copy); a host test covers it against a fake file only. The
-      test entry and files were removed. **The X870E's installed loader is still the old one, so
-      it can lose clusters again until it is replaced.** The Orange Pi's loader was updated before
-      this fix and writes each part in one call.
+      test entry and files were removed.
+    - **Installed** the same day as `EFI/BOOT/BOOTX64.EFI` (SHA-256 `78884a47…`), the old one
+      kept beside it as `BOOTX64.OLD` (`72ce2be6…`), both checked after a fresh mount and on the
+      raw partition. Its first boot through the usual entry saved the previous log (21,126 bytes)
+      and left no lost cluster. The Orange Pi's loader was updated before this fix and writes each
+      part in one call.
   - **Earlier on 2026-11-30, on `5c6b600f`** (CI passed whole, `fsx` and `fsck_ffs` passed, `p2` and
     `p4`-`p6` passed all components), before the fixes that followed:
   - **`kyua` on `5c6b600f`:** the four target areas meet ADR-0016 (98.6% to 99.3% of FreeBSD's passes, no
