@@ -388,7 +388,7 @@ impl Kms {
     ) -> Result<(), Errno> {
         let id = self.commit_id.fetch_add(1, Ordering::Relaxed);
         let touched = loop {
-            let guard = self.commit_lock.lock();
+            let guard = self.commit_lock.lock(s);
             let old = self.state.lock().clone();
             let (planes, modeset) = self.validate(&old, new, &flags)?;
             if flags.test_only {
@@ -450,7 +450,7 @@ impl Kms {
                     }
                 }
             }
-            self.program(&old, new, &planes, &modeset, flags.force, Some(s));
+            self.program(s, &old, new, &planes, &modeset, flags.force);
             *self.state.lock() = new.clone();
             {
                 let mut shown = self.shown.lock();
@@ -523,12 +523,12 @@ impl Kms {
     /// controllers (which latch), then encoders that start.
     fn program(
         &self,
+        s: &Sleepable,
         old: &State,
         new: &State,
         planes: &[(Visible, Option<Arc<crate::kms::Fb>>)],
         modeset: &[bool],
         force: Option<usize>,
-        s: Option<&Sleepable>,
     ) {
         let crtc_of = |id: Option<ObjId>| id.and_then(|id| self.crtc_index(id));
         let first_encoder = |k: usize| {
@@ -542,7 +542,7 @@ impl Kms {
             if let (Some(c), Some(e)) = (crtc_of(a.crtc), first_encoder(k)) {
                 let stops = b.crtc != a.crtc || !new.crtcs[c].active || modeset[c];
                 if old.crtcs[c].active && stops {
-                    e.hw.disable();
+                    e.hw.disable(s);
                 }
             }
         }
@@ -576,7 +576,7 @@ impl Kms {
                     old: &old.crtcs[i],
                     new: c,
                     modeset: modeset[i],
-                    s,
+                    s: Some(s),
                 });
             }
         }
@@ -587,7 +587,7 @@ impl Kms {
                 && (a.crtc != b.crtc || modeset[c])
                 && let Some(m) = &new.crtcs[c].mode
             {
-                e.hw.enable(c, m);
+                e.hw.enable(s, c, m);
             }
         }
     }
@@ -660,8 +660,8 @@ impl Kms {
     /// Tells the layers that show framebuffer `fb` that its contents
     /// changed (the dirty-framebuffer call: for hardware that does not
     /// scan the buffer by itself, this is when it reads it).
-    pub(crate) fn refresh(&self, fb: ObjId) {
-        let _guard = self.commit_lock.lock();
+    pub(crate) fn refresh(&self, s: &Sleepable, fb: ObjId) {
+        let _guard = self.commit_lock.lock(s);
         let st = self.state.lock().clone();
         let shown = self.shown.lock().clone();
         for (i, p) in st.planes.iter().enumerate() {

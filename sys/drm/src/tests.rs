@@ -728,14 +728,14 @@ impl EncoderHw for MockEncoder {
     fn kind(&self) -> u32 {
         DRM_MODE_ENCODER_TMDS
     }
-    fn enable(&self, crtc: usize, m: &Mode) {
+    fn enable(&self, _: &Sleepable, crtc: usize, m: &Mode) {
         self.0.lock().unwrap().push(std::format!(
             "enable crtc{crtc} {}x{}",
             m.hdisplay,
             m.vdisplay
         ));
     }
-    fn disable(&self) {
+    fn disable(&self, _: &Sleepable) {
         self.0.lock().unwrap().push("disable".into());
     }
 }

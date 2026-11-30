@@ -308,6 +308,10 @@ order), and the KMS device is revoked through its gate.
 - Commits may be **nonblocking**. They wait on their buffers' fences (`IN_FENCE_FD`), program the
   hardware at the next vblank, and signal `OUT_FENCE_PTR` and page-flip events.
 - **Events** (vblank, flip complete, `CRTC_SEQUENCE`) are read from the DRM file, as on Linux.
+- **The commit sleeps.** The hardware is programmed on the committing thread under a sleeping lock
+  (`drm commit`, level 240), so a controller or an encoder may ask firmware for clocks and resets:
+  `EncoderHw::enable` and `disable` take the thread's `Sleepable`, and `CrtcUpdate` carries it.
+  No spin lock is held over either. The vertical blanking handler never takes the commit lock.
 
 ### 7.4 Connectors, hotplug, and EDID
 
@@ -533,6 +537,11 @@ USB plus DP in both orientations, and USB only; powering the shared core in the 
 orientation first and the clock retried; the controller-side interface (prepare, init, power-state
 handshakes); the rate change (PLL1 bracket, per-rate values, lane selection by mode and orientation);
 drive levels with the table's filler cells; and `sky1_dp_tx::link::Phy` over it.
+
+Powering the core sleeps (clocks and resets go to firmware), so it has its own sleeping lock
+(`sky1 phy power`, level 245). The DisplayPort driver powers the core before it trains a link
+(specification 02 §2.5.9, steps 3 to 5). Link training calls the PHY through `link::Phy`, which
+carries no `Sleepable`: a rate change there refuses a core that is down and never powers it.
 
 Not built: the USB 3 side's use of the same core (shared-user accounting), the Type-C controller that
 supplies mode and orientation (`rts5453` exists for the PD side), the S5 orientation write and reset and

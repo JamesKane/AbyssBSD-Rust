@@ -6,6 +6,8 @@
 
 use alloc::vec::Vec;
 
+use sched::Sleepable;
+use sched::lock::{LockClass, Mutex};
 use sky1_dp_tx::dpcd::{Drive, Rate};
 use sky1_dp_tx::link::Phy;
 use sync::SpinLock;
@@ -25,18 +27,24 @@ pub trait Words32: Send + Sync {
     fn write(&self, offset: usize, v: u32);
 }
 
-/// What the PHY needs from the machine.
+/// The lock over the core's power sequence. It sleeps, because the
+/// sequence does: it is held above the clock and reset providers' locks
+/// (260 and up) and below the lock a display commit holds (240).
+static POWER: LockClass = LockClass::new("sky1 phy power", 245);
+
+/// What the PHY needs from the machine. The clock and reset operations
+/// may sleep on `s`; the others must not sleep.
 pub trait Platform: Send + Sync {
     /// Sets the plug orientation bit in the system controller (section
     /// 3.5.3); a platform that cannot reach it does nothing.
     fn set_orientation(&self, flipped: bool);
     /// Asserts the core and register-interface resets.
-    fn assert_resets(&self);
-    fn release_apb_reset(&self);
-    fn release_core_reset(&self);
+    fn assert_resets(&self, s: &Sleepable);
+    fn release_apb_reset(&self, s: &Sleepable);
+    fn release_core_reset(&self, s: &Sleepable);
     /// Enables the register clock; whether it came on.
-    fn pclk_enable(&self) -> bool;
-    fn pclk_disable(&self);
+    fn pclk_enable(&self, s: &Sleepable) -> bool;
+    fn pclk_disable(&self, s: &Sleepable);
     fn delay_us(&self, us: u64);
 }
 
@@ -49,6 +57,8 @@ pub enum Error {
     NotReady,
     /// The mode has no DisplayPort lanes.
     NoDisplayPort,
+    /// The core has not been powered up ([`Core::power_up`]).
+    Unpowered,
 }
 
 // The interface window (section 3.10.2).
@@ -99,6 +109,10 @@ struct CoreState {
 pub struct Core {
     regs: alloc::sync::Arc<dyn Regs16>,
     plat: alloc::sync::Arc<dyn Platform>,
+    /// One power sequence at a time. Taken before `s`, never under it.
+    sequence: Mutex<()>,
+    /// What the core is. Held only to read or change these fields, never
+    /// over a call to the platform, which may sleep.
     s: SpinLock<CoreState>,
 }
 
@@ -112,6 +126,7 @@ impl Core {
         Self {
             regs,
             plat,
+            sequence: Mutex::new(&POWER, ()),
             s: SpinLock::new(CoreState {
                 mode,
                 orient: Orientation::Normal,
@@ -122,21 +137,26 @@ impl Core {
         }
     }
 
-    fn power(&self, st: &mut CoreState) -> Result<(), Error> {
-        let key = (st.mode.dp_table(), st.orient);
-        if st.powered && st.table == Some(key) {
+    /// Brings the core to the table its mode and orientation want. The
+    /// caller holds `sequence`.
+    fn power(&self, s: &Sleepable) -> Result<(), Error> {
+        let (mode, orient, powered, table) = {
+            let st = self.s.lock();
+            (st.mode, st.orient, st.powered, st.table)
+        };
+        let key = (mode.dp_table(), orient);
+        if powered && table == Some(key) {
             return Ok(());
         }
-        if st.powered {
-            self.plat.assert_resets();
-            self.plat.pclk_disable();
+        if powered {
+            self.take_down(s);
         }
-        self.plat.set_orientation(st.orient == Orientation::Flipped);
+        self.plat.set_orientation(orient == Orientation::Flipped);
         self.plat.delay_us(10);
-        self.plat.assert_resets();
+        self.plat.assert_resets(s);
         let mut on = false;
         for _ in 0..10 {
-            if self.plat.pclk_enable() {
+            if self.plat.pclk_enable(s) {
                 on = true;
                 break;
             }
@@ -145,15 +165,28 @@ impl Core {
         if !on {
             return Err(Error::Clock);
         }
-        self.plat.release_apb_reset();
-        for (r, v) in tables::init_table(st.mode, st.orient) {
+        self.plat.release_apb_reset(s);
+        for (r, v) in tables::init_table(mode, orient) {
             self.regs.write(r, v);
         }
-        self.plat.release_core_reset();
+        self.plat.release_core_reset(s);
+        let mut st = self.s.lock();
         st.powered = true;
         st.table = Some(key);
         st.epoch += 1;
         Ok(())
+    }
+
+    /// Marks the core unpowered, then resets it and stops its clock. The
+    /// caller holds `sequence`.
+    fn take_down(&self, s: &Sleepable) {
+        {
+            let mut st = self.s.lock();
+            st.powered = false;
+            st.table = None;
+        }
+        self.plat.assert_resets(s);
+        self.plat.pclk_disable(s);
     }
 
     /// Brings the core up with the table for the mode and orientation, if
@@ -164,9 +197,9 @@ impl Core {
     /// # Errors
     ///
     /// [`Error::Clock`] when the register clock does not start.
-    pub fn power_up(&self) -> Result<(), Error> {
-        let mut st = self.s.lock();
-        self.power(&mut st)
+    pub fn power_up(&self, s: &Sleepable) -> Result<(), Error> {
+        let _one = self.sequence.lock(s);
+        self.power(s)
     }
 
     /// Records a new mode or orientation (from the Type-C controller). A
@@ -175,25 +208,33 @@ impl Core {
     /// # Errors
     ///
     /// As [`Core::power_up`].
-    pub fn update(&self, mode: Mode, orient: Orientation) -> Result<(), Error> {
-        let mut st = self.s.lock();
-        st.mode = mode;
-        st.orient = orient;
-        if st.powered && st.table != Some((mode.dp_table(), orient)) {
-            self.power(&mut st)?;
+    pub fn update(&self, s: &Sleepable, mode: Mode, orient: Orientation) -> Result<(), Error> {
+        let _one = self.sequence.lock(s);
+        let stale = {
+            let mut st = self.s.lock();
+            st.mode = mode;
+            st.orient = orient;
+            st.powered && st.table != Some((mode.dp_table(), orient))
+        };
+        if stale {
+            self.power(s)?;
         }
         Ok(())
     }
 
     /// Powers the core down, for when no user is left.
-    pub fn power_down(&self) {
-        let mut st = self.s.lock();
-        if st.powered {
-            self.plat.assert_resets();
-            self.plat.pclk_disable();
+    pub fn power_down(&self, s: &Sleepable) {
+        let _one = self.sequence.lock(s);
+        let powered = self.s.lock().powered;
+        if powered {
+            self.take_down(s);
         }
-        st.powered = false;
-        st.table = None;
+    }
+
+    /// Whether the core is up, its table written.
+    #[must_use]
+    pub fn powered(&self) -> bool {
+        self.s.lock().powered
     }
 
     fn snapshot(&self) -> (Mode, Orientation, u32) {
@@ -294,8 +335,8 @@ impl UsbDpPhy {
     /// # Errors
     ///
     /// As [`Core::power_up`].
-    pub fn update(&self, mode: Mode, orient: Orientation) -> Result<(), Error> {
-        self.core.update(mode, orient)
+    pub fn update(&self, s: &Sleepable, mode: Mode, orient: Orientation) -> Result<(), Error> {
+        self.core.update(s, mode, orient)
     }
 
     /// Powers the core (see [`Core::power_up`]).
@@ -303,13 +344,13 @@ impl UsbDpPhy {
     /// # Errors
     ///
     /// [`Error::Clock`].
-    pub fn power_up(&self) -> Result<(), Error> {
-        self.core.power_up()
+    pub fn power_up(&self, s: &Sleepable) -> Result<(), Error> {
+        self.core.power_up(s)
     }
 
     /// Powers the core down (see [`Core::power_down`]).
-    pub fn power_down(&self) {
-        self.core.power_down();
+    pub fn power_down(&self, s: &Sleepable) {
+        self.core.power_down(s);
         let mut st = self.s.lock();
         st.iface_up = false;
         st.link = None;
@@ -353,7 +394,6 @@ impl UsbDpPhy {
         if self.core.mode().dp_lanes() == 0 {
             return Err(Error::NoDisplayPort);
         }
-        self.core.power_up()?;
         st.epoch = self.core.snapshot().2;
         let i = &*self.iface;
         i.write(PHY_LANE_RSTN, 0xF);
@@ -375,13 +415,19 @@ impl UsbDpPhy {
     }
 
     /// Changes the link rate (section 3.8.3), bringing the interface up
-    /// first if it is not.
+    /// first if it is not. The core must already be up
+    /// ([`UsbDpPhy::power_up`]): this is called from link training, under
+    /// a spin lock, where the core's power sequence could not sleep.
     ///
     /// # Errors
     ///
-    /// [`Error`] when the PHY or its interface does not come up.
+    /// [`Error::Unpowered`] if the core is down; otherwise [`Error`] when
+    /// the PHY or its interface does not come up.
     pub fn set_rate(&self, rate: Rate, lanes: u8) -> Result<(), Error> {
         let mut st = self.s.lock();
+        if !self.core.powered() {
+            return Err(Error::Unpowered);
+        }
         // A core initialised since the interface came up has lost it.
         if st.iface_up && st.epoch != self.core.snapshot().2 {
             st.iface_up = false;

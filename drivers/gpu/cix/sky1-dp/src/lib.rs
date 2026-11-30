@@ -18,7 +18,7 @@
 //! again (a compositor that polls connectors sees the change).
 
 #![no_std]
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 #[cfg(test)]
@@ -179,30 +179,37 @@ struct Link {
     sink_bpc: SpinLock<u32>,
 }
 
-/// The thread an encoder operation runs on: a commit, which may sleep.
-#[allow(unsafe_code)]
-fn thread() -> Sleepable {
-    // SAFETY: encoders are enabled and disabled from the commit path, on
-    // the requesting thread; never from an interrupt.
-    unsafe { Sleepable::assume() }
-}
-
 impl Link {
     /// Resets the block and the PHY interface and sets the transmitter up
     /// again (section 2.1), for a link that cannot be kept.
-    fn reinit(&self) {
-        let s = thread();
+    fn reinit(&self, s: &Sleepable) {
         let mut r = self.reset.lock().take();
         if let Some(h) = r.as_mut() {
-            let _ = h.pulse(&s, bus::provider::Micros(20));
+            let _ = h.pulse(s, bus::provider::Micros(20));
         }
         *self.reset.lock() = r;
         bus::manager().delay_us(100);
         self.dptx.forget_link();
         // The PHY core starts from nothing, with the table.
-        self.phy.power_down();
+        self.phy.power_down(s);
         self.phy.prepare();
         self.dptx.host_init(self.apb_mhz);
+    }
+
+    /// Powers the PHY and brings the link up for `m`. The PHY's core is
+    /// powered first (section 2.5.9, steps 3 to 5), here, where the
+    /// thread may sleep; link training then only sets rates and levels.
+    fn link_up(
+        &self,
+        s: &Sleepable,
+        m: &Mode,
+        bpc: u32,
+    ) -> Result<sky1_dp_tx::dptx::Up, sky1_dp_tx::dptx::Error> {
+        if let Err(e) = self.phy.power_up(s) {
+            // Training then fails on lanes that never become ready.
+            bus::manager().log(format_args!("sky1_dp: the PHY did not power up: {e:?}"));
+        }
+        self.dptx.link_up(m, bpc)
     }
 
     /// Reads the sink: capabilities, then the monitor's data. Whether a
@@ -243,7 +250,7 @@ impl EncoderHw for Encoder {
         DRM_MODE_ENCODER_TMDS
     }
 
-    fn enable(&self, _crtc: usize, mode: &Mode) {
+    fn enable(&self, s: &Sleepable, _crtc: usize, mode: &Mode) {
         let l = &*self.0;
         let bpc = *l.sink_bpc.lock();
         let m = *mode;
@@ -251,24 +258,23 @@ impl EncoderHw for Encoder {
             if l.dptx.stream_matches(&m) {
                 // The display is showing this already: join its video
                 // clock and leave everything as it is.
-                let s = thread();
                 let mut c = l.vid_clk0.lock().take();
                 if let Some(h) = c.as_mut() {
-                    let _ = h.enable(&s);
+                    let _ = h.enable(s);
                 }
                 *l.vid_clk0.lock() = c;
                 l.dptx.keep_stream();
                 return;
             }
-            l.reinit();
+            l.reinit(s);
         } else if l.reinit_next.swap(false, Ordering::AcqRel) {
-            l.reinit();
+            l.reinit(s);
         }
         // A sink just woken after the last link was shut down can refuse
         // (NACK) the first requests (seen on the board between two
         // modes): try again after a pause, and once more from a full
         // re-initialisation of the host side.
-        let mut tried = l.dptx.link_up(&m, bpc);
+        let mut tried = l.link_up(s, &m, bpc);
         for attempt in 0..2 {
             let Err(e) = &tried else { break };
             let (hpd, status) = l.dptx.aux_snapshot();
@@ -277,9 +283,9 @@ impl EncoderHw for Encoder {
             ));
             bus::manager().delay_us(100_000);
             if attempt == 1 {
-                l.reinit();
+                l.reinit(s);
             }
-            tried = l.dptx.link_up(&m, bpc);
+            tried = l.link_up(s, &m, bpc);
         }
         let up = match tried {
             Ok(up) => up,
@@ -295,10 +301,9 @@ impl EncoderHw for Encoder {
             "sky1_dp: link up, {:?} x{}, {} bits a component",
             up.trained.link.rate, up.trained.link.lanes, up.bpc
         ));
-        let s = thread();
         let mut c = l.vid_clk0.lock().take();
         if let Some(h) = c.as_mut() {
-            let _ = h.enable(&s);
+            let _ = h.enable(s);
         }
         *l.vid_clk0.lock() = c;
         if let Some(a) = &l.adapter {
@@ -309,13 +314,12 @@ impl EncoderHw for Encoder {
         }
     }
 
-    fn disable(&self) {
+    fn disable(&self, s: &Sleepable) {
         let l = &*self.0;
         l.dptx.stream_off();
-        let s = thread();
         let mut c = l.vid_clk0.lock().take();
         if let Some(h) = c.as_mut() {
-            let _ = h.disable(&s);
+            let _ = h.disable(s);
         }
         *l.vid_clk0.lock() = c;
         l.dptx.link_down();

@@ -14,6 +14,7 @@ use abi::drm::*;
 use abi::errno::Errno;
 use drm_fourcc::{FbError, FbRequest, Fourcc, MOD_LINEAR, Modifier, check_fb};
 use kms_check::{Mode, ObjId};
+use sched::Sleepable;
 
 use crate::UserMemory;
 use crate::card::{Open, client};
@@ -428,13 +429,13 @@ pub(crate) fn add_fb2(f: &Open, a: &mut DrmModeFbCmd2) -> Result<usize, Errno> {
 
 /// `DIRTYFB`: the buffer under a framebuffer changed. Clip rectangles
 /// are accepted and the whole framebuffer is refreshed.
-pub(crate) fn dirty_fb(f: &Open, a: &mut DrmModeFbDirtyCmd) -> Result<usize, Errno> {
+pub(crate) fn dirty_fb(f: &Open, s: &Sleepable, a: &mut DrmModeFbDirtyCmd) -> Result<usize, Errno> {
     let k = kms_of(f)?;
     if a.flags & !DRM_MODE_FB_DIRTY_FLAGS != 0 || a.num_clips > DRM_MODE_FB_DIRTY_MAX_CLIPS {
         return Err(Errno::EINVAL);
     }
     let fb = k.fb(ObjId(a.fb_id)).ok_or(Errno::ENOENT)?;
-    k.refresh(fb.id);
+    k.refresh(s, fb.id);
     Ok(0)
 }
 

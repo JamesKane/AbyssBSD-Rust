@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::vec;
 
+use sched::Sleepable;
 use sky1_dp_tx::dpcd::{Drive, Rate};
 use sky1_dp_tx::link::Phy;
 
@@ -101,16 +102,16 @@ impl Platform for P {
     fn set_orientation(&self, flipped: bool) {
         self.0.note(format!("orientation {}", u8::from(flipped)));
     }
-    fn assert_resets(&self) {
+    fn assert_resets(&self, _: &Sleepable) {
         self.0.note("assert".into());
     }
-    fn release_apb_reset(&self) {
+    fn release_apb_reset(&self, _: &Sleepable) {
         self.0.note("apb".into());
     }
-    fn release_core_reset(&self) {
+    fn release_core_reset(&self, _: &Sleepable) {
         self.0.note("core".into());
     }
-    fn pclk_enable(&self) -> bool {
+    fn pclk_enable(&self, _: &Sleepable) -> bool {
         self.0.pclk_calls.fetch_add(1, Ordering::SeqCst);
         if self.0.pclk_failures.load(Ordering::SeqCst) > 0 {
             self.0.pclk_failures.fetch_sub(1, Ordering::SeqCst);
@@ -119,10 +120,16 @@ impl Platform for P {
         self.0.note("pclk".into());
         true
     }
-    fn pclk_disable(&self) {
+    fn pclk_disable(&self, _: &Sleepable) {
         self.0.note("pclk off".into());
     }
     fn delay_us(&self, _: u64) {}
+}
+
+#[allow(unsafe_code)]
+fn s() -> Sleepable {
+    // SAFETY: host tests run on a thread that may block.
+    unsafe { Sleepable::assume() }
 }
 
 fn rig(mode: Mode) -> (Arc<World>, UsbDpPhy) {
@@ -217,8 +224,9 @@ fn drive_levels_use_the_filler_cells_for_what_the_standard_forbids() {
 #[test]
 fn power_up_orders_orientation_resets_clock_table_core() {
     let (w, phy) = rig(Mode::DpOnly);
-    phy.update(Mode::DpOnly, Orientation::Flipped).unwrap();
-    phy.power_up().unwrap();
+    phy.update(&s(), Mode::DpOnly, Orientation::Flipped)
+        .unwrap();
+    phy.power_up(&s()).unwrap();
     let pos = |s: &str| w.position(s).expect("a step the sequence needs");
     assert!(pos("orientation 1") < pos("assert"));
     assert!(pos("assert") < pos("pclk"));
@@ -226,7 +234,7 @@ fn power_up_orders_orientation_resets_clock_table_core() {
     assert!(pos("apb") < pos("table done"));
     assert!(pos("table done") < pos("core"));
     // Powering again changes nothing.
-    phy.power_up().unwrap();
+    phy.power_up(&s()).unwrap();
     assert_eq!(w.count("core"), 1);
 }
 
@@ -234,17 +242,18 @@ fn power_up_orders_orientation_resets_clock_table_core() {
 fn the_register_clock_is_retried_and_may_never_start() {
     let (w, phy) = rig(Mode::DpOnly);
     w.pclk_failures.store(3, Ordering::SeqCst);
-    phy.power_up().unwrap();
+    phy.power_up(&s()).unwrap();
     assert_eq!(w.pclk_calls.load(Ordering::SeqCst), 4);
     let (w, phy) = rig(Mode::DpOnly);
     w.pclk_failures.store(100, Ordering::SeqCst);
-    assert_eq!(phy.power_up(), Err(Error::Clock));
+    assert_eq!(phy.power_up(&s()), Err(Error::Clock));
     assert_eq!(w.pclk_calls.load(Ordering::SeqCst), 10);
 }
 
 #[test]
 fn a_rate_change_brackets_the_pll_and_sets_the_values() {
     let (w, phy) = rig(Mode::DpOnly);
+    phy.power_up(&s()).unwrap();
     phy.set_rate(Rate::Hbr2, 4).unwrap();
     assert_eq!(w.reg(tables::PLL1_INTDIV), 0x01C2);
     assert_eq!(w.reg(tables::PDIAG_PLL1_CLK_SEL), 0x0301);
@@ -271,6 +280,7 @@ fn a_rate_change_brackets_the_pll_and_sets_the_values() {
 #[test]
 fn each_rate_has_its_own_values_and_the_fast_one_its_extras() {
     let (w, phy) = rig(Mode::DpOnly);
+    phy.power_up(&s()).unwrap();
     phy.set_rate(Rate::Rbr, 4).unwrap();
     assert_eq!(w.reg(tables::PLL1_INTDIV), 0x0195);
     assert_eq!(w.reg(tables::PDIAG_PLL1_CLK_SEL), 0x0F01);
@@ -291,7 +301,8 @@ fn each_rate_has_its_own_values_and_the_fast_one_its_extras() {
 #[test]
 fn a_one_lane_link_on_a_flipped_cable_programs_only_its_lane() {
     let (w, phy) = rig(Mode::UsbDp);
-    phy.update(Mode::UsbDp, Orientation::Flipped).unwrap();
+    phy.update(&s(), Mode::UsbDp, Orientation::Flipped).unwrap();
+    phy.power_up(&s()).unwrap();
     phy.set_rate(Rate::Hbr, 1).unwrap();
     assert_eq!(w.reg(lane(tables::XCVR_DIAG_HSCLK_DIV, 1)), 1);
     // Lane 0 of the pair keeps the table's value (0), and so do the USB
@@ -302,6 +313,7 @@ fn a_one_lane_link_on_a_flipped_cable_programs_only_its_lane() {
 #[test]
 fn drive_levels_are_written_on_the_lanes_in_use_with_the_hold_bit() {
     let (w, phy) = rig(Mode::DpOnly);
+    phy.power_up(&s()).unwrap();
     phy.set_rate(Rate::Hbr2, 2).unwrap();
     let got = phy.set_levels(Drive {
         swing: 2,
@@ -329,6 +341,7 @@ fn drive_levels_are_written_on_the_lanes_in_use_with_the_hold_bit() {
 #[test]
 fn a_mode_without_displayport_cannot_be_used_for_it() {
     let (_, phy) = rig(Mode::UsbOnly);
+    phy.power_up(&s()).unwrap();
     assert_eq!(phy.set_rate(Rate::Hbr, 2), Err(Error::NoDisplayPort));
     assert_eq!(phy.lanes(), 0);
 }
@@ -342,15 +355,16 @@ fn the_phy_reports_its_lane_count_to_the_controller() {
 #[test]
 fn a_new_orientation_reinitialises_a_powered_phy_but_not_an_unchanged_one() {
     let (w, phy) = rig(Mode::UsbDp);
-    phy.power_up().unwrap();
+    phy.power_up(&s()).unwrap();
     assert_eq!(w.count("core"), 1);
-    phy.update(Mode::UsbDp, Orientation::Normal).unwrap();
+    phy.update(&s(), Mode::UsbDp, Orientation::Normal).unwrap();
     assert_eq!(w.count("core"), 1);
-    phy.update(Mode::UsbDp, Orientation::Flipped).unwrap();
+    phy.update(&s(), Mode::UsbDp, Orientation::Flipped).unwrap();
     assert_eq!(w.count("core"), 2);
     assert!(w.position("orientation 1").is_some());
     // Going on to DP only changes the table too.
-    phy.update(Mode::DpOnly, Orientation::Flipped).unwrap();
+    phy.update(&s(), Mode::DpOnly, Orientation::Flipped)
+        .unwrap();
     assert_eq!(w.count("core"), 3);
     // The link must be set again afterwards.
     assert!(phy.active_lanes().is_empty());
@@ -374,6 +388,7 @@ fn the_interface_prepare_sequence() {
 #[test]
 fn link_off_and_power_down() {
     let (w, phy) = rig(Mode::DpOnly);
+    phy.power_up(&s()).unwrap();
     phy.set_rate(Rate::Hbr, 4).unwrap();
     phy.link_off();
     {
@@ -381,9 +396,37 @@ fn link_off_and_power_down() {
         assert_eq!((i[&0x50], i[&0x4C], i[&0x68], i[&0x5C]), (0, 0, 0, 1));
     }
     assert!(phy.active_lanes().is_empty());
-    phy.power_down();
+    phy.power_down(&s());
     assert!(w.position("pclk off").is_some());
     // Up again from nothing.
-    phy.power_up().unwrap();
+    phy.power_up(&s()).unwrap();
     assert_eq!(w.count("core"), 2);
+}
+
+/// Powering the core may sleep, and a rate is set from link training,
+/// where it cannot: the rate change never powers the core itself.
+#[test]
+fn a_rate_is_not_set_on_an_unpowered_core() {
+    let (w, phy) = rig(Mode::DpOnly);
+    assert_eq!(phy.set_rate(Rate::Hbr, 4), Err(Error::Unpowered));
+    assert_eq!(w.pclk_calls.load(Ordering::SeqCst), 0);
+    // Nor after the core has been taken down under a live interface.
+    phy.power_up(&s()).unwrap();
+    phy.set_rate(Rate::Hbr, 4).unwrap();
+    phy.power_down(&s());
+    assert_eq!(phy.set_rate(Rate::Hbr, 4), Err(Error::Unpowered));
+}
+
+/// A clock that never starts leaves the core marked down, also when it
+/// was up before the table changed.
+#[test]
+fn a_failed_reinitialisation_leaves_the_core_down() {
+    let (w, phy) = rig(Mode::UsbDp);
+    phy.power_up(&s()).unwrap();
+    w.pclk_failures.store(100, Ordering::SeqCst);
+    assert_eq!(
+        phy.update(&s(), Mode::DpOnly, Orientation::Normal),
+        Err(Error::Clock)
+    );
+    assert!(!phy.core().powered());
 }

@@ -74,23 +74,13 @@ struct Machine {
     region: Option<RegionHandle>,
 }
 
-/// The thread a PHY operation runs on. The operations are the
-/// DisplayPort driver's: its bring-up and training, and the
-/// orientation update of a Type-C event, all on threads that may sleep.
-#[allow(unsafe_code)]
-fn thread() -> Sleepable {
-    // SAFETY: see above; the PHY is never touched from an interrupt
-    // filter.
-    unsafe { Sleepable::assume() }
-}
-
 impl Machine {
-    fn with<T, R>(
-        cell: &SpinLock<Option<T>>,
-        f: impl FnOnce(&mut T, &Sleepable) -> R,
-    ) -> Option<R> {
+    /// Runs `f`, which may sleep, on a handle taken out of its cell, so
+    /// that no spin lock is held over it. The core's power sequence, one
+    /// at a time, is the only caller, so the handle is there to take.
+    fn with<T, R>(cell: &SpinLock<Option<T>>, f: impl FnOnce(&mut T) -> R) -> Option<R> {
         let mut taken = cell.lock().take()?;
-        let r = f(&mut taken, &thread());
+        let r = f(&mut taken);
         *cell.lock() = Some(taken);
         Some(r)
     }
@@ -104,33 +94,33 @@ impl Platform for Machine {
         let _ = lease.update(ORIENTATION_OFFSET, bit, if flipped { bit } else { 0 });
     }
 
-    fn assert_resets(&self) {
-        Self::with(&self.reset, |r, s| {
+    fn assert_resets(&self, s: &Sleepable) {
+        Self::with(&self.reset, |r| {
             let _ = r.assert(s);
         });
-        Self::with(&self.preset, |r, s| {
+        Self::with(&self.preset, |r| {
             let _ = r.assert(s);
         });
     }
 
-    fn release_apb_reset(&self) {
-        Self::with(&self.preset, |r, s| {
+    fn release_apb_reset(&self, s: &Sleepable) {
+        Self::with(&self.preset, |r| {
             let _ = r.deassert(s);
         });
     }
 
-    fn release_core_reset(&self) {
-        Self::with(&self.reset, |r, s| {
+    fn release_core_reset(&self, s: &Sleepable) {
+        Self::with(&self.reset, |r| {
             let _ = r.deassert(s);
         });
     }
 
-    fn pclk_enable(&self) -> bool {
-        Self::with(&self.pclk, |c, s| c.enable(s).is_ok()).unwrap_or(false)
+    fn pclk_enable(&self, s: &Sleepable) -> bool {
+        Self::with(&self.pclk, |c| c.enable(s).is_ok()).unwrap_or(false)
     }
 
-    fn pclk_disable(&self) {
-        Self::with(&self.pclk, |c, s| {
+    fn pclk_disable(&self, s: &Sleepable) {
+        Self::with(&self.pclk, |c| {
             let _ = c.disable(s);
         });
     }
@@ -194,9 +184,9 @@ impl Driver for UsbDpPhyDevice {
         Ok(())
     }
 
-    fn stop(&self, _: &mut StopCx<'_>, _: StopReason) {
+    fn stop(&self, cx: &mut StopCx<'_>, _: StopReason) {
         registry::withdraw(self.unit);
-        self.shared.core.power_down();
+        self.shared.core.power_down(cx.sleepable());
     }
 }
 

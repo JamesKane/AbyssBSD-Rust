@@ -10,7 +10,10 @@
 //! and the eDP PHY of unit 2 (section 04).
 
 #![no_std]
-#![deny(unsafe_code)]
+// The tests make a `Sleepable` for the host; the driver has no unsafe
+// code.
+#![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(test, deny(unsafe_code))]
 
 extern crate alloc;
 #[cfg(test)]
