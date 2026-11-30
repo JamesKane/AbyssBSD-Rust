@@ -28,6 +28,12 @@ const DEV_BSIZE: u64 = 512;
 
 /// What a caller's page cache takes on in place of the disk when
 /// [`Ufs::balloc_new`] gives a file space.
+///
+/// The caller applies it **whether or not the call that filled it
+/// succeeded**: a call can grow the file's old last fragment, into a new
+/// place, and then find no space for the block it was asked for. The inode
+/// has the grown block from then on, and a later call says nothing more of
+/// it (FreeBSD's `ffs_realloccg` moves the buffer then and there).
 #[derive(Debug, Default)]
 pub struct NewSpace {
     /// File byte ranges of new blocks, which read as zeros.

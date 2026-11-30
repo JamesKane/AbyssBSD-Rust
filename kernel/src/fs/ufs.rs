@@ -1376,13 +1376,18 @@ impl Node for UfsNode {
                         false,
                     ),
                 };
+                // What it gave, grew and moved is the file's now, though it
+                // then failed: out of space for the last block, say, with the
+                // old one already grown into a new place. Dropped, that
+                // block's pages would never be carried over or zeroed, and a
+                // retry would find it grown and say nothing of it.
+                if let Some(o) = &self.object {
+                    // Written though the call failed: its pointers moved.
+                    st.dirty |= !new.moved.is_empty();
+                    apply_new_space(s, &shared, o, &st.ip, &new)?;
+                }
                 match r {
-                    Ok(()) => {
-                        if let Some(o) = &self.object {
-                            apply_new_space(s, &shared, o, &st.ip, &new)?;
-                        }
-                        break;
-                    }
+                    Ok(()) => break,
                     Err(ufs::Error::NoSpace) if attempt == 0 => attempt += 1,
                     Err(e) => return Err(errno(e)),
                 }
@@ -1814,6 +1819,7 @@ impl vfs::RegularNode for UfsNode {
         // free some, it waits for that and tries again; still out, the
         // write is short.
         for attempt in 0..2 {
+            let mut failed = None;
             let mut st = self.cell.lock(s);
             st.data_gen = st.data_gen.wrapping_add(1);
             old_size = st.ip.size;
@@ -1842,7 +1848,7 @@ impl vfs::RegularNode for UfsNode {
                         break;
                     }
                     if at == offset {
-                        return Err(errno(e));
+                        failed = Some(errno(e));
                     }
                     break;
                 }
@@ -1855,15 +1861,24 @@ impl vfs::RegularNode for UfsNode {
             // fragments did, zeros past it, and are written to the new
             // place later (FreeBSD moves the buffer). Those not in memory
             // are read from the old place now, which nothing can take
-            // while the summary is held.
-            for m in &new.moved {
-                carry_moved(s, &shared, &object, m)?;
+            // while the summary is held. Once each: after another
+            // attempt's wait the old place may be some other file's
+            // (unlike the new blocks' ranges, which build up).
+            for m in core::mem::take(&mut new.moved) {
+                carry_moved(s, &shared, &object, &m)?;
             }
             // New blocks read as zeros from now on: until the copy below
             // is in, fills and read-ahead see them as holes, so none reads
             // the unwritten disk under them.
             st.unwritten.clone_from(&new.zeroed);
             self.cell.publish(&st);
+            // Only now: a failed call may still have grown the old
+            // fragment into a new place.
+            if let Some(e) = failed {
+                apply_new_space(s, &shared, &object, &st.ip, &new)?;
+                st.unwritten.clear();
+                return Err(e);
+            }
             reach = at;
             if !full {
                 break;

@@ -780,9 +780,11 @@ stock 15.1. Open:
   `fsck_ffs` on the media NVMe; the device tree against FreeBSD's `devinfo`, each difference fixed or
   recorded in compat-deviations; every suite so far within 2% of FreeBSD on the machine, P7's over its
   physical NIC (`p3` and `syscall` as [ADR-0028](adr/0028-x870e-p10-exit-syscall-and-p3.md) decides).
-- **Exit status (2026-11-29). Not closed: CI fails.** The final kernel is that of `27b58b6`
-  (`/boot/kernel/kernel` sha256 `a061f574…`); entries below that name an earlier one were measured on it.
-  - **Final runs on the X870E, on the final kernel:** `p2` all 10 components pass, geometric mean 0.596
+- **Exit status (2026-11-29). Not closed: CI fails.** The day's runs below were on the kernel of
+  `27b58b6` (`a061f574…`) unless they name another. The UFS fix below changed the kernel since: the
+  performance runs, the NVMe `fsx` (repeated on the fix, passing) and stock's `fsck_ffs` are to be redone
+  on the final kernel, once CI's other failures are settled.
+  - **Runs on the X870E, on `a061f574…`:** `p2` all 10 components pass, geometric mean 0.596
     (clocks not measured); `p4`-`p7` all 16 pass, `syscall` 0.967 (`getpid` 62.5, 65.2 and 59.2 ns against
     stock's 64.6, 64.1 and 71.0), clocks measured; `fsx` on the NVMe as below, 12 runs, passed; stock's
     `fsck_ffs` found the scratch partition and the root clean, and stock mounted the root
@@ -790,10 +792,23 @@ stock 15.1. Open:
   - **CI (`test --tier all` on the build server, `f8d0d9c`): fails** (it last ran at `exit/p8`, 2026-11-10).
     The unit tier passes after a fix (`drm`'s tests shared their mock kernel; 43 of 200 parallel runs
     failed). In the boot tier three cases failed; their logs were kept outside the tree.
-    - **`fsx` read stale data on UFS with soft updates** (`ufs_soft_updates_survive_fsck`, `x86_64`): a
-      mapped read found old bytes where zeros belong (offset `0xd845`), after truncations and writes that
-      left holes. Seen once, on `8cd60a5` (the day's starting commit), in 14 runs of the case there; not in
-      7 on `f8d0d9c`. **Open, the most serious.** Today's `fsx` runs on the machine's NVMe did not see it.
+    - **`fsx` read stale data on UFS** (`ufs_soft_updates_survive_fsck`, `x86_64`): a mapped read found old
+      bytes where zeros belong. Seen once in CI's runs. **Found and fixed 2026-11-29.** The kernel's
+      `ftruncate` and `write` drop what `lib/ufs`'s allocator gave (`NewSpace`) when the call then fails,
+      and `write` also returned before applying it. A call grows the file's old last fragment (into a new
+      place, often) and can then find no space for the new last block; the kernel waits for soft updates to
+      free some and tries again, and the second try, finding the block grown, says nothing of it. So the
+      block's pages were never carried to the new place or zeroed: what the disk held there, another file's
+      or an earlier life's bytes, read back as the file's, and file data could be lost. Any file system
+      short of space could do it, with soft updates or without. Since 2026-11-26 (`truncate_new`, 4569af8)
+      for `ftruncate`; `write` had the same early return. Both now apply it whether or not the call
+      succeeded (as `ffs_realloccg` moves the buffer then and there), and `write` carries each moved
+      fragment once. Reproduced on the X870E with `fsx`'s seed 3 on a 32 MiB file system beside a `sync(2)`
+      loop (runs of 90-150 s): all 16 runs on unfixed kernels without added checks failed, and all 11 on
+      fixed ones passed (2,155 replays on the first fixed build, 1,839 on the committed one). A boot test
+      (`ufs_workload`) now grows a file by `ftruncate` with one block free, and fails without the fix. Its
+      `write` half passes with the old `write` too: **the `write` change is by reading only** (the path
+      needs the second try to grow the fragment and then fail).
     - `x86_64`: `tests/user/aio.c`'s `lio_listio(LIO_NOWAIT)` check (no `EVFILT_LIO` event, or not the
       group's). Confirmed in 3 of 7 runs on `f8d0d9c` (a fourth failed at the same assertion, its test not
       kept). On `8cd60a5`, one such failure in 14 whose test was not kept: whether its rate changed is open.
