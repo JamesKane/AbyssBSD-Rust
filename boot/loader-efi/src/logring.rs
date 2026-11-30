@@ -7,9 +7,14 @@
 //! reformatted for this boot. For a new ring the loader picks the lowest
 //! free memory above 16 MiB: firmware allocates top-down, so low memory is
 //! the least likely to be reused before the loader runs again.
+//!
+//! Each boot also writes what it found to `EFI/ABYSS/LOGRING.TXT`: on a
+//! machine without a serial port, that is where to learn why no previous
+//! log was saved. It is a file of its own, so a boot that finds nothing
+//! does not replace a log an earlier boot saved.
 
 use addr::{PhysAddr, PhysRange};
-use efi::{File, Guid, Mode, SystemTable};
+use efi::{File, Guid, Mode, Status, SystemTable};
 use logring::Ring;
 
 use crate::tracked;
@@ -20,14 +25,25 @@ const VARIABLE: [u16; 13] = efi::ucs2("AbyssLogRing");
 const SIZE: usize = 256 * 1024;
 const PAGES: usize = SIZE / 4096;
 const SAVE_PATH: &str = "EFI/ABYSS/PREVLOG.TXT";
+const REPORT_PATH: &str = "EFI/ABYSS/LOGRING.TXT";
+/// How much of memory that holds no ring the report shows.
+const SHOWN: usize = 40;
 
-/// What happened, for the loader's console.
+/// What became of the previous boot's log.
 #[derive(Debug)]
 pub(crate) enum Outcome {
     /// The previous boot's log was saved.
     Recovered(u64),
-    /// No usable previous ring; a fresh one is in place.
-    Fresh,
+    /// No variable names a previous ring.
+    NoVariable,
+    /// The firmware would not give back the previous ring's memory.
+    Refused(u64, Status),
+    /// The previous ring's memory holds no ring now: its first bytes.
+    NotARing(u64, [u8; SHOWN]),
+    /// The previous ring held nothing.
+    Empty,
+    /// The previous log could not be written to the ESP.
+    NotSaved,
 }
 
 impl core::fmt::Display for Outcome {
@@ -37,7 +53,16 @@ impl core::fmt::Display for Outcome {
                 f,
                 "saved {n} bytes of the previous boot's log to {SAVE_PATH}"
             ),
-            Self::Fresh => f.write_str("no previous log"),
+            Self::NoVariable => f.write_str("no previous log: no variable names a ring"),
+            Self::Refused(at, why) => {
+                write!(f, "no previous log: the firmware kept {at:#x} ({why:?})")
+            }
+            Self::NotARing(at, bytes) => {
+                write!(f, "no previous log: no ring at {at:#x}, which begins")?;
+                bytes.iter().try_for_each(|b| write!(f, " {b:02x}"))
+            }
+            Self::Empty => f.write_str("no previous log: the ring was empty"),
+            Self::NotSaved => f.write_str("the previous log could not be saved"),
         }
     }
 }
@@ -52,28 +77,21 @@ pub(crate) fn setup(st: &SystemTable, root: &File<'_>) -> Option<(bootproto::Log
         .map(|_| u64::from_le_bytes(var))
         .filter(|a| a % 4096 == 0 && *a != 0);
 
-    if let Some(addr) = previous
-        && tracked::log_ring(st, Some(addr), PAGES).is_ok()
-    {
-        let buf = region(addr);
-        let (recovered, boots) = match Ring::open(buf) {
-            Ok(ring) => {
-                let (a, b) = ring.contents();
-                let saved = save(root, a, b).then_some((a.len() + b.len()) as u64);
-                (saved.unwrap_or(0), ring.boots() + 1)
-            }
-            Err(_) => (0, 1),
-        };
-        if Ring::format(region(addr), boots).is_ok() {
-            let outcome = if recovered > 0 {
-                Outcome::Recovered(recovered)
-            } else {
-                Outcome::Fresh
+    let outcome = match previous.map(|a| (a, tracked::log_ring(st, Some(a), PAGES))) {
+        None => Outcome::NoVariable,
+        Some((at, Err(why))) => Outcome::Refused(at, why),
+        Some((addr, Ok(_))) => {
+            // The same memory serves again, ring or not.
+            let (outcome, boots) = recover(root, addr);
+            Ring::format(region(addr), boots).ok()?;
+            let recovered = match outcome {
+                Outcome::Recovered(n) => n,
+                _ => 0,
             };
+            report(root, addr, boots, &outcome);
             return Some((describe(addr, recovered, boots), outcome));
         }
-    }
-
+    };
     let addr = quiet_spot(st)
         .and_then(|a| tracked::log_ring(st, Some(a), PAGES).ok())
         .or_else(|| tracked::log_ring(st, None, PAGES).ok())?;
@@ -81,7 +99,34 @@ pub(crate) fn setup(st: &SystemTable, root: &File<'_>) -> Option<(bootproto::Log
     // Without the variable the next boot cannot find the ring; still use
     // it for this boot.
     let _ = st.set_variable(&VARIABLE, VENDOR, &addr.to_le_bytes());
-    Some((describe(addr, 0, 1), Outcome::Fresh))
+    report(root, addr, 1, &outcome);
+    Some((describe(addr, 0, 1), outcome))
+}
+
+/// Saves the log of the ring at `addr`, and gives this boot's number.
+fn recover(root: &File<'_>, addr: u64) -> (Outcome, u64) {
+    let mut first = [0u8; SHOWN];
+    first.copy_from_slice(&region(addr)[..SHOWN]);
+    let Ok(ring) = Ring::open(region(addr)) else {
+        return (Outcome::NotARing(addr, first), 1);
+    };
+    let (a, b) = ring.contents();
+    let len = (a.len() + b.len()) as u64;
+    let outcome = if len == 0 {
+        Outcome::Empty
+    } else if save(root, a, b) {
+        Outcome::Recovered(len)
+    } else {
+        Outcome::NotSaved
+    };
+    (outcome, ring.boots() + 1)
+}
+
+/// Writes this boot's line to the ESP, replacing the last one. Nothing
+/// depends on it, so a failure is ignored.
+fn report(root: &File<'_>, addr: u64, boots: u64, outcome: &Outcome) {
+    let line = alloc::format!("loader: log ring at {addr:#x}, boot {boots}: {outcome}\n");
+    let _ = write_file(root, REPORT_PATH, &[line.as_bytes()]);
 }
 
 fn describe(addr: u64, recovered: u64, boots: u64) -> bootproto::LogRing {
@@ -103,16 +148,18 @@ fn region(addr: u64) -> &'static mut [u8] {
 
 /// Writes the two halves of the log to the ESP, replacing an older copy.
 fn save(root: &File<'_>, a: &[u8], b: &[u8]) -> bool {
-    if a.is_empty() && b.is_empty() {
-        return false;
-    }
-    if let Ok(old) = root.open(SAVE_PATH, Mode::Create) {
+    write_file(root, SAVE_PATH, &[a, b])
+}
+
+/// Replaces the file at `path` with `parts`, one after another.
+fn write_file(root: &File<'_>, path: &str, parts: &[&[u8]]) -> bool {
+    if let Ok(old) = root.open(path, Mode::Create) {
         let _ = old.delete();
     }
-    let Ok(f) = root.open(SAVE_PATH, Mode::Create) else {
+    let Ok(f) = root.open(path, Mode::Create) else {
         return false;
     };
-    f.write(a).is_ok() && f.write(b).is_ok() && f.flush().is_ok()
+    parts.iter().all(|p| f.write(p).is_ok()) && f.flush().is_ok()
 }
 
 /// The middle of the largest free region, 2 MiB aligned.
