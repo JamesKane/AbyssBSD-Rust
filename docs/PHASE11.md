@@ -139,6 +139,31 @@ The best bug finder in the phase, so it comes first. Its first half uses FreeBSD
 - **Exit:** AbyssBSD builds both architectures' loader and kernel in a guest with RAM enough not
   to need swap. The list of defects found is in this document.
 
+**Status, 2026-11-30** (bhyve, 8 CPUs, 16 GiB, 32 GiB root, a release kernel of `p11`):
+- FreeBSD's `rust` package (1.98.1) installs, and a threaded program built with it runs.
+- `pkg install rustup-init` and the pinned 1.99.0 with its targets install and run.
+- **`cargo xtask build --arch all` passes** (179 s). `cargo xtask check` passes.
+- **`cargo xtask test --tier unit` fails.** The linker is killed by `SIGBUS`; two `rustc`
+  die when the kernel cannot write the signal's frame (seen as `SIGILL`).
+
+Defects found, open:
+1. **`SIGBUS` under memory use.** With about 15 GiB held in file pages, one process touching
+   8 GiB is killed after about 4 GiB (`cat` was killed too). Every page of that cache came from
+   files written in that boot, so this does **not** tell a reclaim fault from pages never written
+   back. Next: on a fresh boot, fill the cache only by reading files written before it, write
+   nothing, and repeat. A census of why pages are held is saved as a patch, not in the tree.
+2. **Write-back writes far too much.** The disk's counters showed about 1.96 TB written in 68
+   minutes onto a file system holding 25 GB; the host saw 450-660 MB/s. A `sync` took over ten
+   minutes, printing 2,486 soft dependencies left, and then returned. A new file's `fsync`
+   returned at once meanwhile. Stock `fsck_ffs -n` found the file system clean afterwards.
+3. **Panic at shutdown:** `memory allocation of 4194304 bytes failed`, in UFS `sync`
+   (`Shared::cells` from `wait_writes`).
+4. Smaller: `/usr/bin/time -l` reports a maximum resident size of 0; `procstat -kk 0` fails;
+   `security.bsd.stack_guard_page` (which Rust's library reads) and `security.mac` are missing.
+
+Whether any of these is one bug with another is not known, nor whether the Phase 10 kernel has
+them. Defects 1-3 are memory pressure and write-back: P11.3's ground, needed here first.
+
 ### P11.2 A self-built system boots (amd64)
 - `cargo xtask image` runs on AbyssBSD (`makefs`, `newfs_msdos`).
 - Install the self-built loader and kernel on the guest's own ESP and root, and reboot into them.
