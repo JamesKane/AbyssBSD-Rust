@@ -70,6 +70,31 @@ impl File<'_> {
         unsafe { Self::from_raw(out) }
     }
 
+    /// Writes `parts` one after another, giving the firmware at most `step`
+    /// bytes a call, and flushes. A file not written whole is deleted:
+    /// firmware that fails a write can keep clusters the file's directory
+    /// entry never names.
+    ///
+    /// # Errors
+    ///
+    /// The status of the first write, or the flush, that failed.
+    ///
+    /// # Panics
+    ///
+    /// If `step` is 0.
+    pub fn write_whole_or_delete(self, parts: &[&[u8]], step: usize) -> Result<()> {
+        let written = parts
+            .iter()
+            .flat_map(|p| p.chunks(step))
+            .try_for_each(|c| self.write(c))
+            .and_then(|()| self.flush());
+        if written.is_err() {
+            // The write's failure is the one to report.
+            let _ = self.delete();
+        }
+        written
+    }
+
     /// The file size in bytes.
     pub fn size(&self) -> Result<u64> {
         // The fixed part plus a generous name.
