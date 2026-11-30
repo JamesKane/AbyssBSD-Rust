@@ -13,7 +13,7 @@ bench = false
 
 [features]
 # Runs the in-kernel tests instead of the normal boot path.
-ktest = []
+ktest = ["arch-x86_64/ktest"]
 
 [dependencies]
 crc = { path = "../lib/crc" }

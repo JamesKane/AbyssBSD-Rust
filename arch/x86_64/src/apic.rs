@@ -206,9 +206,21 @@ pub fn send_startup(dest: u32, page: u8) {
 
 fn send_icr(dest: u32, low: u32) {
     if x2apic() {
+        // Writing an x2APIC register does not serialize: without the
+        // fences the interrupt can reach its target before what the
+        // sender stored for it is visible there (FreeBSD's
+        // `lapic_write_icr`, `lapic_write32`; the Intel manual, volume
+        // 3, "x2APIC register access").
+        // SAFETY: fences have no operands and no effect but ordering.
+        unsafe { core::arch::asm!("mfence", "lfence", options(nostack)) };
         // SAFETY: x2APIC mode; the ICR is one 64-bit MSR.
         unsafe { wrmsr(0x830, (u64::from(dest) << 32) | u64::from(low)) };
     } else {
+        // The ICR is two registers, the destination and then the command.
+        // An interrupt between them that sends an IPI of its own leaves
+        // its destination there, and this one goes to the wrong CPU
+        // (FreeBSD's `lapic_write_icr` masks interrupts too).
+        let enabled = cpu::save_disable_interrupts();
         // Wait for an earlier IPI to leave (bit 12, send pending) before
         // reusing the register, rather than after each send: under a
         // hypervisor every access is an exit, and delivery is usually done.
@@ -219,7 +231,42 @@ fn send_icr(dest: u32, low: u32) {
         if low & (0b11 << 18) == 0 {
             write(REG_ICR_HIGH, dest << 24);
         }
+        #[cfg(feature = "ktest")]
+        icr_gap::run();
         write(REG_ICR_LOW, low);
+        if enabled {
+            cpu::enable_interrupts();
+        }
+    }
+}
+
+/// A test's hook between the xAPIC ICR's two writes, to force whatever
+/// could come between them.
+#[cfg(feature = "ktest")]
+pub mod icr_gap {
+    use core::sync::atomic::{AtomicPtr, Ordering};
+
+    static HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+    /// Sets or clears the hook.
+    pub fn set(hook: Option<fn()>) {
+        let p = hook.map_or(core::ptr::null_mut(), |f| f as *mut ());
+        HOOK.store(p, Ordering::Release);
+    }
+
+    pub(super) fn run() {
+        let p = HOOK.load(Ordering::Acquire);
+        if !p.is_null() {
+            // SAFETY: only `set` stores here, a `fn()`.
+            let f: fn() = unsafe { core::mem::transmute::<*mut (), fn()>(p) };
+            f();
+        }
+    }
+
+    /// Whether IPIs go through the xAPIC's two registers.
+    #[must_use]
+    pub fn reachable() -> bool {
+        !super::x2apic()
     }
 }
 

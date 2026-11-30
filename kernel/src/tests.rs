@@ -759,6 +759,79 @@ ktest! {
     }
 }
 
+/// For `an_ipi_goes_where_it_was_sent`: the ping that is to be
+/// interrupted, the timer's answer, and how many sends were held open.
+#[cfg(target_arch = "x86_64")]
+mod icr_race {
+    use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    pub(super) static ARMED: AtomicBool = AtomicBool::new(false);
+    pub(super) static FIRED: AtomicBool = AtomicBool::new(false);
+    pub(super) static HELD: AtomicU32 = AtomicU32::new(0);
+
+    /// Between the two ICR writes of CPU 1's armed send: waits well past
+    /// the timer's deadline for its interrupt, which a send that masks
+    /// interrupts does not take until it is done.
+    pub(super) fn gap() {
+        if hal::cpu_id().0 != 1 || !ARMED.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        HELD.fetch_add(1, Ordering::AcqRel);
+        let end = crate::time::now_ns() + 500_000;
+        while !FIRED.load(Ordering::Acquire) && crate::time::now_ns() < end {
+            core::hint::spin_loop();
+        }
+    }
+
+    /// The interrupt's own IPI, to another CPU than the ping's.
+    pub(super) fn fire(_: usize, _: &sched::IrqCx) {
+        crate::intc::send_resched(hal::CpuId(3));
+        FIRED.store(true, Ordering::Release);
+    }
+}
+
+ktest! {
+    /// An xAPIC IPI is two register writes, the destination and then the
+    /// command. An interrupt between them that sends an IPI of its own
+    /// leaves its destination in the register, so the first goes to the
+    /// wrong CPU: a cross-call then waits for ever for a CPU nobody asked
+    /// (bhyve's guests, `p2`'s `ipi.rtt`, 2026-11-30). FreeBSD's
+    /// `lapic_write_icr` masks interrupts around the pair.
+    fn an_ipi_goes_where_it_was_sent() {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use core::sync::atomic::Ordering;
+            use icr_race::{ARMED, FIRED, HELD};
+            if !arch::apic::icr_gap::reachable() || sched::online_cpus() < 4 {
+                kprintln!("  (not run: needs the xAPIC and 4 CPUs)");
+                return;
+            }
+            const ROUNDS: u32 = 20;
+            HELD.store(0, Ordering::Release);
+            arch::apic::icr_gap::set(Some(icr_race::gap));
+            sched::Builder::new("icr-race")
+                .bind(hal::CpuId(1))
+                .spawn(|_| {
+                    for _ in 0..ROUNDS {
+                        let timer = core::pin::pin!(crate::time::Timer::new());
+                        FIRED.store(false, Ordering::Release);
+                        timer.as_ref().reset(100_000, icr_race::fire, 0);
+                        ARMED.store(true, Ordering::Release);
+                        crate::smp::ping(hal::CpuId(2));
+                        while !FIRED.load(Ordering::Acquire) {
+                            core::hint::spin_loop();
+                        }
+                        timer.drain();
+                    }
+                })
+                .unwrap()
+                .join(&cx());
+            arch::apic::icr_gap::set(None);
+            assert_eq!(HELD.load(Ordering::Acquire), ROUNDS, "sends held open");
+        }
+    }
+}
+
 ktest! {
     /// A thread making a cross-call holds the one call slot, and every
     /// other initiator spins for it: it must not be switched out while it
