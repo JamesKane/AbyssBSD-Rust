@@ -1,8 +1,8 @@
 /*-
  * SPDX-License-Identifier: BSD-2-Clause
  *
- * threads: checks threads from user mode, through libthr: creation and
- * join, thread IDs and names, TLS, signals sent to a thread and to the
+ * threads: checks threads from user mode, through libthr: creation,
+ * join and tryjoin, thread IDs and names, TLS, signals sent to a thread and to the
  * process, per-thread masks, alternate stacks, and sigwait,
  * thr_suspend/thr_wake, a condition variable signalled while its waiter
  * sleeps (libthr's deferred wakeup, UMTX_OP_NWAKE_PRIVATE), amd64's GS base (each thread's own, a new thread
@@ -516,6 +516,71 @@ check_names(void)
 	pthread_join(t, NULL);
 }
 
+/*
+ * pthread_tryjoin_np: busy while the thread runs, and done once the kernel
+ * no longer lists it, for thr_exit says so before the thread leaves
+ * (kern_thr_exit).  The exit is made slow, so nothing rests on its speed:
+ * 15.1's pthread_tryjoin_test joins as soon as the thread says it is about
+ * to exit (fixed upstream, 56a490f9c5e6).
+ */
+static _Atomic(int) tryjoin_go;
+static pthread_key_t tryjoin_key;
+
+static void
+tryjoin_slow_exit(void *arg __unused)
+{
+	usleep(100000);
+}
+
+static void *
+tryjoin_main(void *arg)
+{
+	pthread_setspecific(tryjoin_key, arg);
+	while (!atomic_load(&tryjoin_go))
+		usleep(1000);
+	return (arg);
+}
+
+static int
+listed_threads(void)
+{
+	int mib[4] = { CTL_KERN, KERN_PROC,
+	    KERN_PROC_PID | KERN_PROC_INC_THREAD, getpid() };
+	struct kinfo_proc kp[8];
+	size_t len = sizeof(kp);
+
+	if (sysctl(mib, 4, kp, &len, NULL, 0) != 0)
+		return (-1);
+	return (len / sizeof(kp[0]));
+}
+
+static void
+check_tryjoin(void)
+{
+	pthread_t t;
+	void *rv = NULL;
+	int arg, error, n;
+
+	atomic_store(&tryjoin_go, 0);
+	CHECK(pthread_key_create(&tryjoin_key, tryjoin_slow_exit) == 0,
+	    "pthread_key_create failed");
+	CHECK(pthread_create(&t, NULL, tryjoin_main, &arg) == 0,
+	    "tryjoin: pthread_create failed");
+	error = pthread_tryjoin_np(t, &rv);
+	CHECK(error == EBUSY, "tryjoin of a running thread: %d", error);
+	atomic_store(&tryjoin_go, 1);
+	while ((n = listed_threads()) > 1)
+		usleep(1000);
+	CHECK(n == 1, "tryjoin: kern.proc lists %d threads", n);
+	error = pthread_tryjoin_np(t, &rv);
+	CHECK(error == 0, "tryjoin of a thread the kernel has let go: %d",
+	    error);
+	CHECK(error != 0 || rv == &arg, "tryjoin returned %p", rv);
+	if (error != 0)
+		pthread_join(t, NULL);
+	pthread_key_delete(tryjoin_key);
+}
+
 /* A threaded process as a whole: in children, as each ends it. */
 
 static void *
@@ -888,6 +953,7 @@ main(int argc, char **argv)
 	check_gsbase();
 #endif
 	check_names();
+	check_tryjoin();
 	check_exit_from_thread();
 	check_exit_from_other_thread();
 	check_kill();

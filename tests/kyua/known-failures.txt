@@ -7,6 +7,7 @@
 sys/posixshm/memfd_test:hugetlb                 # no superpage objects (compat-deviations), P6.8
 sys/posixshm/posixshm_test:largepage_config     # no superpage objects (compat-deviations), P6.8
 sys/posixshm/posixshm_test:largepage_reopen     # no superpage objects (compat-deviations), P6.8
+lib/libthr/pthread_tryjoin_test:pthread_tryjoin # timing: 15.1's joins once the thread says it is about to exit, not once it has (fails on 15.1 too with a slow exit; fixed upstream, 56a490f9c5e6); tests/user/threads.c checks it
 sys/kern/timerfd:timerfd__periodic_timer_performance # timing: a performance limit
 sys/kern/timerfd:timerfd_root__advance_time_no_cancel # timing: steps the realtime clock
 sys/kern/timerfd:timerfd__argument_checks       # arm64: its last check passes an uninitialized itimerspec, valid there, so EBADF as FreeBSD's order gives; the baseline is amd64's
