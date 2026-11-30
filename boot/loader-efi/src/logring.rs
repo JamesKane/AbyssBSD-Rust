@@ -151,7 +151,16 @@ fn save(root: &File<'_>, a: &[u8], b: &[u8]) -> bool {
     write_file(root, SAVE_PATH, &[a, b])
 }
 
-/// Replaces the file at `path` with `parts`, one after another.
+/// The most one write is given. The X870E's firmware returns
+/// `EFI_UNSUPPORTED` for a single write of a log of some 180 KiB from the
+/// ring, after allocating the whole file and writing part of it, and then
+/// loses those clusters; in writes of 32 KiB the same logs, and larger,
+/// are saved.
+const WRITE_STEP: usize = 32 * 1024;
+
+/// Replaces the file at `path` with `parts`, one after another. A file that
+/// could not be written whole is deleted: left behind, it can hold clusters
+/// its directory entry never names.
 fn write_file(root: &File<'_>, path: &str, parts: &[&[u8]]) -> bool {
     if let Ok(old) = root.open(path, Mode::Create) {
         let _ = old.delete();
@@ -159,7 +168,15 @@ fn write_file(root: &File<'_>, path: &str, parts: &[&[u8]]) -> bool {
     let Ok(f) = root.open(path, Mode::Create) else {
         return false;
     };
-    parts.iter().all(|p| f.write(p).is_ok()) && f.flush().is_ok()
+    let ok = parts
+        .iter()
+        .flat_map(|p| p.chunks(WRITE_STEP))
+        .all(|c| f.write(c).is_ok())
+        && f.flush().is_ok();
+    if !ok {
+        let _ = f.delete();
+    }
+    ok
 }
 
 /// The middle of the largest free region, 2 MiB aligned.

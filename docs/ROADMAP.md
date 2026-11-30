@@ -852,6 +852,16 @@ stock 15.1. Open:
     leaves the file on a failed write, so the clusters are lost. Why that write is refused (its
     size, the buffer's address in the log ring, or both) is not known: the 99,967-byte write
     from the same address succeeded.
+
+    **Two changes to the test loader were then each run for 12 boots, with logs of 27 to 209 KB,
+    and saved every one with no cluster lost:** one write from a page-aligned copy of the log;
+    and writes of at most 32 KiB from the ring itself. So one large write from the ring is what
+    that firmware refuses; whether its address, its alignment or the memory it is in matters
+    with the size is not separated. Neither run had a failed write, so deleting the partial file
+    after one is untried there. The loader now writes in 32 KiB pieces and deletes a file it
+    could not write whole. The ESP was repaired from stock FreeBSD and checks clean. **The
+    X870E still has its old loader:** until it is given the new one, a large log can lose
+    clusters again.
   - **Earlier on 2026-11-30, on `5c6b600f`** (CI passed whole, `fsx` and `fsck_ffs` passed, `p2` and
     `p4`-`p6` passed all components), before the fixes that followed:
   - **`kyua` on `5c6b600f`:** the four target areas meet ADR-0016 (98.6% to 99.3% of FreeBSD's passes, no
