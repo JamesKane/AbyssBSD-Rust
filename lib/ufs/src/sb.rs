@@ -86,6 +86,7 @@ mod off {
     pub(super) const PENDINGINODES: usize = 1112;
     pub(super) const AVGFILESIZE: usize = 1196;
     pub(super) const AVGFPDIR: usize = 1200;
+    pub(super) const MTIME: usize = 1208;
     pub(super) const CKHASH: usize = 1304;
     pub(super) const METACKHASH: usize = 1308;
     pub(super) const FLAGS: usize = 1312;
@@ -474,6 +475,18 @@ impl Superblock {
             files: u64::from(self.ncg) * u64::from(self.ipg) - u64::from(crate::ROOT_INO),
             ffree: t.nifree + i64::from(self.pending_inodes),
         }
+    }
+
+    /// Records a read-write mount on `path` at `time`, to be written with
+    /// the next superblock: `fs_fsmnt`, cut to leave a NUL and padded with
+    /// them, and `fs_mtime` (FreeBSD's `ffs_mountfs`).
+    pub fn set_mounted_on(&mut self, path: &[u8], time: i64) {
+        let mut fsmnt = [0; 468];
+        let n = path.len().min(fsmnt.len() - 1);
+        fsmnt[..n].copy_from_slice(&path[..n]);
+        self.fsmnt = fsmnt;
+        self.raw[off::FSMNT..off::FSMNT + 468].copy_from_slice(&fsmnt);
+        self.raw[off::MTIME..off::MTIME + 8].copy_from_slice(&time.to_le_bytes());
     }
 
     /// The superblock to write back: as read, with the summary `totals`,

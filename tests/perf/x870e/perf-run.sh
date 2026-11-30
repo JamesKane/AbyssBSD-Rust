@@ -74,7 +74,7 @@ clock_ok() {
 		mhz=${line#*=}
 		[ $((mhz * 100)) -ge $((PIN * 98)) ] && [ $((mhz * 100)) -le $((PIN * 102)) ] || ok=1
 	done
-	[ $n -eq 3 ] || ok=1
+	[ $n -eq 3 ] || { echo "perf-run: ubench gave $n clock readings, not 3 (built before its clock mode?)" >&2; ok=1; }
 	return $ok
 }
 if [ $side = freebsd ]; then
@@ -108,9 +108,10 @@ case " $* " in *" p7 "*) cp $IN/p7-run.sh $IN/iperf3 $IN/libiperf.so.0 $root/tmp
 
 # A quiet start: boot's own work done (rc's background fsck, then no
 # periodic run), and a load under 0.3.  rc's bgfsck sleeps 60 s before it
-# checks, and unwaited, its end fell on AbyssBSD's tmpfs storms in a run
-# started 27 s after boot: create, rename and unlink 10-14% slower, stock's
-# not (2026-11-29; why is open).  Its logger lives until the check is done.
+# checks, and fsck_ffs starts with sync(). Unwaited, that fell in a run
+# started 27 s after boot with the ufs suite's writes still dirty, as
+# AbyssBSD reached the tmpfs storms: create, rename and unlink 10-14% slower
+# (2026-11-29, ROADMAP P10).  Its logger lives until the check is done.
 bgfsck='logger -p daemon.notice -t fsck'
 for i in $(jot 720); do
 	pgrep -f "$bgfsck" >/dev/null || break

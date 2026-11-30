@@ -1320,6 +1320,32 @@ fn soft_on(bytes: Vec<u8>) -> (Ufs<Sim>, Summary) {
     (fs, sum)
 }
 
+/// A read-write mount's point and time reach the superblock on the disk,
+/// as `ffs_mountfs` records them, and it still checks.
+#[test]
+fn the_mount_point_and_time_are_recorded() {
+    let Some(image) = an_image() else {
+        std::eprintln!("no soft-test.img or ufs-test.img (run fetch-base): skipped");
+        return;
+    };
+    let fs = Ufs::open(&(), Sim::new(image), 512).unwrap();
+    // A long one first, which leaves nothing behind a shorter one.
+    for (path, kept) in [(std::vec![b'x'; 600], 467), (b"/mnt/a".to_vec(), 6)] {
+        let mut sb = fs.superblock().clone();
+        sb.set_mounted_on(&path, 1_760_000_123);
+        let mut sum = fs.load_summary_as(&(), &sb).unwrap();
+        fs.write_summary(&(), &mut sum, false, 1_760_000_200)
+            .unwrap();
+        let disk = fs.io().disk.borrow().clone();
+        let back = Ufs::open(&(), &disk[..], 512).unwrap();
+        let fsmnt = back.superblock().fsmnt;
+        assert_eq!(&fsmnt[..kept], &path[..kept]);
+        assert!(fsmnt[kept..].iter().all(|&b| b == 0));
+        let at = usize::try_from(crate::sb::SBLOCK).unwrap() + 1208;
+        assert_eq!(disk[at..at + 8], 1_760_000_123_i64.to_le_bytes());
+    }
+}
+
 /// Every image a crash now may leave passes [`check_crash`].
 fn crash_ok(fs: &Ufs<Sim>, what: &str) {
     if let Err(e) = fs.io().check_crashes() {
@@ -2074,6 +2100,10 @@ fn short_lived_files_pass_the_local_checks() {
     for seed in (0..seeds).map(|i| 41 + 2 * i) {
         let (fs, mut sum) = soft_on(image.clone());
         let start = sum.totals;
+        // What the image's root holds already (`newfs`'s `.snap`), which
+        // the files below leave alone.
+        let root = fs.inode(&(), ROOT_INO).unwrap();
+        let found: BTreeMap<Vec<u8>, u32> = fs.names(&(), &root).unwrap().into_iter().collect();
         let bsize = u64::from(fs.superblock().bsize);
         let mut rng = Rng(seed * 15_485_863);
         // Names and what they name; each file's contents; files unlinked
@@ -2212,7 +2242,9 @@ fn short_lived_files_pass_the_local_checks() {
         let back = Ufs::open(&(), &disk[..], 512).unwrap();
         let root = back.inode(&(), ROOT_INO).unwrap();
         let on_disk: BTreeMap<Vec<u8>, u32> = back.names(&(), &root).unwrap().into_iter().collect();
-        assert_eq!(on_disk, names, "{what}: names");
+        let mut want = found.clone();
+        want.extend(names.clone());
+        assert_eq!(on_disk, want, "{what}: names");
         for (&ino, want) in &files {
             let ip = back.inode(&(), ino).unwrap();
             let links = names.values().filter(|i| **i == ino).count();

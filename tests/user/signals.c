@@ -492,18 +492,19 @@ contexts(void)
 
 
 /*
- * FP/SIMD state across signals, as FreeBSD keeps it: a handler starts with
- * the initial state whether or not it touches the registers, what it does
- * to them does not reach the interrupted code, a context a handler changes
- * is what the interrupted code gets back, and a switch in between loses
- * nothing. One register (xmm5, v16) stands for all.
+ * FP/SIMD state across signals, as FreeBSD keeps it: what a handler does
+ * to the registers does not reach the interrupted code, a context a handler
+ * changes is what the interrupted code gets back (checked on amd64), and a
+ * switch in between loses nothing. One register (xmm5, v16) stands for all.
  */
 #if defined(__x86_64__)
 #define	FP_SET(v) __asm__ volatile("movq %0, %%xmm5" : : "r"((uint64_t)(v)) : "xmm5")
 #define	FP_GET(v) __asm__ volatile("movq %%xmm5, %0" : "=r"(v))
+#define	FP_IN_HANDLER	0	/* of 0x2222, set before the signal */
 #elif defined(__aarch64__)
 #define	FP_SET(v) __asm__ volatile("fmov d16, %0" : : "r"((uint64_t)(v)) : "v16")
 #define	FP_GET(v) __asm__ volatile("fmov %0, d16" : "=r"(v))
+#define	FP_IN_HANDLER	0x2222
 #endif
 
 #ifdef FP_SET
@@ -559,7 +560,12 @@ fpstate(void)
 		CHECK(hits == 1 && v == 0x1111);
 	}
 
-	/* One that reads them first (the initial state), then changes them. */
+	/*
+	 * One that reads them first, then changes them. What it reads is
+	 * FreeBSD's: the initial state on amd64 (sendsig's fpstate_drop), the
+	 * interrupted code's registers on arm64, whose sendsig only copies them
+	 * into the context. Both get them back on return.
+	 */
 	catch(SIGUSR1, fp_reads, 0);
 	for (i = 0; i < 3; i++) {
 		hits = 0;
@@ -567,7 +573,7 @@ fpstate(void)
 		FP_SET(0x2222);
 		kill(getpid(), SIGUSR1);
 		FP_GET(v);
-		CHECK(hits == 1 && fp_seen == 0 && v == 0x2222);
+		CHECK(hits == 1 && fp_seen == FP_IN_HANDLER && v == 0x2222);
 	}
 
 	/* A switch to another thread of control before the registers are used. */

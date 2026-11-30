@@ -1,0 +1,141 @@
+perf on the Ryzen 9 7900X / X870E: AbyssBSD 8af1c03 vs FreeBSD 15.1-RELEASE GENERIC (stock)
+3 FreeBSD runs, 3 AbyssBSD runs; FreeBSD 15.1 userland on both
+
+freebsd: side=freebsd ident=GENERIC 15.1-RELEASE
+freebsd: cpu0 freq=3000 cx=C1
+freebsd: clock cpu0=2992
+freebsd: clock cpu6=2992
+freebsd: clock cpu14=2992
+freebsd: processes=46 load={ 0.13 0.04 0.01 }
+abyss: side=abyss ident=ABYSSBSD 15.1-RELEASE
+abyss: cpu0 freq=2994 cx=none
+abyss: clock cpu0=2993
+abyss: clock cpu6=2994
+abyss: clock cpu14=2994
+abyss: processes=27 load={ 0.03 0.01 0.00 }
+
+core class all, AbyssBSD 8af1c03 vs FreeBSD 15.1-RELEASE GENERIC (stock), 3/3 runs
+ratio = median(AbyssBSD) / median(FreeBSD); pass <= 1.02; noisy = FreeBSD CV > 1%
+
+benchmark                     FreeBSD       AbyssBSD   ratio  95% CI              CV  verdict
+event.kevent.pipe1        439.2 ns/op    435.8 ns/op   0.992  [0.882, 1.039]   6.1%  Noisy
+event.kevent.pipe1000     502.3 ns/op    503.3 ns/op   1.002  [0.950, 1.042]   3.0%  Noisy
+event.poll1000         112875.4 ns/op  69329.2 ns/op   0.614  [0.606, 0.625]   0.7%  Win
+event.select1000        93830.8 ns/op  54551.3 ns/op   0.581  [0.575, 0.585]   0.3%  Win
+event.timer              3443.3 ns/op   3194.1 ns/op   0.928  [0.918, 0.937]   0.4%  Win
+event.user.pingpong      4085.1 ns/op   1917.6 ns/op   0.469  [0.466, 0.477]   0.5%  Win
+exec.lib10             1009171.0 ns/op 970305.8 ns/op   0.961  [0.953, 0.971]   0.4%  Win
+exec.rcsubr            196583378.3 ns/op 179473288.7 ns/op   0.913  [0.900, 0.917]   0.7%  Win
+exec.true              264327.2 ns/op 248147.4 ns/op   0.939  [0.909, 0.956]   1.8%  Noisy
+fs.tmpfs.create          1050.4 ns/op   1082.1 ns/op   1.030  [0.944, 1.038]   4.3%  Noisy
+fs.tmpfs.extract       248954844.0 ns/op 241234302.0 ns/op   0.969  [0.948, 0.975]   0.2%  Win
+fs.tmpfs.find          12152564.3 ns/op 11576989.5 ns/op   0.953  [0.922, 0.967]   1.1%  Noisy
+fs.tmpfs.fsx           130303865.0 ns/op 126509159.0 ns/op   0.971  [0.963, 0.972]   0.3%  Win
+fs.tmpfs.fsync            399.0 ns/op    360.3 ns/op   0.903  [0.865, 0.916]   1.1%  Noisy
+fs.tmpfs.open_close       411.5 ns/op    406.3 ns/op   0.987  [0.964, 1.006]   1.0%  Noisy
+fs.tmpfs.rand_read        450.8 ns/op    388.7 ns/op   0.862  [0.859, 0.869]   0.4%  Win
+fs.tmpfs.rand_write       468.9 ns/op    404.7 ns/op   0.863  [0.848, 0.879]   1.4%  Noisy
+fs.tmpfs.readdir           47.7 ns/op     30.0 ns/op   0.629  [0.557, 0.648]   5.7%  Noisy
+fs.tmpfs.rename          1239.7 ns/op   1218.1 ns/op   0.983  [0.913, 1.023]   5.3%  Noisy
+fs.tmpfs.seq_read.warm   4420.2 ns/op   4578.2 ns/op   1.036  [1.021, 1.056]   1.5%  Noisy
+fs.tmpfs.seq_write       7664.0 ns/op   5699.9 ns/op   0.744  [0.742, 0.779]   2.4%  Noisy
+fs.tmpfs.stat.hit         259.0 ns/op    262.8 ns/op   1.015  [0.961, 1.029]   1.5%  Noisy
+fs.tmpfs.stat.miss        217.3 ns/op    206.6 ns/op   0.951  [0.893, 0.975]   1.1%  Noisy
+fs.tmpfs.unlink           899.7 ns/op    944.4 ns/op   1.050  [0.967, 1.065]   4.8%  Noisy
+fs.ufs.create            3126.7 ns/op   2579.7 ns/op   0.825  [0.805, 0.909]   1.3%  Noisy
+fs.ufs.extract         347521260.0 ns/op 351173023.0 ns/op   1.011  [1.002, 1.022]   0.3%  Pass
+fs.ufs.find            12290928.9 ns/op 11305953.9 ns/op   0.920  [0.881, 0.931]   1.1%  Noisy
+fs.ufs.fsx             421037394.0 ns/op 305267012.0 ns/op   0.725  [0.649, 0.734]   6.3%  Noisy
+fs.ufs.fsync            32906.7 ns/op   8016.0 ns/op   0.244  [0.242, 0.244]   0.3%  Win
+fs.ufs.open_close         426.4 ns/op    403.6 ns/op   0.947  [0.926, 0.995]   2.4%  Noisy
+fs.ufs.rand_read          485.7 ns/op    392.0 ns/op   0.807  [0.789, 0.810]   1.1%  Noisy
+fs.ufs.rand_write         840.2 ns/op    550.1 ns/op   0.655  [0.630, 0.669]   1.9%  Noisy
+fs.ufs.readdir             38.3 ns/op     25.1 ns/op   0.655  [0.653, 0.665]   0.2%  Win
+fs.ufs.rename            5256.8 ns/op   3277.9 ns/op   0.624  [0.609, 0.666]   1.6%  Noisy
+fs.ufs.seq_read.cold    21851.0 ns/op  17981.3 ns/op   0.823  [0.798, 0.851]   2.3%  Noisy
+fs.ufs.seq_read.warm     4824.5 ns/op   4625.0 ns/op   0.959  [0.958, 1.089]   7.2%  Noisy
+fs.ufs.seq_write        23788.0 ns/op  20615.0 ns/op   0.867  [0.796, 0.984]   8.2%  Noisy
+fs.ufs.stat.hit           278.7 ns/op    257.8 ns/op   0.925  [0.891, 0.969]   2.3%  Noisy
+fs.ufs.stat.miss          212.1 ns/op    205.4 ns/op   0.968  [0.945, 1.018]   1.1%  Noisy
+fs.ufs.unlink            3519.6 ns/op   2306.6 ns/op   0.655  [0.651, 0.722]   0.3%  Win
+io.null.write              95.1 ns/op     88.3 ns/op   0.928  [0.888, 0.997]   3.6%  Noisy
+io.zero.read              178.1 ns/op    175.5 ns/op   0.985  [0.955, 1.037]   0.9%  Pass
+pipe.bw                  6500.2 ns/op   6872.3 ns/op   1.057  [1.044, 1.070]   1.0%  Noisy
+pipe.pingpong            3895.0 ns/op   1656.6 ns/op   0.425  [0.423, 0.428]   0.4%  Win
+proc.exec               57387.5 ns/op  53256.0 ns/op   0.928  [0.914, 0.940]   0.6%  Win
+proc.fork               15725.6 ns/op  16686.3 ns/op   1.061  [0.981, 1.080]   2.0%  Noisy
+proc.vfork_exec         64146.1 ns/op  59724.8 ns/op   0.931  [0.928, 0.941]   0.5%  Win
+pty.canon                2663.2 ns/op   2490.1 ns/op   0.935  [0.929, 0.936]   0.1%  Win
+pty.raw                  7811.6 ns/op   3521.7 ns/op   0.451  [0.441, 0.456]   1.4%  Noisy
+pty.relay                6607.3 ns/op   2883.0 ns/op   0.436  [0.426, 0.443]   1.6%  Noisy
+sendfile.ktls            3482.2 ns/op   3494.7 ns/op   1.004  [1.003, 1.004]   0.0%  Pass
+sendfile.plain           3479.8 ns/op   3480.5 ns/op   1.000  [0.998, 1.002]   0.1%  Pass
+sig.deliver              1079.7 ns/op    950.2 ns/op   0.880  [0.867, 0.902]   1.3%  Noisy
+syscall.getpid             64.4 ns/op     67.2 ns/op   1.043  [0.941, 1.048]   0.4%  Slower
+tcp.connect.lo          20912.0 ns/op  13764.0 ns/op   0.658  [0.657, 0.661]   0.1%  Win
+tcp.connect.net        202971.1 ns/op 214651.5 ns/op   1.058  [1.019, 1.069]   0.9%  Slower
+tcp.cpu.rx               1083.6 ns/op    767.5 ns/op   0.708  [0.665, 1.095]  18.3%  Noisy
+tcp.cpu.tx               1028.9 ns/op   1003.1 ns/op   0.975  [0.872, 1.044]   4.8%  Noisy
+tcp.lo.s1                 200.8 ns/op    122.4 ns/op   0.609  [0.591, 0.668]   5.0%  Noisy
+tcp.lo.s4                 117.2 ns/op    141.6 ns/op   1.209  [0.692, 1.602]  14.7%  Noisy
+tcp.rr.lo.p50              14457.0 ns      6252.0 ns   0.432  [0.419, 0.440]   0.6%  Win
+tcp.rr.lo.p99              15298.0 ns      7865.0 ns   0.514  [0.511, 0.585]   0.4%  Win
+tcp.rr.net.p50             93865.0 ns     89453.0 ns   0.953  [0.948, 0.955]   0.1%  Win
+tcp.rr.net.p99            184295.0 ns    183234.0 ns   0.994  [0.989, 0.997]   0.1%  Win
+tcp.rx.s1                3480.4 ns/op   3480.4 ns/op   1.000  [1.000, 1.000]   0.0%  Pass
+tcp.rx.s4                3480.6 ns/op   3480.4 ns/op   1.000  [1.000, 1.000]   0.0%  Pass
+tcp.tx.s1                3480.4 ns/op   3480.4 ns/op   1.000  [0.999, 1.000]   0.1%  Pass
+tcp.tx.s4                3480.4 ns/op   3480.4 ns/op   1.000  [1.000, 1.000]   0.0%  Pass
+thr.cond.pingpong        4624.4 ns/op   2383.4 ns/op   0.515  [0.507, 0.521]   0.3%  Win
+thr.create               4316.5 ns/op   3622.6 ns/op   0.839  [0.828, 0.847]   0.8%  Win
+thr.mutex.pi.t1            12.1 ns/op     12.1 ns/op   1.000  [1.000, 1.000]   0.0%  Pass
+thr.mutex.pi.t2            28.1 ns/op     14.7 ns/op   0.523  [0.512, 0.532]   1.6%  Noisy
+thr.mutex.pi.t4            96.0 ns/op     19.7 ns/op   0.205  [0.197, 0.214]   2.5%  Noisy
+thr.mutex.pi.t8           108.7 ns/op     43.3 ns/op   0.398  [0.334, 0.449]   8.5%  Noisy
+thr.mutex.pshared.t1       34.1 ns/op     34.3 ns/op   1.006  [0.991, 1.015]   0.7%  Pass
+thr.mutex.pshared.t2      150.1 ns/op     38.6 ns/op   0.257  [0.252, 0.260]   1.6%  Noisy
+thr.mutex.pshared.t4      101.7 ns/op     46.5 ns/op   0.457  [0.454, 0.471]   1.3%  Noisy
+thr.mutex.pshared.t8       90.9 ns/op     70.1 ns/op   0.771  [0.762, 0.781]   0.5%  Win
+thr.mutex.t1               12.5 ns/op     12.4 ns/op   0.992  [0.992, 1.000]   0.5%  Pass
+thr.mutex.t2               25.3 ns/op     13.9 ns/op   0.549  [0.541, 0.556]   1.0%  Win
+thr.mutex.t4               46.1 ns/op     17.8 ns/op   0.386  [0.385, 0.392]   0.6%  Win
+thr.mutex.t8               43.4 ns/op     28.1 ns/op   0.647  [0.623, 0.667]   0.2%  Win
+thr.rwlock.t1              10.8 ns/op     10.7 ns/op   0.991  [0.954, 1.048]   2.5%  Noisy
+thr.rwlock.t2             365.1 ns/op     69.2 ns/op   0.190  [0.182, 0.193]   1.6%  Noisy
+thr.rwlock.t4             266.5 ns/op    180.9 ns/op   0.679  [0.482, 0.720]  15.7%  Noisy
+thr.rwlock.t8             353.7 ns/op    239.9 ns/op   0.678  [0.600, 0.694]   6.7%  Noisy
+thr.sem.pingpong         3950.7 ns/op   1742.3 ns/op   0.441  [0.435, 0.443]   0.1%  Win
+udp.rx.bulk              3426.1 ns/op   3425.9 ns/op   1.000  [1.000, 1.000]   0.0%  Win
+udp.rx.small             1231.9 ns/op   1266.4 ns/op   1.028  [0.999, 1.300]   1.5%  Noisy
+udp.tx.bulk              3523.6 ns/op   3426.1 ns/op   0.972  [0.961, 0.977]   0.8%  Win
+udp.tx.small              703.4 ns/op    706.7 ns/op   1.005  [0.986, 1.013]   0.6%  Pass
+unix.connect             5193.6 ns/op   1904.3 ns/op   0.367  [0.357, 0.368]   0.6%  Win
+unix.dgram                510.9 ns/op    382.5 ns/op   0.749  [0.740, 0.796]   3.2%  Noisy
+unix.rights               643.7 ns/op    562.6 ns/op   0.874  [0.861, 0.972]   3.2%  Noisy
+unix.seqpacket.pingpong   4168.1 ns/op    828.0 ns/op   0.199  [0.195, 0.202]   1.0%  Win
+unix.stream.bw4k          530.0 ns/op    502.4 ns/op   0.948  [0.866, 1.010]   3.1%  Noisy
+unix.stream.bw64k        4886.3 ns/op   5066.7 ns/op   1.037  [0.976, 1.042]   3.3%  Noisy
+unix.stream.pingpong     4165.1 ns/op    821.2 ns/op   0.197  [0.193, 0.200]   0.8%  Win
+vm.fault.anon             608.7 ns/op    579.9 ns/op   0.953  [0.932, 0.957]   0.6%  Win
+vm.fault.cow              651.6 ns/op    612.2 ns/op   0.940  [0.921, 0.952]   0.3%  Win
+vm.mmap                   270.8 ns/op    285.1 ns/op   1.053  [0.961, 1.074]   1.6%  Noisy
+
+geometric mean ratio 0.747; 12 pass, 35 win, 2 slower, 52 noisy, 0 missing
+
+components (gate: geometric mean <= 1.02):
+event                    6 benchmarks   0.733  pass
+exec                     3 benchmarks   0.938  pass
+fs.tmpfs                15 benchmarks   0.922  pass
+fs.ufs                  16 benchmarks   0.755  pass
+io                       2 benchmarks   0.957  pass
+pipe                     2 benchmarks   0.671  pass
+proc                     3 benchmarks   0.971  pass
+pty                      3 benchmarks   0.569  pass
+sendfile                 2 benchmarks   1.002  pass
+sig                      1 benchmarks   0.880  pass
+syscall                  1 benchmarks   1.043  FAIL
+tcp                     14 benchmarks   0.831  pass
+thr                     19 benchmarks   0.542  pass
+udp                      4 benchmarks   1.001  pass
+unix                     7 benchmarks   0.512  pass
+vm                       3 benchmarks   0.980  pass

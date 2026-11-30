@@ -171,7 +171,7 @@ fn mount_root_from(s: &Sleepable, spec: &str) -> Result<(Arc<Mount>, Arc<storage
         }
         crate::time::sleep_ns(s, 100_000_000);
     };
-    let fs = ufs::UfsFs::mount(s, Arc::clone(&disk), true, false)?;
+    let fs = ufs::UfsFs::mount(s, Arc::clone(&disk), b"/", true, false)?;
     let io_size = fs.block_size();
     let m = Mount::new(
         MountInfo {

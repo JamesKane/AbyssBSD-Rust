@@ -2,7 +2,9 @@
 //! Bringing up the other CPUs, and cross-CPU TLB shootdowns.
 //!
 //! CPUs come from the MADT (enabled local APIC / x2APIC / GICC entries).
-//! Each gets a logical number in start-up order, a kernel stack, and its
+//! Each gets a logical number in start-up order, which is FreeBSD's: the
+//! MADT's on arm64, APIC ID order on amd64
+//! ([`acpi_tables::cpu_order`]), a kernel stack, and its
 //! arch per-CPU block; it then initializes its interrupt controller and
 //! becomes an idle thread in the scheduler.
 //!
@@ -11,6 +13,7 @@
 
 use alloc::alloc::{Layout, alloc_zeroed};
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use acpi_tables::madt::HwId;
@@ -50,12 +53,16 @@ pub(crate) fn start_cpus() -> usize {
     let boot = crate::intc::hw_id(CpuId::BOOT);
     let mut next = 1u32;
     let mut failed = 0;
-    for cpu in madt.cpus().filter(|c| c.enabled) {
-        let hw = match cpu.hw_id {
-            HwId::Apic(id) => u64::from(id),
-            HwId::Mpidr(m) => m,
-            HwId::GicCpuInterface(_) => continue,
-        };
+    let ids: Vec<u64> = madt
+        .cpus()
+        .filter(|c| c.enabled)
+        .filter_map(|c| match c.hw_id {
+            HwId::Apic(id) => Some(u64::from(id)),
+            HwId::Mpidr(m) => Some(m),
+            HwId::GicCpuInterface(_) => None,
+        })
+        .collect();
+    for hw in in_number_order(ids, boot) {
         if Some(hw) == boot {
             continue;
         }
@@ -82,6 +89,25 @@ pub(crate) fn start_cpus() -> usize {
         }
     );
     online
+}
+
+/// The MADT's CPUs (`ids`, their hardware IDs, with the boot CPU's, `boot`,
+/// among them) in the order FreeBSD numbers them: on amd64 by APIC ID.
+#[cfg(target_arch = "x86_64")]
+fn in_number_order(ids: Vec<u64>, boot: Option<u64>) -> Vec<u64> {
+    let Some(boot) = boot.and_then(|b| u32::try_from(b).ok()) else {
+        return ids;
+    };
+    let mut apic: Vec<u32> = ids.iter().filter_map(|&i| u32::try_from(i).ok()).collect();
+    let (core_shift, package_shift) = crate::topology::apic_shifts();
+    acpi_tables::cpu_order::freebsd_amd64_order(&mut apic, boot, core_shift, package_shift);
+    apic.into_iter().map(u64::from).collect()
+}
+
+/// As FreeBSD/arm64 numbers them: in the MADT's order.
+#[cfg(target_arch = "aarch64")]
+fn in_number_order(ids: Vec<u64>, _boot: Option<u64>) -> Vec<u64> {
+    ids
 }
 
 /// Starts one CPU as logical `cpu`; waits until it is up.

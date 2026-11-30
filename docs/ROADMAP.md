@@ -637,16 +637,25 @@ stock 15.1. Open:
   and 34 s, storms 7 s before and after that end, 1062-1116/1235-1278/945-967 (3 each); at 27 s with the
   waiting shell and `sleep` killed, 1109-1140/1231-1307/942-950. Stock started so its storms ran 1-2 s
   after its own sleep ended showed nothing (3 runs). `perf-run.sh` now waits for the background fsck to
-  finish, on both sides. Open: why its end costs AbyssBSD's storms 10-14%. `fsck -B -p` run by hand takes
-  2 ms with no block I/O; the same pipeline started by hand on a booted system did not reproduce it in
-  `p5` (one run each way, and not timed to the storms), and `storm2` averaged over blocks too long to show
-  it. The measured clock check of 2026-11-28 passed without measuring when the `ubench` pushed had no
-  `clock` mode (the build server's copy had none); it now needs its three readings. `p5` after both
-  (clocks measured): `fs.tmpfs` 0.938, `fs.ufs` 0.761; `create`/`rename`/`unlink` 1.05/1.07/1.16, and
-  1.00/1.05/1.09 in a run just before (clocks not measured). All their confidence intervals include 1.00:
-  across these two, one side's single runs differ by up to 21% with 3 rounds of 1,000 files. Next, if taken up: longer
-  storms in `ubench`, to measure what is left. Also open: the `aarch64` boot case fails on HEAD in
-  `tests/user/signals.c` line 570 (the FP-state check), which stops the later aarch64 user tests.
+  finish, on both sides. Its `fsck_ufs` starts with `sync()` (traced on AbyssBSD), and `p5` keeps its UFS
+  scratch mounted through the tmpfs suite. By hand, with a tree just extracted on that UFS, one `sync` during
+  `storm2` on tmpfs made about 25 rounds of 1,000 files around it some 17-22% slower than the run's median on AbyssBSD
+  (1154-1198/1301-1350/979-1012 ns; both of 2 runs; none in 1 run with the UFS clean), and no such stretch on
+  stock (same binary, 3 dirty runs). Shorter slow stretches came before the `sync` too. So write-back on UFS
+  costs AbyssBSD's metadata operations on tmpfs, and stock's not (open: why). That this is what the early
+  runs met is inferred: no suite run was traced round by round. The measured clock check of 2026-11-28
+  passed without measuring when the `ubench` pushed had no `clock` mode (the build server's
+  `~/abyss/perf/ubench`, of 2026-11-26, has none); it now needs its three readings. The early and late runs
+  above had no measured clocks either. `p5` after both (clocks measured): `fs.tmpfs` 0.938, `fs.ufs` 0.761;
+  `create`/`rename`/`unlink` 1.05/1.07/1.16, and 1.00/1.05/1.09 in a run just before (clocks not measured).
+  All their confidence intervals include 1.00. Runs on either side fall near one of two levels (stock about
+  980/1130/806 or 1035/1200/885; ours mostly 1095/1245/955, once 1038/1139/862), so the medians of 3 move
+  with which level each run took. Next, if taken up: a profile of the storms under UFS write-back; more
+  runs, or what picks the level, to measure the rest. The `aarch64` boot case's failure in
+  `tests/user/signals.c` (the FP-state check) was the test's, fixed 2026-11-29: it expected a handler to start
+  with the initial FP state, as on amd64 (`fpstate_drop`); FreeBSD 15.1's arm64 `sendsig` copies the registers
+  into the context and leaves them, as ours does. The `aarch64` and `x86_64` boot cases pass. The check that a
+  context the handler changes comes back is still amd64's only.
   **stat (2026-11-28):** against stock's profile the lookup itself was level; the gap was around it. A path
   argument is copied into an uninitialized buffer in the system call's frame (`user_path!`, ccc3e2f; FreeBSD's
   `cn_pnbuf`), not zeroed and returned through a result; a lookup reads whether its process has a root of its
@@ -768,8 +777,93 @@ stock 15.1. Open:
   the buffer cache: 0.75, and `fs.ufs` 0.837. Mapped writes (`msync`) are still twice stock's cost in
   `fsx` itself. `p3` is bhyve's (it reads `vtbd1` and `nda0`): not run here.
 - **Exit:** the `x86_64-multiuser` scenario from the framebuffer and a USB keyboard alone; fsx with
-  `fsck_ffs` on the media NVMe and a USB disk; the device tree against FreeBSD's `devinfo`; every
-  suite so far within 2% of FreeBSD on the machine, P7's over its physical NIC.
+  `fsck_ffs` on the media NVMe; the device tree against FreeBSD's `devinfo`, each difference fixed or
+  recorded in compat-deviations; every suite so far within 2% of FreeBSD on the machine, P7's over its
+  physical NIC (`p3` and `syscall` as [ADR-0028](adr/0028-x870e-p10-exit-syscall-and-p3.md) decides).
+- **Exit status (2026-11-29). Not closed: CI fails.** The day's runs below were on the kernel of
+  `27b58b6` (`a061f574…`) unless they name another. The UFS fix below changed the kernel since: the
+  performance runs, the NVMe `fsx` (repeated on the fix, passing) and stock's `fsck_ffs` are to be redone
+  on the final kernel, once CI's other failures are settled.
+  - **Runs on the X870E, on `a061f574…`:** `p2` all 10 components pass, geometric mean 0.596
+    (clocks not measured); `p4`-`p7` all 16 pass, `syscall` 0.967 (`getpid` 62.5, 65.2 and 59.2 ns against
+    stock's 64.6, 64.1 and 71.0), clocks measured; `fsx` on the NVMe as below, 12 runs, passed; stock's
+    `fsck_ffs` found the scratch partition and the root clean, and stock mounted the root
+    (`tests/perf/x870e/results/2026-11-29-*-final-*`).
+  - **CI (`test --tier all` on the build server, `f8d0d9c`): fails** (it last ran at `exit/p8`, 2026-11-10).
+    The unit tier passes after a fix (`drm`'s tests shared their mock kernel; 43 of 200 parallel runs
+    failed). In the boot tier three cases failed; their logs were kept outside the tree.
+    - **`fsx` read stale data on UFS** (`ufs_soft_updates_survive_fsck`, `x86_64`): a mapped read found old
+      bytes where zeros belong. Seen once in CI's runs. **Found and fixed 2026-11-29.** The kernel's
+      `ftruncate` and `write` drop what `lib/ufs`'s allocator gave (`NewSpace`) when the call then fails,
+      and `write` also returned before applying it. A call grows the file's old last fragment (into a new
+      place, often) and can then find no space for the new last block; the kernel waits for soft updates to
+      free some and tries again, and the second try, finding the block grown, says nothing of it. So the
+      block's pages were never carried to the new place or zeroed: what the disk held there, another file's
+      or an earlier life's bytes, read back as the file's, and file data could be lost. Any file system
+      short of space could do it, with soft updates or without. Since 2026-11-26 (`truncate_new`, 4569af8)
+      for `ftruncate`; `write` had the same early return. Both now apply it whether or not the call
+      succeeded (as `ffs_realloccg` moves the buffer then and there), and `write` carries each moved
+      fragment once. Reproduced on the X870E with `fsx`'s seed 3 on a 32 MiB file system beside a `sync(2)`
+      loop (runs of 90-150 s): all 16 runs on unfixed kernels without added checks failed, and all 11 on
+      fixed ones passed (2,155 replays on the first fixed build, 1,839 on the committed one). A boot test
+      (`ufs_workload`) now grows a file by `ftruncate` with one block free, and fails without the fix. Its
+      `write` half passes with the old `write` too: **the `write` change is by reading only** (the path
+      needs the second try to grow the fragment and then fail).
+    - `x86_64`: `tests/user/aio.c`'s `lio_listio(LIO_NOWAIT)` check (no `EVFILT_LIO` event, or not the
+      group's). Confirmed in 3 of 7 runs on `f8d0d9c` (a fourth failed at the same assertion, its test not
+      kept). On `8cd60a5`, one such failure in 14 whose test was not kept: whether its rate changed is open.
+      The guest has no SMT, so the day's scheduler change does not alter its choices.
+    - `x86_64-bhyve`: the `devinfo -u` test compares bhyve's resource managers with QEMU's recording (the
+      bhyve one is in the corpus, unused). Fails on `8cd60a5` too; the test is newer than `exit/p8`.
+    - `x86_64-shell`: stalls, at different steps: `gstat` in CI (a rerun passed), and on `8cd60a5` the
+      dynamically linked user tests (900 s).
+  - **Not run:** `kyua`, and the bhyve performance suites: held until the kernel stops changing.
+  - **Earlier in the day:**
+  - **Framebuffer and USB keyboard: met** (the owner's report, 2026-11-29; it had not been recorded): at the
+    machine's screen and USB keyboard they have logged in as root, rebooted and shut down.
+  - **fsx and `fsck_ffs`, NVMe: passed.** A new UFS2 with soft updates on the media disk's scratch partition
+    (`nda1p6`), FreeBSD's `fsx`, 12 runs, all `A-OK`: seeds 1-4 in turn, `-N 100000`; seeds 5-8 at once,
+    `-N 50000 -l 16777216 -o 131072`; seeds 9-12 at once, `-N 50000 -l 4194304 -c 100 -i 100`. 800,000
+    operations, 21 s, no new kernel messages. `fsck_ffs -f -n` then found nothing, under AbyssBSD and again
+    under stock 15.1, which also found the root (`abyssroot`, unmounted) clean.
+  - **fsx and `fsck_ffs`, USB disk: deferred** and taken out of the exit (the owner, 2026-11-29). Not run
+    on the machine.
+  - **`devinfo` against stock** (`tests/corpus/x870e/`; attached devices as plain `devinfo` lists them:
+    stock 243, AbyssBSD 220; matched by PCI address and ACPI handle with `devinfo -rv`): every PCI function
+    and ACPI node with a handle that stock attaches a driver to is in AbyssBSD's tree, with the same driver
+    but for the NIC (`re0`, stock's `realtek-re-kmod` port; ours `rge0`) and those below. The differences are in compat-deviations, deferred by the owner until a feature
+    needs them (2026-11-29). Resources were not compared. **Met.**
+  - **CPU numbering (found and fixed 2026-11-29).** AbyssBSD numbered CPUs in the MADT's order: on this
+    machine 0-11 the first thread of each of the 12 cores, 12-23 the second. FreeBSD/amd64 numbers them by
+    APIC ID, the boot CPU's nodes rotated to the front at each level, so a core's two threads are neighbors
+    (`topo_probe`, `assign_cpu_ids`). Ours now does the same (`lib/acpi-tables/src/cpu_order.rs`, tested on
+    this machine's MADT against stock's numbering; the package, core and thread levels, not FreeBSD's cache
+    groups); arm64 keeps the MADT's order, as FreeBSD's does. The scheduler's choice of an idle CPU had
+    relied on the old order, so it now prefers, of equally loaded CPUs, one whose core's other threads are
+    idle (as ULE compares SMT groups' loads). On the machine: the APIC IDs by CPU are identical to stock's,
+    the 24 `acpi_cpu` handles have stock's units, and 4, 8 and 12 unbound spinning processes are on 4, 8 and
+    11-12 cores, as before. QEMU's and bhyve's MADTs are already in APIC ID order, which is why no test
+    saw it.
+  - **The X870E's perf results before that fix did not compare like with like.** `perf-run.sh` (`p4`-`p7`:
+    CPUs 0,2,...,14) and `p2` (0,2,...,16) take every other CPU to get one thread of each core. On stock
+    they do: 8 or 9 cores. On AbyssBSD they were 6 cores, two (`p2`: three) with both threads in use, and
+    the fourth CPU of the list was on the other CCD, where stock's was not. A benchmark bound to one CPU ran
+    on one thread of one core on both, though not the same core. One that used several was not comparable,
+    and which way its ratio moves is not known. Every X870E run from 2026-11-23 to the fix is affected.
+  - **Also (found and fixed 2026-11-29):** our UFS mount did not record the mount point and the mount's
+    time in the superblock (`fs_fsmnt`, `fs_mtime`), as `ffs_mountfs` does; each read-write mount now does.
+    On the machine, `fsck_ffs` reads them: `/` on the root, a new mount's point and time, unchanged by a
+    read-only mount, and the point of one upgraded to read-write. The performance runs above are of the
+    kernel before this. With both of this day's kernel changes, `x86_64-multiuser`, `x86_64-bhyve-multiuser`
+    and `aarch64-multiuser` pass on the build server, each with its UFS root clean after power-off.
+  - **Performance after the fix (2026-11-29, the kernel of `8af1c03`, 3 runs a side;
+    `tests/perf/x870e/results/2026-11-29-8af1c03-*`):** `p2`: all 10 components pass, geometric mean 0.592.
+    Its clocks were not measured: both sides were asked for 3000 MHz (the bench boot's command line has
+    `abyss.bench.pin_perf=88`; the `freq=54xx` in its report is read in the unpinned boot after, as on
+    11-25). `p4`-`p7`, clocks measured: 15 of 16 components pass; **`syscall` fails, 1.043** (`getpid`, its
+    only benchmark: AbyssBSD's runs 67.2, 67.2 and 60.8 ns, stock's 64.4, 64.1 and 64.6; the gate not
+    rerun). Eight more runs in one later boot, unpinned, agreed within 2% (37.8-38.6 ns): the level does
+    not change from process to process; why a boot would set it is open. `p3` was not run here. All on one kernel. Both are decided by ADR-0028.
 
 ## Phase 11: Self-hosting and hardening = **v1.0 / Day 1 complete** (L)
 

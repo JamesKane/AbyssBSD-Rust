@@ -6050,8 +6050,33 @@ mod user_memory {
         } else {
             ""
         };
+        // Out of space partway through growing a file: the old last
+        // fragment is grown and then no block is left for the new end. The
+        // call fails, but the grown block is the file's, its data kept and
+        // what it gained zeros, in memory and on the disk. The disk is
+        // filled with random bytes first, so that space given again and
+        // never cleared shows; then one block is freed for the file.
+        let full_checks = "mkdir full && cd full || exit 21; \
+                dd if=/dev/random of=fill bs=32k 2>/dev/null; sync; \
+                dd if=/rescue/rescue of=/tmp/want bs=4k count=6 2>/dev/null; \
+                free_a_block() { set -- $(ls -l fill) && \
+                    dd if=/dev/null of=fill bs=32k seek=$(($5 / 32768 - 1)) 2>/dev/null && \
+                    sync && sleep 3; }; \
+                intact() { [ \"$(dd if=$1 bs=4k count=6 2>/dev/null | md5 -q)\" = \"$(md5 -q /tmp/want)\" ] && \
+                    set -- $1 $(ls -l $1) && [ $6 -gt 24576 ] && \
+                    [ \"$(dd if=$1 bs=4k skip=6 2>/dev/null | md5 -q)\" = \
+                      \"$(dd if=/dev/zero bs=1 count=$(($6 - 24576)) 2>/dev/null | md5 -q)\" ]; }; \
+                free_a_block && cp /tmp/want f && sync || exit 21; \
+                dd if=/dev/null of=f bs=1 seek=262144 2>/dev/null && exit 22; \
+                intact f || exit 23; \
+                free_a_block && cp /tmp/want g && sync || exit 21; \
+                dd if=/dev/zero of=g bs=32k seek=8 count=1 conv=notrunc 2>/dev/null && exit 24; \
+                intact g || exit 25; \
+                cd / && umount /mnt && mount -t ufs -o acls DEV /mnt && cd /mnt/full || exit 26; \
+                intact f && intact g || exit 27; \
+                cd /mnt && rm -r full && sync && sleep 3 || exit 28; ";
         let script_text = alloc::string::String::from("newfs NEWFS DEV > /dev/null || exit 1; \
-                mount -t ufs -o acls DEV /mnt || exit 2; cd /mnt || exit 2; SOFT \
+                mount -t ufs -o acls DEV /mnt || exit 2; cd /mnt || exit 2; FULL SOFT \
                 mkdir -p a/b c && echo hello > a/b/f && dd if=/rescue/rescue of=big bs=64k count=80 2>/dev/null && \
                 ln a/b/f hard && ln -s a/b/f soft && mv big c/big && \
                 [ \"$(cat soft)\" = hello ] && [ \"$(cat hard)\" = hello ] || exit 3; \
@@ -6086,6 +6111,7 @@ mod user_memory {
                 has \"$(getfacl -qn /mnt/acl.f)\" 'user:1001:rw-' && \
                 [ \"$(md5 -q /mnt/c/big)\" = \"$(dd if=/rescue/rescue bs=64k count=80 2>/dev/null | md5 -q)\" ] || exit 13; \
                 umount /mnt || exit 14; exit 7")
+                .replace("FULL", full_checks)
                 .replace("SOFT", soft_checks)
                 .replace("NEWFS", if soft { "-U" } else { "-u" })
                 .replace("OPS", &alloc::format!("{ops}"))
