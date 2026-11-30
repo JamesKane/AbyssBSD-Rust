@@ -77,7 +77,9 @@ unchanged, every relative path the code reads reaches the file it reached, and e
 a directory still reports a violation planted under the new one. Step 2, the documents and comments,
 is done too: paths give the new places, rules once stated by directory now name the pure and driver
 crates, and every relative link in the documents resolves. Records keep their paths: earlier ADRs,
-captured data and results. Splitting `amdgpu` and `drmn` remains.
+captured data and results. A crate a document only plans (`lib/dp`, `lib/kapi`, `lib/collections`
+and others) keeps the name it was planned with; it is placed by this ADR when it is made. Splitting
+`amdgpu` and `drmn` remains.
 
 Four steps, each its own commit, each passing the unit tests, `cargo xtask check` and an `x86_64`
 and an `aarch64` boot case: the directory moves with the manifests and the tools' paths; the
