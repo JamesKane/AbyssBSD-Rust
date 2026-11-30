@@ -6,10 +6,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-addr = { path = "../../lib/addr" }
+addr = { path = "../../lib/base/addr" }
 hal = { path = "../../arch/hal" }
-regs = { path = "../../lib/regs" }
-radix = { path = "../../lib/radix" }
+regs = { path = "../../lib/base/regs" }
+radix = { path = "../../lib/base/radix" }
 sync = { path = "../sync" }
 
 [lints]

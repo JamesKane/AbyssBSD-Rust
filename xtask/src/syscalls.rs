@@ -8,7 +8,7 @@ use crate::cli::Args;
 use crate::codegen;
 use crate::util::{self, Result};
 
-const OUTPUT: &str = "lib/abi/src/syscall/generated.rs";
+const OUTPUT: &str = "lib/base/abi/src/syscall/generated.rs";
 
 pub(crate) fn cmd(mut args: Args) -> Result<()> {
     let (src, check) = codegen::source_args(&mut args)?;

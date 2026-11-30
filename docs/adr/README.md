@@ -35,7 +35,7 @@ Status values: **Proposed** (awaiting owner confirmation) · **Accepted** · **S
 | [0026](0026-desktop-scoria.md) | The desktop is Scoria, a Rust tiling Wayland desktop built in this workspace; ADR-0002 amended for C libraries in `desk/` | Accepted; amended 2026-11-23 |
 | [0027](0027-platform-osi-and-device-properties.md) | Platforms may change `_OSI` before the DSDT loads and supply typed device properties; firmware identity includes SMBIOS (amends ADR-0020) | Accepted |
 | [0028](0028-x870e-p10-exit-syscall-and-p3.md) | The X870E's P10 performance exit accepts `syscall` (1.043) and exempts `p3` (amends ADR-0011 and ADR-0014 for that exit only) | Accepted |
-| [0029](0029-source-layout-by-taxonomy.md) | Drivers by class of hardware, vendors' SoC and board support under `platform/`, a package's kinds of hardware in subdirectories; only directories move | Proposed |
+| [0029](0029-source-layout-by-taxonomy.md) | Drivers by class of hardware, vendors' SoC and board support under `platform/`, a package's kinds of hardware in subdirectories; only directories move | Accepted |
 
 Template:
 

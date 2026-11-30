@@ -1,0 +1,27 @@
+[package]
+name = "drmn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kms-check = { path = "../common/kms-check" }
+edid = { path = "../common/edid" }
+abi = { path = "../../../lib/base/abi" }
+bus = { path = "../../../sys/bus" }
+amd-kms = { path = "../amd/kms" }
+asmc = { path = "../../../platform/apple/mac/smc" }
+amdgpu = { path = "../amd/amdgpu" }
+drm = { path = "../../../sys/drm" }
+irq = { path = "../../../sys/irq" }
+sched = { path = "../../../sys/sched" }
+nvgpu = { path = "../nvidia/nvgpu" }
+sync = { path = "../../../sys/sync" }
+sysctl = { path = "../../../sys/sysctl" }
+vfs = { path = "../../../sys/vfs" }
+vgapci = { path = "../vgapci" }
+vm = { path = "../../../sys/vm" }
+
+[lints]
+workspace = true

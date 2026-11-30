@@ -6,10 +6,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-abi = { path = "../../lib/abi" }
+abi = { path = "../../lib/base/abi" }
 event = { path = "../event" }
 hal = { path = "../../arch/hal" }
-intmap = { path = "../../lib/intmap" }
+intmap = { path = "../../lib/base/intmap" }
 ktls = { path = "../ktls" }
 mbuf = { path = "../mbuf" }
 net = { path = "../net" }

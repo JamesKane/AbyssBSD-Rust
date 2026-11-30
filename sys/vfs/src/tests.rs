@@ -20,7 +20,7 @@ use super::namei::{Found, Lookup, Namespace};
 use super::tree::{Builder, Leaf, ROOT_INO};
 use super::*;
 
-const SAMPLE: &[u8] = include_bytes!("../../../lib/ustar/src/testdata/sample.tar");
+const SAMPLE: &[u8] = include_bytes!("../../../lib/data/ustar/src/testdata/sample.tar");
 const DEEP: &[u8] = b"a/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/\
 cccccccccccccccccccccccccccccccccccccccccccccccccc/file.txt";
 

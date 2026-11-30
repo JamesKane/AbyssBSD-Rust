@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-guid = { path = "../../lib/guid" }
+guid = { path = "../../lib/data/guid" }
 
 [lints]
 workspace = true

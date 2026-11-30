@@ -6,11 +6,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-abi = { path = "../../lib/abi" }
+abi = { path = "../../lib/base/abi" }
 acpi = { path = "../acpi" }
-aml = { path = "../../lib/aml" }
+aml = { path = "../../lib/firmware/aml" }
 bus = { path = "../bus" }
-devtree = { path = "../../lib/devtree" }
+devtree = { path = "../../lib/firmware/devtree" }
 sched = { path = "../sched" }
 sync = { path = "../sync" }
 sysctl = { path = "../sysctl" }
@@ -20,5 +20,5 @@ vfs = { path = "../vfs" }
 workspace = true
 
 [dev-dependencies]
-acpi-corpus = { path = "../../lib/acpi-corpus" }
-aml = { path = "../../lib/aml", features = ["asm"] }
+acpi-corpus = { path = "../../lib/firmware/acpi-corpus" }
+aml = { path = "../../lib/firmware/aml", features = ["asm"] }

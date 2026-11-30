@@ -1,0 +1,19 @@
+[package]
+name = "cix-sky1"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+acpi-platform = { path = "../../../../lib/firmware/acpi-platform" }
+aml = { path = "../../../../lib/firmware/aml" }
+devtree = { path = "../../../../lib/firmware/devtree" }
+
+[dev-dependencies]
+acpi = { path = "../../../../sys/acpi" }
+acpi-corpus = { path = "../../../../lib/firmware/acpi-corpus" }
+aml = { path = "../../../../lib/firmware/aml", features = ["asm"] }
+
+[lints]
+workspace = true

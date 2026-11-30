@@ -1,0 +1,16 @@
+[package]
+name = "isa"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+amdsbwd = { path = "../../watchdog/amdsbwd" }
+bus = { path = "../../../sys/bus" }
+devtree = { path = "../../../lib/firmware/devtree" }
+ichwd = { path = "../../watchdog/ichwd" }
+pci = { path = "../../../sys/pci" }
+
+[lints]
+workspace = true

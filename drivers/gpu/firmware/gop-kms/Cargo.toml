@@ -1,0 +1,15 @@
+[package]
+name = "gop-kms"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+abi = { path = "../../../../lib/base/abi" }
+drm = { path = "../../../../sys/drm" }
+drm-fourcc = { path = "../../common/drm-fourcc" }
+kms-check = { path = "../../common/kms-check" }
+
+[lints]
+workspace = true

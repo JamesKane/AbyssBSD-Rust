@@ -7,10 +7,10 @@ publish.workspace = true
 
 [dependencies]
 bus = { path = "../bus" }
-devtree = { path = "../../lib/devtree" }
+devtree = { path = "../../lib/firmware/devtree" }
 irq = { path = "../irq" }
 pci = { path = "../pci" }
-regs = { path = "../../lib/regs" }
+regs = { path = "../../lib/base/regs" }
 sched = { path = "../sched" }
 vm = { path = "../vm" }
 

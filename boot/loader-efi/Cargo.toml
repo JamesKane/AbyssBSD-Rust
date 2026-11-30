@@ -16,19 +16,19 @@ bench = false
 ktest = []
 
 [dependencies]
-acpi-tables = { path = "../../lib/acpi-tables" }
-addr = { path = "../../lib/addr" }
+acpi-tables = { path = "../../lib/firmware/acpi-tables" }
+addr = { path = "../../lib/base/addr" }
 bootproto = { path = "../bootproto" }
-crc = { path = "../../lib/crc" }
+crc = { path = "../../lib/data/crc" }
 efi = { path = "../efi" }
-elf = { path = "../../lib/elf" }
-gpt = { path = "../../lib/gpt" }
-guid = { path = "../../lib/guid" }
-ktest = { path = "../../lib/ktest" }
-logring = { path = "../../lib/logring" }
-pt = { path = "../../lib/pt" }
-smbios = { path = "../../lib/smbios" }
-ufs = { path = "../../lib/ufs" }
+elf = { path = "../../lib/data/elf" }
+gpt = { path = "../../lib/data/gpt" }
+guid = { path = "../../lib/data/guid" }
+ktest = { path = "../../lib/base/ktest" }
+logring = { path = "../../lib/base/logring" }
+pt = { path = "../../lib/cpu/pt" }
+smbios = { path = "../../lib/firmware/smbios" }
+ufs = { path = "../../lib/fs/ufs" }
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 arch-aarch64 = { path = "../../arch/aarch64" }

@@ -65,11 +65,11 @@ pub(crate) fn check() -> Result<()> {
 }
 
 /// The crates that must name no vendor (ADR-0020): platform knowledge
-/// lives in `platform/<soc>`.
+/// lives in `platform/<vendor>/<soc>`.
 const VENDOR_FREE: &[&str] = &[
     "sys/acpi/src/",
-    "lib/devtree/src/",
-    "lib/acpi-platform/src/",
+    "lib/firmware/devtree/src/",
+    "lib/firmware/acpi-platform/src/",
 ];
 
 /// Vendor names and IDs those crates' code may not contain.
@@ -96,7 +96,7 @@ fn vendor_violations(sources: &[(String, String)]) -> Vec<String> {
             let code = line.split("//").next().unwrap_or("");
             if let Some(v) = VENDOR_NAMES.iter().find(|v| code.contains(*v)) {
                 out.push(format!(
-                    "{path}:{}: `{v}` in a vendor-free crate (ADR-0020); it belongs in platform/<soc>",
+                    "{path}:{}: `{v}` in a vendor-free crate (ADR-0020); it belongs in platform/<vendor>/<soc>",
                     n + 1
                 ));
             }
@@ -235,24 +235,27 @@ mod tests {
             // Code may not.
             src("sys/acpi/src/b.rs", "fn f() { let _ = \"CIXA1019\"; }\n"),
             // Nor a vendor-free lib.
-            src("lib/devtree/src/c.rs", "const N: &str = \"cix,hw\";\n"),
+            src(
+                "lib/firmware/devtree/src/c.rs",
+                "const N: &str = \"cix,hw\";\n",
+            ),
             // Tests and inline test modules may.
             src("sys/acpi/src/tests.rs", "const M: &str = \"opi6p cix\";\n"),
             src("sys/acpi/src/x_corpus.rs", "const M: &str = \"CIX\";\n"),
             src(
-                "lib/devtree/src/d.rs",
+                "lib/firmware/devtree/src/d.rs",
                 "fn f() {}\n#[cfg(test)]\nmod tests {\n    const C: &str = \"cix\";\n}\n",
             ),
             // Platform crates are where vendors live.
             src(
-                "platform/cix-sky1/src/lib.rs",
+                "platform/cix/sky1/description/src/lib.rs",
                 "pub const NAME: &str = \"cix-sky1\";\n",
             ),
         ];
         let v = vendor_violations(&sources);
         assert_eq!(v.len(), 2, "{v:?}");
         assert!(v[0].starts_with("sys/acpi/src/b.rs:1:"));
-        assert!(v[1].starts_with("lib/devtree/src/c.rs:1:"));
+        assert!(v[1].starts_with("lib/firmware/devtree/src/c.rs:1:"));
     }
 
     #[test]

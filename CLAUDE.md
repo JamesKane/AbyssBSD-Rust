@@ -74,4 +74,4 @@ cargo xtask abi-check                 # lib/abi layouts vs FreeBSD headers (on t
 cargo xtask --remote test --tier unit # anything, on the build server
 ```
 
-`lib/abi/src/syscall/generated.rs` is generated; edit `tools/syscallgen` instead.
+`lib/base/abi/src/syscall/generated.rs` is generated; edit `tools/syscallgen` instead.

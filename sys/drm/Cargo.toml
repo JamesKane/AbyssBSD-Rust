@@ -6,10 +6,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-abi = { path = "../../lib/abi" }
-addr = { path = "../../lib/addr" }
-drm-fourcc = { path = "../../lib/drm-fourcc" }
-kms-check = { path = "../../lib/kms-check" }
+abi = { path = "../../lib/base/abi" }
+addr = { path = "../../lib/base/addr" }
+drm-fourcc = { path = "../../drivers/gpu/common/drm-fourcc" }
+kms-check = { path = "../../drivers/gpu/common/kms-check" }
 sched = { path = "../sched" }
 sync = { path = "../sync" }
 vfs = { path = "../vfs" }

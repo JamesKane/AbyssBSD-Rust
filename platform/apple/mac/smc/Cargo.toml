@@ -1,0 +1,23 @@
+[package]
+name = "asmc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+abi = { path = "../../../../lib/base/abi" }
+acpi = { path = "../../../../sys/acpi" }
+aml = { path = "../../../../lib/firmware/aml" }
+regs = { path = "../../../../lib/base/regs" }
+bus = { path = "../../../../sys/bus" }
+devtree = { path = "../../../../lib/firmware/devtree" }
+sched = { path = "../../../../sys/sched" }
+sync = { path = "../../../../sys/sync" }
+sysctl = { path = "../../../../sys/sysctl" }
+
+[dev-dependencies]
+apple-mac = { path = "../description" }
+
+[lints]
+workspace = true

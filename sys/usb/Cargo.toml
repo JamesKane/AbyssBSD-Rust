@@ -6,13 +6,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-abi = { path = "../../lib/abi" }
+abi = { path = "../../lib/base/abi" }
 bus = { path = "../bus" }
-devtree = { path = "../../lib/devtree" }
+devtree = { path = "../../lib/firmware/devtree" }
 sched = { path = "../sched" }
 sync = { path = "../sync" }
 sysctl = { path = "../sysctl" }
-usb = { path = "../../lib/usb" }
+usb = { path = "../../lib/protocol/usb" }
 vfs = { path = "../vfs" }
 vm = { path = "../vm" }
 

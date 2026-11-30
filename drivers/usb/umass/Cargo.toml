@@ -1,0 +1,22 @@
+[package]
+name = "umass"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+abi = { path = "../../../lib/base/abi" }
+cam = { path = "../../../sys/cam" }
+bus = { path = "../../../sys/bus" }
+devtree = { path = "../../../lib/firmware/devtree" }
+scsi = { path = "../../../lib/protocol/scsi" }
+sched = { path = "../../../sys/sched" }
+storage = { path = "../../../sys/storage" }
+sync = { path = "../../../sys/sync" }
+usb = { path = "../../../lib/protocol/usb" }
+usbus = { path = "../../../sys/usb" }
+vm = { path = "../../../sys/vm" }
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 # ADR-0029: Drivers, libraries and platforms laid out by taxonomy
 
-- Status: Proposed (2026-11-29)
+- Status: Accepted (the owner, 2026-11-29: "looks right, go ahead with the directory moves")
 - Amends: [ADR-0020](0020-platform-crates.md), in where an SoC's drivers live
 
 ## Context
@@ -71,6 +71,11 @@ Southern Islands uses only `atom`, `vbios`, `regs` and `gcfw` from outside `si/`
   Earlier ADRs and dated records keep the paths they were written with.
 
 ## How it is done
+
+**Progress:** step 1, the moves, is done (2026-11-29). The dependency graph and `Cargo.lock` are
+unchanged, every relative path the code reads reaches the file it reached, and each rule that names
+a directory still reports a violation planted under the new one. Documents and comments still give
+the old paths until step 2.
 
 Four steps, each its own commit, each passing the unit tests, `cargo xtask check` and an `x86_64`
 and an `aarch64` boot case: the directory moves with the manifests and the tools' paths; the

@@ -1,0 +1,17 @@
+[package]
+name = "apple-mac"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+acpi-platform = { path = "../../../../lib/firmware/acpi-platform" }
+aml = { path = "../../../../lib/firmware/aml" }
+
+[dev-dependencies]
+acpi-corpus = { path = "../../../../lib/firmware/acpi-corpus" }
+aml = { path = "../../../../lib/firmware/aml", features = ["asm"] }
+
+[lints]
+workspace = true
