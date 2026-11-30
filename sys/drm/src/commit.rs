@@ -602,8 +602,13 @@ impl Kms {
 
     /// A frame of display controller `crtc` began at `now_ns`: completes
     /// what waited for it, sending each requester its event. A controller
-    /// with a vertical blanking interrupt calls this from the handler.
-    pub fn vblank(&self, crtc: usize, now_ns: u64) {
+    /// with a vertical blanking interrupt calls this from its interrupt
+    /// thread, never from a filter: sending an event locks the kqueues
+    /// that watch the file, which only a thread may do. The `Sleepable`
+    /// is the proof of that; nothing here sleeps. (FreeBSD's LinuxKPI
+    /// runs these drivers' handlers in an interrupt thread:
+    /// `lkpi_request_irq`, `linux_interrupt.c`.)
+    pub fn vblank(&self, _thread: &Sleepable, crtc: usize, now_ns: u64) {
         let Some(rt) = self.rt.get(crtc) else { return };
         let (seq, pending) = {
             let mut r = rt.lock();
@@ -787,7 +792,7 @@ fn u64_at(b: &[u8], at: usize) -> u64 {
 }
 
 /// The frame timer's handler.
-fn tick(_: &Sleepable, arg: usize) {
+fn tick(s: &Sleepable, arg: usize) {
     let (unit, crtc) = (u32::try_from(arg >> 8).unwrap_or(0), arg & 0xff);
     let Some(card) = crate::card::card_by_unit(unit) else {
         return;
@@ -797,7 +802,7 @@ fn tick(_: &Sleepable, arg: usize) {
     if let Some(r) = k.rt.get(crtc) {
         r.lock().armed = false;
     }
-    k.vblank(crtc, (env.now_ns)());
+    k.vblank(s, crtc, (env.now_ns)());
     // More waiting: another frame.
     k.arm_timer(crtc);
 }

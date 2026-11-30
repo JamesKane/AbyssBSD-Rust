@@ -168,8 +168,8 @@ pub trait CrtcHw: Send + Sync {
         let _ = on;
     }
     /// Whether the hardware raises a vertical blanking interrupt, whose
-    /// handler calls [`Kms::vblank`]. Without one the core times frames
-    /// itself, from the mode's refresh rate.
+    /// thread handler calls [`Kms::vblank`]. Without one the core times
+    /// frames itself, from the mode's refresh rate.
     fn vblank_interrupt(&self) -> bool {
         false
     }

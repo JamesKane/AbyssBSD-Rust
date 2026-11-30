@@ -26,9 +26,8 @@ use bus::{
 };
 use devtree::ids::AcpiId;
 use drm::gem::Gem;
-use irq::Filter;
 use regs::Bytes;
-use sched::{IrqCx, Sleepable};
+use sched::Sleepable;
 use sync::SpinLock;
 use vm::dma::{Coherency, DmaConstraints, DmaTag, IoMapping};
 
@@ -257,12 +256,10 @@ impl core::fmt::Debug for Komeda {
     }
 }
 
-fn intr(d: &Komeda, _: usize, _: &IrqCx) -> Filter {
-    if d.card.interrupt() {
-        Filter::Handled
-    } else {
-        Filter::Stray
-    }
+/// The unit's interrupt, on its thread: completing a frame sends events,
+/// which a filter may not.
+fn intr(d: &Komeda, _: usize, s: &Sleepable) {
+    d.card.interrupt(s);
 }
 
 /// A clock the unit may lack.
@@ -388,7 +385,7 @@ impl Driver for Komeda {
     fn start(&self, cx: &mut StartCx<'_, Self>) -> Result<(), AttachError> {
         let line = self.irq.lock().take();
         if let Some(l) = line {
-            cx.interrupt(l, Some(intr), None, 0)?;
+            cx.interrupt(l, None, Some(intr), 0)?;
         }
         // The card exists for userland from here.
         match drm::register(self.card.clone()) {

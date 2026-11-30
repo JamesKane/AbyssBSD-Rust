@@ -14,7 +14,7 @@ use amdgpu::rdna2::flip;
 use amdgpu::rdna2::ih;
 use amdgpu::regs::Window;
 use irq::Filter;
-use sched::IrqCx;
+use sched::{IrqCx, Sleepable};
 use vgapci::{Aperture, InterruptSink};
 
 use crate::amd::rdna2::Bar5;
@@ -80,8 +80,11 @@ pub(crate) struct Irq {
     /// Whether the read pointer goes to the hardware through the doorbell
     /// (stage R2.4) rather than the register.
     doorbell: AtomicBool,
-    /// Called for each frame-start event, in interrupt context.
-    on_frame: sync::Once<alloc::boxed::Box<dyn Fn(u64) + Send + Sync>>,
+    /// Called for each frame-start event, on the vector's thread.
+    on_frame: sync::Once<OnFrame>,
+    /// The frame starts the filter has seen and the thread has not yet
+    /// completed, and when the filter saw the last of them.
+    due: FramesDue,
     /// Called when a fence interrupt came, in interrupt context.
     on_eop: sync::Once<alloc::boxed::Box<dyn Fn() + Send + Sync>>,
     eops: AtomicU64,
@@ -108,6 +111,35 @@ pub(crate) struct Irq {
     in_memory: AtomicBool,
 }
 
+/// What each frame start does, on the vector's thread, given the time.
+type OnFrame = alloc::boxed::Box<dyn Fn(&Sleepable, u64) + Send + Sync>;
+
+/// Frame starts handed from the filter to the thread. The vector is not
+/// masked while the thread has yet to run, so several can be due at once,
+/// and each must be counted: waiters count frames.
+#[derive(Default)]
+struct FramesDue {
+    count: AtomicU32,
+    last_ns: AtomicU64,
+}
+
+impl FramesDue {
+    /// One more frame started, at `now_ns` (the filter).
+    fn add(&self, now_ns: u64) {
+        self.last_ns.store(now_ns, Ordering::Relaxed);
+        // Release: the thread that takes this frame sees its time, or a
+        // later one.
+        self.count.fetch_add(1, Ordering::Release);
+    }
+
+    /// The frames due, and the time of the last of them (the thread).
+    fn take(&self) -> (u32, u64) {
+        // Acquire: pairs with `add`.
+        let n = self.count.swap(0, Ordering::Acquire);
+        (n, self.last_ns.load(Ordering::Relaxed))
+    }
+}
+
 impl core::fmt::Debug for Irq {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Irq").finish_non_exhaustive()
@@ -122,6 +154,7 @@ impl Irq {
             rptr: AtomicU32::new(0),
             doorbell: AtomicBool::new(false),
             on_frame: sync::Once::new(),
+            due: FramesDue::default(),
             on_eop: sync::Once::new(),
             eops: AtomicU64::new(0),
             interrupts: AtomicU64::new(0),
@@ -222,8 +255,19 @@ impl Irq {
         self.on_eop.set(f).is_ok()
     }
 
-    pub(crate) fn set_on_frame(&self, f: alloc::boxed::Box<dyn Fn(u64) + Send + Sync>) -> bool {
+    pub(crate) fn set_on_frame(&self, f: OnFrame) -> bool {
         self.on_frame.set(f).is_ok()
+    }
+
+    /// The thread's half of the handler: completes the frames the filter
+    /// counted.
+    fn complete_frames(&self, s: &Sleepable) {
+        if let Some(f) = self.on_frame.get() {
+            let (frames, at) = self.due.take();
+            for _ in 0..frames {
+                f(s, at);
+            }
+        }
     }
 
     /// Whether the interrupts are running.
@@ -502,26 +546,42 @@ impl Irq {
                 (w.read32(OTG0_GLOBAL_SYNC_STATUS) & FRAME_START_ENABLE) | FRAME_START_CLEAR,
             );
             self.frames.fetch_add(1, Ordering::Relaxed);
-            if let Some(f) = self.on_frame.get() {
-                f(sched::now_ns());
+            // Completing it sends events: the thread's work.
+            if self.on_frame.get().is_some() {
+                self.due.add(sched::now_ns());
+                return Filter::Schedule;
             }
         }
         Filter::Handled
     }
 }
 
-/// What `vgapci` calls from the vector's filter.
+/// What `vgapci` calls from the vector's filter and thread.
 struct Sink(Arc<Irq>);
 
 impl InterruptSink for Sink {
     fn interrupt(&self, _: &IrqCx) -> Filter {
         self.0.handle()
     }
+
+    fn thread(&self, s: &Sleepable) {
+        self.0.complete_frames(s);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_frame_the_filter_saw_is_completed_once() {
+        let due = FramesDue::default();
+        assert_eq!(due.take().0, 0);
+        due.add(10);
+        due.add(27);
+        assert_eq!(due.take(), (2, 27));
+        assert_eq!(due.take().0, 0);
+    }
 
     #[test]
     fn entries_are_told_apart_by_client_and_source() {

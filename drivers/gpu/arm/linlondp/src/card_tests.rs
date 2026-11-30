@@ -475,12 +475,12 @@ fn a_mode_change_shows_the_layers_again() {
 #[test]
 fn the_interrupt_is_for_the_device_or_not() {
     let r = rig();
-    assert!(!r.card.interrupt());
+    assert!(!r.card.interrupt(&sl()));
     turn_on(&r);
     r.crtc.vblank_enable(true);
     r.sim.frame();
-    assert!(r.card.interrupt());
-    assert!(!r.card.interrupt());
+    assert!(r.card.interrupt(&sl()));
+    assert!(!r.card.interrupt(&sl()));
     let _ = vec![0u8];
 }
 

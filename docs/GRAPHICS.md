@@ -754,6 +754,11 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
   pixels (forced opaque) into the back one of two video-memory surfaces and flips to it, **unless the buffer
   is the firmware's surface exactly** (the plane at the corner, 1920x1080, pitch 7,680, offset 0): then it is
   shown in place (§16.14). A plane smaller than the screen is refused.
+- **Frames complete on a thread.** `Kms::vblank` takes the thread's `Sleepable`: sending a
+  flip-complete event locks the kqueues watching the file, which an interrupt filter may not. A
+  driver with a frame interrupt calls it from the interrupt thread, as FreeBSD's LinuxKPI runs
+  these handlers (`lkpi_request_irq`). The Linlon driver has a thread handler alone; the AMD filter
+  drains the interrupt ring, counts frame starts and leaves their completion to the thread.
 - **Vertical blanking** comes from the display's frame-start interrupt (§16.3); the core's timer is the fallback
   while the interrupts are off. Measured 59.998 Hz against the mode's 60.000 Hz.
 - **The console comes back.** Turning the controller off, or the last client on the card's own node closing

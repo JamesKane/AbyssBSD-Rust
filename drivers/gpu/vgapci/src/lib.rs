@@ -44,7 +44,7 @@ use irq::Filter;
 use pci::BarKind;
 use pci::bus::{Messages, PciChild};
 use regs::Bytes;
-use sched::IrqCx;
+use sched::{IrqCx, Sleepable};
 use sync::{Once, SpinLock};
 use vm::dma::{DmaConstraints, DmaTag};
 
@@ -98,10 +98,15 @@ pub fn set_tunables(get: &dyn Fn(&str) -> Option<i32>) {
 
 /// What a GPU driver does with its function's interrupt: `vgapci` owns the
 /// message-signalled vector (the function's), and calls this from the
-/// interrupt filter, in interrupt context.
+/// interrupt filter, in interrupt context, and from the vector's thread.
 pub trait InterruptSink: Send + Sync {
-    /// Handles the interrupt in the filter: no sleeping, no sleepable lock.
+    /// Handles the interrupt in the filter: no sleeping, no sleepable
+    /// lock, nothing that sends an event. [`Filter::Schedule`] asks for
+    /// [`InterruptSink::thread`].
     fn interrupt(&self, cx: &IrqCx) -> Filter;
+    /// What the filter left for a thread. The vector is not masked in the
+    /// meantime, and one call may stand for several the filter asked for.
+    fn thread(&self, s: &Sleepable);
 }
 
 impl core::fmt::Debug for Aperture {
@@ -421,6 +426,13 @@ fn interrupt_filter(d: &VgaPci, _: usize, cx: &IrqCx) -> Filter {
     }
 }
 
+/// The vector's thread: the GPU driver's, when its filter asked for it.
+fn interrupt_thread(d: &VgaPci, _: usize, s: &Sleepable) {
+    if let Some(sink) = d.aperture.as_ref().and_then(|a| a.sink.get()) {
+        sink.thread(s);
+    }
+}
+
 impl Driver for VgaPci {
     const NAME: &'static str = "vgapci";
     const IDS: Ids = Ids::Pci(&[DISPLAY_VGA, OLD_VGA]);
@@ -503,7 +515,7 @@ impl Driver for VgaPci {
         // Lock released before the handler is installed.
         let line = self.line.lock().take();
         if let Some(line) = line
-            && let Err(e) = cx.interrupt(line, Some(interrupt_filter), None, 0)
+            && let Err(e) = cx.interrupt(line, Some(interrupt_filter), Some(interrupt_thread), 0)
         {
             bus::manager().log(format_args!("vgapci: interrupt not installed ({e:?})"));
         }
