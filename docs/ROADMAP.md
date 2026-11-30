@@ -842,6 +842,16 @@ stock 15.1. Open:
     firmware's save allocated the file, wrote part of the data, and never wrote the directory
     entry; the old file had been freed rightly. Which call failed or returned early is not known:
     that loader reports nothing, and drops the statuses of the delete and of the close.
+
+    A test loader with the same calls, started by its own boot entry, then recorded them. Boot 1
+    (99,967 bytes) was clean. Boot 2 (180,179 bytes): the delete succeeded, and the **one
+    `EFI_FILE_PROTOCOL.Write` call returned `EFI_UNSUPPORTED` and said it took 0 bytes**. The
+    firmware had nonetheless allocated all 352 clusters and written part of the data (the file
+    read back through it differs from byte 52,236); `Close` succeeded, and the firmware then
+    reported the file's size as 180,179 while the disk's directory entry kept size 0. The loader
+    leaves the file on a failed write, so the clusters are lost. Why that write is refused (its
+    size, the buffer's address in the log ring, or both) is not known: the 99,967-byte write
+    from the same address succeeded.
   - **Earlier on 2026-11-30, on `5c6b600f`** (CI passed whole, `fsx` and `fsck_ffs` passed, `p2` and
     `p4`-`p6` passed all components), before the fixes that followed:
   - **`kyua` on `5c6b600f`:** the four target areas meet ADR-0016 (98.6% to 99.3% of FreeBSD's passes, no
