@@ -477,6 +477,12 @@ impl Driver for VgaPci {
         // Southern Islands has its registers elsewhere than the later parts.
         let southern_islands = vendor == VENDOR_AMD
             && amdgpu::si::Chip::from_device_id(child.function.header.ident.device).is_some();
+        if vendor == VENDOR_AMD {
+            // Decoding on before a BAR is mapped and read, as FreeBSD's
+            // `pci_activate_resource` does; firmware leaves it off on a
+            // function it does not use.
+            child.enable_memory();
+        }
         if southern_islands {
             aperture = si_aperture(cx, &child);
         } else if vendor == VENDOR_AMD {

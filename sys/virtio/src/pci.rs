@@ -137,21 +137,18 @@ pub struct VirtioPci {
 }
 
 impl VirtioPci {
-    /// Turns on decoding and bus mastering, chooses the interrupts, and
-    /// builds the instance.
+    /// Turns on bus mastering (and a legacy function's MSI-X table's
+    /// decoding), chooses the interrupts, and builds the instance.
     fn finish(
         cx: &mut AttachCx<'_>,
         child: Arc<PciChild>,
         mut dev: VirtioDevice,
     ) -> Result<Self, AttachError> {
-        // The legacy interface's registers are I/O ports, plus the MSI-X
-        // table's memory BAR; the modern one maps memory only.
-        if matches!(dev.regs, Regs::Legacy { .. }) {
-            child.enable_io();
-            if child.function.bars.iter().any(|b| b.kind != BarKind::Io) {
-                child.enable_memory();
-            }
-        } else {
+        // The attach turned on what its registers need. The legacy
+        // interface's MSI-X table is in a memory BAR besides.
+        if matches!(dev.regs, Regs::Legacy { .. })
+            && child.function.bars.iter().any(|b| b.kind != BarKind::Io)
+        {
             child.enable_memory();
         }
         child.set_bus_master(true);
@@ -262,6 +259,14 @@ impl Driver for Modern {
         let f = &child.function;
         let device_type = device_type(&f.header.ident).ok_or(AttachError::Decline)?;
         let caps = modern_caps(|at| child.read32(at), f).ok_or(AttachError::Decline)?;
+        // Decoding on before any register is touched, as FreeBSD turns it
+        // on when it activates a BAR (`pci_activate_resource`,
+        // sys/dev/pci/pci.c). Firmware leaves it off on functions it did not
+        // use. Under QEMU's `virt`, a read of a function that decodes nothing
+        // gives all ones, and, while another CPU changes the memory map (a
+        // function's decoding turned on), now and then a synchronous
+        // external abort.
+        child.enable_memory();
         // Map each BAR the structures use once; resources list the memory
         // BARs in order.
         let mut bars: Vec<u8> = Vec::new();
@@ -340,6 +345,9 @@ impl Driver for Legacy {
         }
         // BAR 0, the I/O registers (described on x86 only).
         let io = cx.io_ports(0).map_err(|_| AttachError::Decline)?;
+        // Decoding on before the first register (as for the modern
+        // interface).
+        child.enable_io();
         if io.len() < LEGACY_REGS {
             return Err(AttachError::Device("legacy registers too small"));
         }

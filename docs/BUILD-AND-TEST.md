@@ -624,6 +624,17 @@ pipeline definition stays thin.
 - Panics print a symbolized backtrace. Frame pointers are kept in all kernel builds
   (`-C force-frame-pointers=yes`).
 - Serial logs from all test runs are kept as artifacts.
+- **A synchronous external abort in an `aarch64` QEMU run** (`esr 0x96000010`, in an MMIO or ECAM
+  read, early in boot while drivers attach) can be QEMU's own. Under TCG (QEMU 10.2.2), reads made
+  while the PCI memory map changes on another CPU (a function's decoding turned on or off) have
+  aborted: with each virtio function forced to change the map over and over, the abort came on a
+  read of its own decoding function, and once on a read of configuration space (ECAM), which no
+  guest write unmaps (2026-11-30). Reads of a function that decodes nothing aborted too; alone,
+  some 8 million of them did not (they return all ones). Two runs of that forced test also ended
+  with QEMU exiting with no report. A normal boot hit it twice in a day, at virtio's first reset,
+  which then read an undecoding function's status 1,000,000 times (8 million reads a boot). Drivers
+  now turn decoding on before they touch a BAR, and a boot makes about 111 such reads. That
+  narrows the window; it does not close it. How often it happens now is not measured.
 - A QEMU boot case that times out is paused and its log ends with every CPU's registers and its
   frame-pointer chain (`xtask: CPU#n at PC, returns to ...`), read through the monitor. Subtract
   the `slide` the loader logged and symbolize them with `llvm-addr2line -f -i -e` on the kernel
