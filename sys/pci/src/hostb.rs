@@ -7,7 +7,7 @@
 //! the platform adds under a host bridge ([`set_children`]: `amdsmn` and
 //! `amdtemp` on an AMD processor, whose host bridge is the door to the
 //! System Management Network), as FreeBSD's `identify` routines add them
-//! to `hostb`. As there, it probes below every other driver, is quiet at
+//! to `hostb`: only under a bridge each one matches. As there, it probes below every other driver, is quiet at
 //! boot (`device_quiet`), and declines VIA's VT82C596 power-management
 //! function, which shares the class. FreeBSD adds an `agp` child for a
 //! bridge with an AGP capability; there is no `agp` driver here, so none is
@@ -39,6 +39,9 @@ pub struct Child {
     /// The class of an earlier entry it needs attached first
     /// (`device_find_child(parent, "amdsmn", -1)` finds it there).
     pub after: Option<&'static str>,
+    /// Whether the bridge with this vendor and device ID is one it drives
+    /// (`amdsmn_match`): only such a bridge gets the child.
+    pub matches: fn(u16, u16) -> bool,
 }
 
 /// What the platform names.
@@ -89,7 +92,12 @@ impl Driver for HostBridge {
 
     fn start(&self, cx: &mut StartCx<'_, Self>) -> Result<(), AttachError> {
         let mut added: Vec<(&'static str, bus::DeviceId)> = Vec::new();
-        for c in CHILDREN.get().copied().unwrap_or(&[]) {
+        let id = self.bridge.function.header.ident;
+        let children = CHILDREN.get().copied().unwrap_or(&[]);
+        for c in children
+            .iter()
+            .filter(|c| (c.matches)(id.vendor, id.device))
+        {
             let deps: Vec<_> = c
                 .after
                 .and_then(|class| added.iter().find(|(n, _)| *n == class))

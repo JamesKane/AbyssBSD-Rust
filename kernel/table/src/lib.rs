@@ -96,20 +96,23 @@ pub static X86_64: &[DriverDecl] = drivers![
     asmc::DRIVER,
 ];
 
-/// What `hostb` adds under every host bridge on x86_64: FreeBSD's `identify`
-/// routines for `amdsmn` and `amdtemp` (`files.x86`), both declining a bridge
-/// that is not an AMD processor's. `amdtemp` reads through `amdsmn`.
+/// What `hostb` adds under a host bridge on x86_64: FreeBSD's `identify`
+/// routines for `amdsmn` and `amdtemp` (`files.x86`), which add their child
+/// only under an AMD processor's bridge they know. `amdtemp` reads through
+/// `amdsmn`.
 #[cfg(any(target_arch = "x86_64", not(target_os = "none")))]
 pub static HOSTB_CHILDREN: &[pci::hostb::Child] = &[
     pci::hostb::Child {
         class: "amdsmn",
         description: "AMD System Management Network",
         after: None,
+        matches: amdsmn::has_smn,
     },
     pci::hostb::Child {
         class: "amdtemp",
         description: "AMD CPU on-die thermal sensors",
         after: Some("amdsmn"),
+        matches: amdsmn::has_smn,
     },
 ];
 

@@ -512,3 +512,22 @@ fn nothing_with_a_driver_waits_forever() {
         assert_eq!(stuck(name), want, "{name}");
     }
 }
+
+/// `hostb` gets `amdsmn` and `amdtemp` children only under a host bridge
+/// they drive, as FreeBSD's `identify` routines add them: bhyve's bridge
+/// and Intel's get none, so the tree has no device FreeBSD's has not.
+#[test]
+fn only_a_bridge_with_an_smn_gets_hostb_children() {
+    for c in crate::HOSTB_CHILDREN {
+        // The X870E's root complex.
+        assert!((c.matches)(0x1022, 0x14d8), "{}", c.class);
+        // bhyve's host bridge, QEMU q35's, and an AMD one not listed.
+        for (vendor, device) in [(0x1275, 0x1275), (0x8086, 0x29c0), (0x1022, 0x14da)] {
+            assert!(
+                !(c.matches)(vendor, device),
+                "{} {vendor:04x}:{device:04x}",
+                c.class
+            );
+        }
+    }
+}
