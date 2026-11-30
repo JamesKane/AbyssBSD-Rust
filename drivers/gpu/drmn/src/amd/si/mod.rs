@@ -7,6 +7,8 @@
 //! is left as it is. Starting power management is asked for later, by the
 //! sysctls of `si_power`. The hardware knowledge is in `amdgpu::si`.
 
+pub(crate) mod power;
+
 use alloc::vec::Vec;
 
 use amdgpu::regs::Window;

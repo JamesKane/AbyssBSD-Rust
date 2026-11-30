@@ -17,8 +17,8 @@ use amdgpu::rdna2::psp::{self, Command};
 use amdgpu::regs::Window;
 use vgapci::Aperture;
 
-use crate::amd::Bar5;
-use crate::psp::STAGING_AT;
+use crate::amd::rdna2::Bar5;
+use crate::amd::rdna2::psp::STAGING_AT;
 
 /// The display firmware's file.
 pub(crate) const PATH: &str = "/lib/firmware/amdgpu/dcn_3_1_5_dmcub.bin";
@@ -175,7 +175,7 @@ pub(crate) fn load(
     let r = psp
         .submit(
             &w,
-            &crate::psp::vram_memory(gpu, base),
+            &crate::amd::rdna2::psp::vram_memory(gpu, base),
             &Command::load_ip_firmware(
                 base + STAGING_AT as u64,
                 u32::try_from(size).unwrap_or(0),
@@ -249,7 +249,7 @@ fn round_trips(
         None => log(format_args!("DMCUB: the version request was not taken")),
     }
     let inbox = dmcub::Inbox::new(base + MAILBOXES_AT as u64);
-    let mem = crate::psp::vram_memory(gpu, base);
+    let mem = crate::amd::rdna2::psp::vram_memory(gpu, base);
     let nop = dmcub::header(dmcub::CMD_NOP, 0, false, 0).to_le_bytes();
     match inbox.submit(w, &mem, &nop, 100, 1000, &pause) {
         Ok(()) => log(format_args!(

@@ -57,8 +57,8 @@ impl Amd {
         }
         let pause = |us: u32| bus::manager().delay_us(u64::from(us));
         let vram_base = u64::from(w.read32(flip::FB_LOCATION_BASE) & 0xffff) << 24;
-        let inbox = dmcub::Inbox::new(vram_base + crate::dmcub::MAILBOXES_AT as u64);
-        let mem = crate::psp::vram_memory(&gpu, vram_base);
+        let inbox = dmcub::Inbox::new(vram_base + crate::amd::rdna2::dmcub::MAILBOXES_AT as u64);
+        let mem = crate::amd::rdna2::psp::vram_memory(&gpu, vram_base);
         let r = inbox.submit(&w, &mem, &dmcub::transmitter_disable(), 200, 1000, &pause);
         self.log(format_args!(
             "link break: transmitter off: {r:?}; FIFO status {:#010x}",
@@ -121,7 +121,7 @@ impl Amd {
             "scan-out test: {pages} pages at {base:#x}; frames {before}; fault status {:?}",
             faults(&w)
         ));
-        if let Err(e) = crate::kms::show_system_pages(&me, &gpu, &list, 0) {
+        if let Err(e) = crate::amd::rdna2::kms::show_system_pages(&me, &gpu, &list, 0) {
             self.log(format_args!("scan-out test: {e:?}"));
             return Err(e);
         }
@@ -232,7 +232,7 @@ impl Amd {
             self.log(format_args!("SMU: metrics: {e:?}"));
             return Err(abi::errno::Errno::EIO);
         }
-        let mem = crate::psp::vram_memory(&gpu, base);
+        let mem = crate::amd::rdna2::psp::vram_memory(&gpu, base);
         mem.invalidate();
         let mut b = [0u8; smu::METRICS_BYTES];
         for (i, c) in b.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -690,7 +690,7 @@ impl Amd {
         let log = |args: core::fmt::Arguments<'_>| self.log(args);
         let mut slot = self.gfx.lock().take();
         if slot.is_none() {
-            match crate::gcring::start(&gpu, &log) {
+            match crate::amd::rdna2::gcring::start(&gpu, &log) {
                 Ok(g) => slot = Some(g),
                 Err(e) => {
                     self.log(format_args!("GC: ring not started: {e:?}"));
@@ -700,7 +700,7 @@ impl Amd {
         }
         let ok = slot
             .as_mut()
-            .is_some_and(|g| crate::gcring::test(&gpu, g, &log));
+            .is_some_and(|g| crate::amd::rdna2::gcring::test(&gpu, g, &log));
         *self.gfx.lock() = slot;
         if ok { Ok(()) } else { Err(Errno::EIO) }
     }
@@ -767,7 +767,7 @@ impl Amd {
         let gpu = self.gpu()?;
         let log = |args: core::fmt::Arguments<'_>| self.log(args);
         let mut g = self.gfx.lock().take().ok_or(Errno::ENXIO)?;
-        let ok = crate::gcring::vm_test(&gpu, &mut g, &log);
+        let ok = crate::amd::rdna2::gcring::vm_test(&gpu, &mut g, &log);
         *self.gfx.lock() = Some(g);
         if ok { Ok(()) } else { Err(Errno::EIO) }
     }
@@ -790,7 +790,7 @@ impl Amd {
     pub(crate) fn gc_probe(&self) -> Result<(), abi::errno::Errno> {
         let gpu = self.gpu()?;
         let log = |args: core::fmt::Arguments<'_>| self.log(args);
-        crate::gcload::snapshot(&gpu, "probe", &log);
+        crate::amd::rdna2::gcload::snapshot(&gpu, "probe", &log);
         Ok(())
     }
 
@@ -1034,7 +1034,7 @@ impl Amd {
 /// The triggers.
 pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) {
     let r = Arc::clone(a);
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "discover",
@@ -1042,7 +1042,7 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         move || r.discover(),
     );
     let r = Arc::clone(a);
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "vram",
@@ -1050,14 +1050,14 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         move || r.vram_probe(),
     );
     let r = Arc::clone(a);
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "refresh",
         "Write 1 to count frames for three seconds and log the refresh rate they make (read-only)",
         move || r.refresh(),
     );
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "panic_restore",
@@ -1068,7 +1068,7 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         },
     );
     let r = Arc::clone(a);
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "flip",
@@ -1076,7 +1076,7 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         move || r.flip_test(),
     );
     let r = Arc::clone(a);
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "gmc",
@@ -1084,7 +1084,7 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         move || r.gmc(amdgpu::rdna2::gmc::Hub::Gfx),
     );
     let r = Arc::clone(a);
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "gmc_mm",
@@ -1092,7 +1092,7 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         move || r.gmc(amdgpu::rdna2::gmc::Hub::Mm),
     );
     let r = Arc::clone(a);
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "psp",
@@ -1107,7 +1107,7 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         },
     );
     let r = Arc::clone(a);
-    crate::control::trigger_with(
+    crate::sysctls::trigger_with(
         t,
         node,
         "mode",
@@ -1253,10 +1253,10 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         ),
     ] {
         let r = Arc::clone(a);
-        crate::control::trigger(t, node, name, help, move || f(&r));
+        crate::sysctls::trigger(t, node, name, help, move || f(&r));
     }
     let r = Arc::clone(a);
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "gc_fw",
@@ -1269,7 +1269,7 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         },
     );
     let r = Arc::clone(a);
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "dmcub",
@@ -1284,7 +1284,7 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         },
     );
     let r = Arc::clone(a);
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "doorbells",
@@ -1292,7 +1292,7 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         move || r.doorbells(),
     );
     let r = Arc::clone(a);
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "interrupts",
@@ -1300,7 +1300,7 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         move || r.start_interrupts(),
     );
     let r = Arc::clone(a);
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "memory",
@@ -1308,7 +1308,7 @@ pub(super) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, a: &Arc<Amd>) 
         move || r.memory(),
     );
     let r = Arc::clone(a);
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "display",

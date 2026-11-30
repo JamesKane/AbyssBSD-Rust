@@ -12,7 +12,7 @@ use amdgpu::regs::Window;
 use sync::SpinLock;
 use vgapci::Aperture;
 
-use crate::amd::Bar5;
+use crate::amd::rdna2::Bar5;
 
 /// `HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION`: the height in the upper half, the
 /// width in the lower.
@@ -32,9 +32,9 @@ struct Scanout {
     base: u64,
     hdp_ready: SpinLock<bool>,
     /// The interrupts: while they run, frames come from them.
-    irq: Arc<crate::interrupt::Irq>,
+    irq: Arc<crate::amd::rdna2::interrupt::Irq>,
     /// The driver, for a mode set.
-    amd: Weak<crate::amd::Amd>,
+    amd: Weak<crate::amd::rdna2::Amd>,
 }
 
 impl Display for Scanout {
@@ -105,7 +105,7 @@ impl Display for Scanout {
         // What the monitor's EDID allows of the modes the card can set.
         match self.amd.upgrade() {
             Some(amd) => amd.offered_modes(),
-            None => crate::sink::settable(),
+            None => crate::amd::rdna2::sink::settable(),
         }
         .into_iter()
         .map(|(_, m)| m)
@@ -145,7 +145,7 @@ pub(crate) enum Refused {
 /// caches, the hubs' translation caches invalidated, then a flip to the
 /// slot's GART address.
 pub(crate) fn show_system_pages(
-    amd: &Arc<crate::amd::Amd>,
+    amd: &Arc<crate::amd::rdna2::Amd>,
     gpu: &Arc<Aperture>,
     pages: &[u64],
     slot: u8,
@@ -165,14 +165,14 @@ pub(crate) fn show_system_pages(
         // reads memory without snooping them.
         mem.clean(mem.virt(*pa).as_ptr(), 4096);
         let e = amdgpu::rdna2::scanout::entry(*pa);
-        let off = crate::amd::GART_AT + (first + i) * 8;
+        let off = crate::amd::rdna2::GART_AT + (first + i) * 8;
         gpu.vram_write32(off, u32::try_from(e & 0xffff_ffff).unwrap_or(0));
         gpu.vram_write32(off + 4, u32::try_from(e >> 32).unwrap_or(0));
     }
     let w = Bar5(gpu);
     // The table is in video memory: the writes complete, then are made
     // visible; the hubs forget what they had translated.
-    let _ = gpu.vram_read32(crate::amd::GART_AT);
+    let _ = gpu.vram_read32(crate::amd::rdna2::GART_AT);
     flip::hdp_flush(&w);
     let pause = || bus::manager().delay_us(10);
     for hub in [Hub::Gfx, Hub::Mm] {
@@ -187,8 +187,8 @@ pub(crate) fn show_system_pages(
 /// The card for `gpu`'s display, if it is the one the console shows.
 pub(crate) fn card(
     gpu: &Arc<Aperture>,
-    irq: Arc<crate::interrupt::Irq>,
-    amd: Weak<crate::amd::Amd>,
+    irq: Arc<crate::amd::rdna2::interrupt::Irq>,
+    amd: Weak<crate::amd::rdna2::Amd>,
 ) -> Result<Arc<AmdKms>, Refused> {
     let phys = gpu.vram_phys().ok_or(Refused::NoAperture)?;
     let w = Bar5(gpu);

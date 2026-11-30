@@ -14,7 +14,7 @@ use amdgpu::rdna2::gmc::{self, Hub};
 use amdgpu::rdna2::vm::{Flags, MemoryType};
 use vgapci::Aperture;
 
-use crate::amd::{Bar5, GART_AT};
+use crate::amd::rdna2::{Bar5, GART_AT};
 
 /// The fence words' page.
 pub(crate) const FENCES: u64 = 0x3000_0000;

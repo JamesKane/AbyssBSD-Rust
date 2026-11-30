@@ -11,8 +11,8 @@ use amdgpu::rdna2::psp::{self, Command, Psp};
 use amdgpu::regs::Window;
 use vgapci::Aperture;
 
-use crate::amd::Bar5;
-use crate::psp::STAGING_AT;
+use crate::amd::rdna2::Bar5;
+use crate::amd::rdna2::psp::STAGING_AT;
 
 /// Where the files are, and which.
 pub(crate) const DIR: &str = "/lib/firmware/amdgpu/";
@@ -136,7 +136,7 @@ pub(crate) fn load(
 ) -> Result<(), Stopped> {
     let w = Bar5(gpu);
     let base = u64::from(w.read32(amdgpu::rdna2::flip::FB_LOCATION_BASE) & 0xffff) << 24;
-    let mem = crate::psp::vram_memory(gpu, base);
+    let mem = crate::amd::rdna2::psp::vram_memory(gpu, base);
     let pause = |us: u32| bus::manager().delay_us(u64::from(us));
     let list = gcfw::load_list(files).map_err(Stopped::Firmware)?;
     for image in &list {

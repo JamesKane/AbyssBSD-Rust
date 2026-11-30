@@ -27,7 +27,18 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
 mod debug;
+mod dmcub;
+mod gart;
+mod gcload;
+mod gcring;
+mod hotplug;
+mod interrupt;
+mod kms;
+mod psp;
+mod render;
 mod reset;
+mod sink;
+mod vram;
 
 use amdgpu::rdna2::discovery::{Discovery, hw};
 use amdgpu::rdna2::{display, regs};
@@ -73,12 +84,12 @@ pub(crate) struct Amd {
     /// The graphics card, once registered.
     pub(crate) kms: SpinLock<Option<(Arc<amd_kms::AmdKms>, Arc<drm::Card>)>>,
     /// The interrupts.
-    pub(crate) irq: Arc<crate::interrupt::Irq>,
+    pub(crate) irq: Arc<crate::amd::rdna2::interrupt::Irq>,
     /// The page the hubs send faults and aperture misses to, while the
     /// hubs are set up.
     dummy: SpinLock<Option<vm::dma::DmaCoherent<u8>>>,
     /// The security processor's ring, once made.
-    psp: SpinLock<Option<crate::psp::Brought>>,
+    psp: SpinLock<Option<crate::amd::rdna2::psp::Brought>>,
     /// Whether the audio side of HDMI is prepared (stage R3.4).
     hdmi_prepared: core::sync::atomic::AtomicBool,
     /// The pixel clock now running, in kHz (the firmware's, until a mode
@@ -98,9 +109,9 @@ pub(crate) struct Amd {
     /// A mode set is running (one at a time).
     modeset_busy: core::sync::atomic::AtomicBool,
     /// The graphics ring, once started (stage R4).
-    gfx: SpinLock<Option<crate::gcring::Gfx>>,
+    gfx: SpinLock<Option<crate::amd::rdna2::gcring::Gfx>>,
     /// System DMA engine 0, once started.
-    sdma: SpinLock<Option<crate::gcring::Sdma>>,
+    sdma: SpinLock<Option<crate::amd::rdna2::gcring::Sdma>>,
     /// A chip reset is running.
     reset_busy: core::sync::atomic::AtomicBool,
     /// A chip reset leaves out the video BIOS's initialisation (a test of
@@ -108,7 +119,7 @@ pub(crate) struct Amd {
     skip_asic_init: core::sync::atomic::AtomicBool,
     /// The render interface, once the card has one (a reset completes its
     /// jobs).
-    render: SpinLock<Option<Weak<crate::render::Render>>>,
+    render: SpinLock<Option<Weak<crate::amd::rdna2::render::Render>>>,
     /// What the monitor's EDID said, if it was read (stage R3.5).
     pub(crate) sink: SpinLock<Option<edid::Edid>>,
     /// A monitor is connected (the hot-plug line, debounced).
@@ -168,7 +179,7 @@ impl Amd {
             hdp_ready: core::sync::atomic::AtomicBool::new(false),
             gfx_state: core::sync::atomic::AtomicU8::new(0),
             dri_unit: core::sync::atomic::AtomicI32::new(-1),
-            irq: Arc::new(crate::interrupt::Irq::new(gpu.clone())),
+            irq: Arc::new(crate::amd::rdna2::interrupt::Irq::new(gpu.clone())),
             gpu,
             kms: SpinLock::new(None),
             dummy: SpinLock::new(None),
@@ -290,14 +301,15 @@ impl Amd {
         }
         // The monitor first: the card's modes follow its EDID.
         self.read_sink();
-        let card = match crate::kms::card(&gpu, Arc::clone(&self.irq), self.me.clone()) {
+        let card = match crate::amd::rdna2::kms::card(&gpu, Arc::clone(&self.irq), self.me.clone())
+        {
             Ok(c) => c,
             Err(e) => {
                 self.log(format_args!("no graphics card: {e:?}"));
                 return;
             }
         };
-        let render = crate::render::Render::new(self.me.clone());
+        let render = crate::amd::rdna2::render::Render::new(self.me.clone());
         // A fence's interrupt wakes whoever waits for a job.
         *self.render.lock() = Some(Arc::downgrade(&render));
         let queue = render.queue();
@@ -348,7 +360,7 @@ impl Amd {
         }
         *self.kms.lock() = Some((card, node));
         if let Some(me) = self.me.upgrade() {
-            crate::hotplug::start(&me);
+            crate::amd::rdna2::hotplug::start(&me);
         }
     }
 
@@ -486,12 +498,12 @@ impl Amd {
             self.log(format_args!("PSP: no firmware reader"));
             return;
         };
-        let toc = match fw.read(s, crate::psp::TOC_PATH) {
+        let toc = match fw.read(s, crate::amd::rdna2::psp::TOC_PATH) {
             Ok(t) => t,
             Err(e) => {
                 self.log(format_args!(
                     "PSP: {} not read: {e:?}",
-                    crate::psp::TOC_PATH
+                    crate::amd::rdna2::psp::TOC_PATH
                 ));
                 return;
             }
@@ -508,7 +520,7 @@ impl Amd {
             flip::hdp_init(&Bar5(&gpu));
         }
         let log = |args: core::fmt::Arguments<'_>| self.log(args);
-        match crate::psp::bring_up(&gpu, &toc, &log) {
+        match crate::amd::rdna2::psp::bring_up(&gpu, &toc, &log) {
             Ok(b) => {
                 self.log(format_args!(
                     "PSP: up; trusted memory zone {:#x} bytes",
@@ -556,7 +568,7 @@ impl Amd {
     }
 
     /// The started graphics block, locked.
-    pub(crate) fn gfx_lock(&self) -> sync::SpinGuard<'_, Option<crate::gcring::Gfx>> {
+    pub(crate) fn gfx_lock(&self) -> sync::SpinGuard<'_, Option<crate::amd::rdna2::gcring::Gfx>> {
         self.gfx.lock()
     }
 
@@ -596,15 +608,15 @@ impl Amd {
         };
         let log = |args: core::fmt::Arguments<'_>| self.log(args);
         use amdgpu::regs::Window;
-        if Bar5(&gpu).read32(crate::gcload::BOOTLOAD_STATUS) >> 31 == 0 {
+        if Bar5(&gpu).read32(crate::amd::rdna2::gcload::BOOTLOAD_STATUS) >> 31 == 0 {
             self.gc_load(s);
         }
-        match crate::gcring::start(&gpu, &log) {
+        match crate::amd::rdna2::gcring::start(&gpu, &log) {
             Ok(g) => {
                 let fences = g.fences();
                 *self.gfx.lock() = Some(g);
                 // The system DMA engine too; the graphics ring works without.
-                match crate::gcring::start_sdma(&gpu, fences, &log) {
+                match crate::amd::rdna2::gcring::start_sdma(&gpu, fences, &log) {
                     Ok(d) => *self.sdma.lock() = Some(d),
                     Err(e) => self.log(format_args!("SDMA: not started: {e:?}")),
                 }
@@ -622,7 +634,7 @@ impl Amd {
         self.gfx
             .lock()
             .as_ref()
-            .map_or(0, crate::gcring::Gfx::compute_rings)
+            .map_or(0, crate::amd::rdna2::gcring::Gfx::compute_rings)
     }
 
     /// Whether system DMA engine 0 has been started.
@@ -631,7 +643,7 @@ impl Amd {
     }
 
     /// The started system DMA engine, locked.
-    pub(crate) fn sdma_lock(&self) -> sync::SpinGuard<'_, Option<crate::gcring::Sdma>> {
+    pub(crate) fn sdma_lock(&self) -> sync::SpinGuard<'_, Option<crate::amd::rdna2::gcring::Sdma>> {
         self.sdma.lock()
     }
 
@@ -662,8 +674,8 @@ impl Amd {
             return;
         };
         let mut data = alloc::vec::Vec::new();
-        for name in crate::gcload::FILES {
-            let path = alloc::format!("{}{name}", crate::gcload::DIR);
+        for name in crate::amd::rdna2::gcload::FILES {
+            let path = alloc::format!("{}{name}", crate::amd::rdna2::gcload::DIR);
             match fw.read(s, &path) {
                 Ok(d) => data.push(d),
                 Err(e) => {
@@ -682,10 +694,10 @@ impl Amd {
             mec2: &data[5],
             rlc: &data[6],
         };
-        crate::gcload::snapshot(&gpu, "before", &log);
-        match crate::gcload::load(&gpu, &mut brought.psp, &files, &log) {
+        crate::amd::rdna2::gcload::snapshot(&gpu, "before", &log);
+        match crate::amd::rdna2::gcload::load(&gpu, &mut brought.psp, &files, &log) {
             Ok(()) => {
-                let (cp, boot, done) = crate::gcload::wait_autoload(&gpu, 2000);
+                let (cp, boot, done) = crate::amd::rdna2::gcload::wait_autoload(&gpu, 2000);
                 self.log(format_args!(
                     "GC: autoload {}: CP_STAT {cp:#x}, RLC_RLCS_BOOTLOAD_STATUS {boot:#010x}",
                     if done {
@@ -694,7 +706,7 @@ impl Amd {
                         "did not finish in 2 s"
                     }
                 ));
-                crate::gcload::snapshot(&gpu, "after the autoload", &log);
+                crate::amd::rdna2::gcload::snapshot(&gpu, "after the autoload", &log);
             }
             Err(e) => self.log(format_args!("GC: stopped: {e:?}")),
         }
@@ -719,10 +731,10 @@ impl Amd {
             *self.psp.lock() = Some(brought);
             return;
         };
-        match fw.read(s, crate::dmcub::PATH) {
+        match fw.read(s, crate::amd::rdna2::dmcub::PATH) {
             Ok(file) => {
                 let log = |args: core::fmt::Arguments<'_>| self.log(args);
-                match crate::dmcub::load(&gpu, &mut brought.psp, &file, &log) {
+                match crate::amd::rdna2::dmcub::load(&gpu, &mut brought.psp, &file, &log) {
                     Ok(()) => {
                         self.dmcub_up
                             .store(true, core::sync::atomic::Ordering::Release);
@@ -733,7 +745,7 @@ impl Amd {
             }
             Err(e) => self.log(format_args!(
                 "DMCUB: {} not read: {e:?}",
-                crate::dmcub::PATH
+                crate::amd::rdna2::dmcub::PATH
             )),
         }
         *self.psp.lock() = Some(brought);
@@ -798,13 +810,13 @@ impl Amd {
         };
         match edid::parse(&raw) {
             Ok(e) => {
-                let modes = crate::sink::offered(Some(&e));
+                let modes = crate::amd::rdna2::sink::offered(Some(&e));
                 self.log(format_args!(
                     "sink: {:?}, {} timings in the EDID, {} offered of the card's {}",
                     e.name,
                     e.modes.len(),
                     modes.len(),
-                    crate::sink::SETTABLE.len()
+                    crate::amd::rdna2::sink::SETTABLE.len()
                 ));
                 *self.sink.lock() = Some(e);
             }
@@ -846,10 +858,11 @@ impl Amd {
     /// The modes the card offers: those of the table it can set that the
     /// monitor's EDID lists, or the whole table before the EDID is read.
     pub(crate) fn offered_modes(&self) -> alloc::vec::Vec<(u8, kms_check::Mode)> {
-        crate::sink::offered(self.sink.lock().as_ref())
+        crate::amd::rdna2::sink::offered(self.sink.lock().as_ref())
     }
 
-    /// Sets the mode `mode` (one of the modes the card can set, [`crate::sink::settable`]), or the
+    /// Sets the mode `mode` (one of the modes the card can set,
+    /// [`crate::amd::rdna2::sink::settable`]), or the
     /// firmware's if `None`; the card's display calls it on a mode set. A
     /// pixel clock change needs the display firmware, which is loaded here on
     /// the first need (this may sleep on `s`, the requesting thread).
@@ -862,7 +875,7 @@ impl Amd {
         use core::sync::atomic::Ordering;
         let vic = match mode {
             None => 16,
-            Some(m) => crate::sink::settable()
+            Some(m) => crate::amd::rdna2::sink::settable()
                 .into_iter()
                 .find(|(_, w)| {
                     (w.hdisplay, w.vdisplay, w.htotal, w.vtotal, w.clock_khz)
@@ -877,7 +890,7 @@ impl Amd {
         let mut result = Ok(());
         // The display firmware is needed for any clock other than the one
         // running; the platform's own copy of the video BIOS is read then.
-        let wanted = crate::sink::settable()
+        let wanted = crate::amd::rdna2::sink::settable()
             .into_iter()
             .find(|(v, _)| *v == vic)
             .map_or(0, |(_, m)| m.clock_khz);
@@ -980,8 +993,8 @@ impl Amd {
         let wide = u32::from(mode.hdisplay) * 9 == u32::from(mode.vdisplay) * 16;
         let before = flip::frame_count(&w);
         let vram_base = u64::from(w.read32(flip::FB_LOCATION_BASE) & 0xffff) << 24;
-        let inbox = dmcub::Inbox::new(vram_base + crate::dmcub::MAILBOXES_AT as u64);
-        let mem = crate::psp::vram_memory(&gpu, vram_base);
+        let inbox = dmcub::Inbox::new(vram_base + crate::amd::rdna2::dmcub::MAILBOXES_AT as u64);
+        let mem = crate::amd::rdna2::psp::vram_memory(&gpu, vram_base);
         // One firmware command, waited for; logs what it did.
         let command = |what: &str, bytes: &[u8]| -> bool {
             match inbox.submit(&w, &mem, bytes, 200, 1000, &pause) {

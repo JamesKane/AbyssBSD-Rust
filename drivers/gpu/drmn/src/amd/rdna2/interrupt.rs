@@ -17,7 +17,7 @@ use irq::Filter;
 use sched::IrqCx;
 use vgapci::{Aperture, InterruptSink};
 
-use crate::amd::Bar5;
+use crate::amd::rdna2::Bar5;
 
 /// Where the interrupt handler's ring is in video memory (BAR0 offset): past
 /// the display surfaces (`amd-kms`), well below the top 2 MiB.
@@ -152,17 +152,17 @@ impl Irq {
         }
         if let Some(mem) = self.ring.get() {
             mem.copy_from_slice(0, &alloc::vec![0u8; bytes + 16]);
-            crate::gart::map_system(
+            crate::amd::rdna2::gart::map_system(
                 gpu,
-                crate::gart::INTERRUPT_RING,
+                crate::amd::rdna2::gart::INTERRUPT_RING,
                 mem.bus_addr(),
                 (bytes + 4096) / 4096,
             );
             self.in_memory.store(true, Ordering::Release);
             return ih::Ring {
-                address: crate::gart::INTERRUPT_RING,
+                address: crate::amd::rdna2::gart::INTERRUPT_RING,
                 bytes: RING_BYTES,
-                writeback: crate::gart::INTERRUPT_RING + u64::from(RING_BYTES),
+                writeback: crate::amd::rdna2::gart::INTERRUPT_RING + u64::from(RING_BYTES),
                 snoop: true,
             };
         }

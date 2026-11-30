@@ -13,7 +13,7 @@ use amdgpu::rdna2::hpd;
 use amdgpu::regs::Window;
 use drm::DrmDriver as _;
 
-use crate::amd::{Amd, Bar5};
+use crate::amd::rdna2::{Amd, Bar5};
 
 /// How long the watcher sleeps when no interrupt comes: it looks at the
 /// lines anyway, so a lost interrupt costs a second, not a missed monitor.

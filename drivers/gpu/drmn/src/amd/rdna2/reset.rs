@@ -150,7 +150,7 @@ impl Amd {
         // The security processor's ring and zone given back first, so it can
         // be built again afterwards (03 section 9).
         if let Some(b) = self.psp.lock().take() {
-            crate::psp::tear_down(&gpu, b, &|a| self.log(a));
+            crate::amd::rdna2::psp::tear_down(&gpu, b, &|a| self.log(a));
         }
         // 2. The flag, the configuration space saved, bus mastering off.
         w.write32(SCRATCH_3, w.read32(SCRATCH_3) | GUI_HUNG);

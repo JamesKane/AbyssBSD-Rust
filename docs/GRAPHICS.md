@@ -762,7 +762,7 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
   (1080p25 has the totals of 1080p50). `dev.drmn.<unit>.sink` shows the result. The plane takes a size equal to one of the
   modes' at the corner and copies exactly that size into the surface, whose pitch stays 1920 pixels; a mode-set
   commit calls `Display::set_mode` and turning the controller off sets the firmware's mode again.
-- **Hot-plug** (`drivers/gpu/drmn/src/hotplug.rs`, `drivers/gpu/amd/amdgpu/src/rdna2/hpd.rs`; 08 section 4.3). A kernel thread
+- **Hot-plug** (`drivers/gpu/drmn/src/amd/rdna2/hotplug.rs`, `drivers/gpu/amd/amdgpu/src/rdna2/hpd.rs`; 08 section 4.3). A kernel thread
   (`amd-hpd`) reads the line's sense (`HPD0_DC_HPD_INT_STATUS` `0x14f50` bit 1; `0x12` with the Dell connected)
   every 250 ms and needs four agreeing reads (one second) to call a change. **Unplugged:** the EDID is
   forgotten and `Connector::detect` says disconnected (`Display::connected`). **Plugged in:** the EDID is read
@@ -816,7 +816,7 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
 
 ### 16.4 The security processor and the engines' firmware
 
-- **PSP** (`drivers/gpu/amd/amdgpu/src/rdna2/psp.rs`, `drivers/gpu/drmn/src/psp.rs`): the secure OS is already running at handover
+- **PSP** (`drivers/gpu/amd/amdgpu/src/rdna2/psp.rs`, `drivers/gpu/drmn/src/amd/rdna2/psp.rs`): the secure OS is already running at handover
   (`C2PMSG_81` nonzero; version register `0x420016`). The driver creates the ring (MP0 `C2PMSG_64`, `_67`
   write pointer, `_69` to `_71` address and size; 64-byte frames), loads the table of contents
   (`psp_13_0_5_toc.bin` from offset `0x100`, 1,536 bytes, command `0x20`) and sets up the trusted memory zone
@@ -825,7 +825,7 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
   from linux-firmware 20261019, checked against 02 section 11) on a kernel thread, because a sysctl writer
   cannot sleep. **Teardown** (03 section 9) destroys the zone (command `0x07`) then the ring
   (`DESTROY_RINGS` `0x00030000`); a chip reset needs it because the security processor survives a mode-2 reset.
-- **Engines' firmware** (`drivers/gpu/amd/amdgpu/src/rdna2/gcfw.rs`, `drivers/gpu/drmn/src/gcload.rs`): the vendor containers give
+- **Engines' firmware** (`drivers/gpu/amd/amdgpu/src/rdna2/gcfw.rs`, `drivers/gpu/drmn/src/amd/rdna2/gcload.rs`): the vendor containers give
   twelve images in the security processor's order (SDMA0, CE, PFP, ME, MEC1, MEC2, the restore lists CNTL, GPM,
   SRM, IRAM, DRAM, RLC_G), each loaded through the staging buffer, then the start-autoload command. Size
   vectors (SDMA 33,792; CE 263,040; PFP and ME 263,168; MEC 267,440; RLC_G 25,088) are checked on the vendor's
@@ -840,7 +840,7 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
 
 ### 16.5 The display firmware, HDMI and mode setting
 
-- **Display microcontroller** (`drivers/gpu/amd/amdgpu/src/rdna2/dmcub.rs`, `drivers/gpu/drmn/src/dmcub.rs`; 08 section 3.2): the
+- **Display microcontroller** (`drivers/gpu/amd/amdgpu/src/rdna2/dmcub.rs`, `drivers/gpu/drmn/src/amd/rdna2/dmcub.rs`; 08 section 3.2): the
   platform's firmware is asked to stop, the unit is held in reset, the security processor loads the driver's image
   (type 51, 239,392 bytes), windows 2 to 6 (region 5), mailboxes and boot options are programmed, the unit
   released; `DMCUB_SCRATCH0` goes `0x42` to `0x43` (display firmware, mailbox ready). The picture never blanks
@@ -930,7 +930,7 @@ Mesa's `radeonsi` on a render node, and runs Sway with hardware rendering. The N
 
 ### 16.7 The render node and Mesa
 
-The card has a render node (`dri/renderD<128+N>`, device `drm/<128+N>`; `drivers/gpu/drmn/src/render.rs`) that takes
+The card has a render node (`dri/renderD<128+N>`, device `drm/<128+N>`; `drivers/gpu/drmn/src/amd/rdna2/render.rs`) that takes
 rendering requests only: amdgpu interface 3.64 with `INFO`, `GEM_CREATE/MMAP/VA/OP/METADATA/WAIT_IDLE`, contexts,
 buffer lists, `CS` (IB, fence and syncobj-out chunks), `WAIT_CS`, and synchronisation objects in `sys/drm`
 (create, destroy, wait, reset, signal, the timeline requests, descriptors, `SYNCOBJ_EVENTFD`, and sync file export and import: §16.12 and §16.13). Mesa's `radeonsi` (ACO) initialises
@@ -956,7 +956,7 @@ Mesa does not use the compute and DMA rings by default; the interface offers the
   guilty; every context reads that a reset happened (`QUERY2` flags bit 0 and bit 2, hangs 1).
   `tests/graphics/amdhang.c` hangs each engine and checks the wait returns after 2.0 s, the state says so, and
   the engine runs a job afterwards.
-- **Full chip reset** (`chip_reset`, `drivers/gpu/drmn/src/amd/reset.rs`; 10 sections 3, 5 and 8): the flag is
+- **Full chip reset** (`chip_reset`, `drivers/gpu/drmn/src/amd/rdna2/reset.rs`; 10 sections 3, 5 and 8): the flag is
   `BIOS_SCRATCH_3` (BAR5 byte `0x13c`) bit 29; the security processor's zone and ring are destroyed; PCI
   configuration is saved (`PciChild::save_state`) and bus mastering cleared; SMU message 10 with argument 2
   (mode 2) is sent; configuration is restored; `RCC_CONFIG_MEMSIZE` (dword `0xde3`) is polled; the **AtomBIOS
@@ -986,7 +986,7 @@ Mesa does not use the compute and DMA rings by default; the interface offers the
 
 ### 16.9 Debug triggers
 
-One-shot sysctls in `drivers/gpu/drmn/src/amd/debug.rs` (`dev.drmn.<unit>.<name>`, written with 1; all left out by
+One-shot sysctls in `drivers/gpu/drmn/src/amd/rdna2/debug.rs` (`dev.drmn.<unit>.<name>`, written with 1; all left out by
 `hw.drmn.debug=0`, on by default): reads (`discover`, `display`, `memory`, `vram`, `gc_probe`, `smu_probe`, `smu_metrics`, `fence_words`, `afmt_probe`, `ddc_probe`,
 `mode_probe`, `vbios_dump`; and `sink` and `irq`, which are always present); bring-up pieces (`psp`, `gmc`,
 `gmc_mm`, `interrupts`, `doorbells`, `dmcub`, `gc_fw`, `gc_ring`, `gc_vm`, `asic_init`); display (`flip`,
@@ -1091,7 +1091,7 @@ the refusals (a plain syncobj descriptor, an empty syncobj, a bad descriptor) ar
 
 ### 16.14 Scan-out in place, ordering, deadlines, modes and link health
 
-- **Scan-out in place** (`drivers/gpu/amd/amdgpu/src/rdna2/scanout.rs`, `drivers/gpu/drmn/src/kms.rs`, `drivers/gpu/amd/kms`; 08 section
+- **Scan-out in place** (`drivers/gpu/amd/amdgpu/src/rdna2/scanout.rs`, `drivers/gpu/drmn/src/amd/rdna2/kms.rs`, `drivers/gpu/amd/kms`; 08 section
   2.3.1). The display hub's context 0 is programmed as a copy of the GART (`DCN_VM_CONTEXT0_CNTL` `0xe864` 0,
   start 0, end `0x3ffff`, base `0xe868`/`0xe86c` the table's physical address with VALID, the low half last and
   polled; `HUBPREQ0_DCN_VM_MX_L1_TLB_CNTL` `0xec0c` = `0x19`), once, after the hubs are set up. A buffer that is
@@ -1157,7 +1157,7 @@ one word, more when the engine is busy) was behind most of it:
 - **The compute rings had no fence interrupt.** Only graphics ring 0's end-of-pipe interrupt was enabled; the
   four pipes of the first micro engine (`CP_ME1_PIPE0_INT_CNTL` at `0xc214`, bit 26, from the vendor's MIT
   register header) were not, so a compute job's waiter was woken by the 50 ms poll: 50 ms per compute job.
-- **The fence words are in system memory** (`drivers/gpu/drmn/src/gart.rs`, `Fences` in `gcring.rs`): one page,
+- **The fence words are in system memory** (`drivers/gpu/drmn/src/amd/rdna2/gart.rs`, `Fences` in `gcring.rs`): one page,
   entered in the GART at `0x3000_0000` (snooped), each word 64 bytes apart. A wait read the word four or five
   times, each a read of video memory. (The spacing matters: a hung graphics job's fence packet, run when its
   queue is reset, writes its value 16 bytes past its address; with the words 4 bytes apart that landed in a
@@ -1179,7 +1179,7 @@ one word, more when the engine is busy) was behind most of it:
   high-poly` went from 6,904 to 9,080 frames per second (FreeBSD 8,717). A first attempt that cleared the
   snoop bit of every large buffer with the processor's mappings still write-back made the engines read stale
   command buffers: the two sides have to change together.
-- **A pool of video memory for buffers** (`drivers/gpu/drmn/src/vram.rs`: 32 MiB, from 224 to 256 MiB of the 512,
+- **A pool of video memory for buffers** (`drivers/gpu/drmn/src/amd/rdna2/vram.rs`: 32 MiB, from 224 to 256 MiB of the 512,
   first fit; `Object::device_at`, `Gem::new_device`): a buffer asked for in video memory *and* marked local
   (`AMDGPU_GEM_CREATE_VM_ALWAYS_VALID`, not shared) lives there, mapped write-combined for the processor,
   cleared when made, addressed by the engines as video memory, not exportable (`EOPNOTSUPP`) and not scanned
@@ -2271,8 +2271,8 @@ trigger run left power management running. The trigger does not stop anyone else
 ### 18.27 S2d: the trigger (2026-11-29)
 
 **`si::bring_up`** holds the whole start: its checks, its order and its lifecycle. `drmn`
-(`si_power.rs`) adds only the registers, the files and three sysctls under each D700's node. None
-of it runs at attach, which still writes nothing. A run is made on its own kernel thread and logs
+(its `amd/si/power.rs`) adds only the registers, the files and three sysctls under each D700's
+node. None of it runs at attach, which still writes nothing. A run is made on its own kernel thread and logs
 each step before making it.
 
 | sysctl `dev.drmn.N.` | |
@@ -2323,8 +2323,8 @@ one left running.
   checks would refuse. Bus 2's trace renews the range later, after the video switch, so the function
   does not replay it. The checks' own reads are served from what the machine first read.
 
-**Not checked anywhere:** `si_power.rs` (nothing in QEMU has a D700); that each step's log line is
-on the screen before a hang; a first run on bus 2, whose first switch matches the machine's only up
+**Not checked anywhere:** `drmn`'s `amd/si/power.rs` (nothing in QEMU has a D700); that each
+step's log line is on the screen before a hang; a first run on bus 2, whose first switch matches the machine's only up
 to the thermal range.
 
 **Nothing here can run yet: AbyssBSD has not booted on the Mac Pro** ([MACPRO.md](MACPRO.md) MP4).

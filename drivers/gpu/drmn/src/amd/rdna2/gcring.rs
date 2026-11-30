@@ -19,7 +19,7 @@ use amdgpu::rdna2::vm::Tables as _;
 use amdgpu::regs::Window;
 use vgapci::Aperture;
 
-use crate::amd::Bar5;
+use crate::amd::rdna2::Bar5;
 
 // Video memory the graphics block uses (BAR0 offsets, also video memory
 // offsets): the graphics ring, its report words, the clear-state buffer and
@@ -115,7 +115,7 @@ struct Ring {
 }
 
 /// Where the fence words are in the GART's address space.
-const FENCE_GART: u64 = crate::gart::FENCES;
+const FENCE_GART: u64 = crate::amd::rdna2::gart::FENCES;
 /// The words' slots: the graphics ring's, the eight compute queues', the
 /// system DMA engine's.
 const SLOT_GFX: usize = 0;
@@ -148,7 +148,7 @@ impl Fences {
         let page = tag
             .coherent::<u8>(4096)
             .map_err(|_| Stopped::Stalled("fence page", 1, 0))?;
-        crate::gart::map_system(gpu, FENCE_GART, page.bus_addr(), 1);
+        crate::amd::rdna2::gart::map_system(gpu, FENCE_GART, page.bus_addr(), 1);
         Ok(Arc::new(Self { page }))
     }
 
@@ -258,7 +258,7 @@ impl Ring {
         packets: &[u32],
         ms: u32,
     ) -> Result<(), abi::errno::Errno> {
-        let mem = crate::psp::vram_memory(gpu, base);
+        let mem = crate::amd::rdna2::psp::vram_memory(gpu, base);
         let size = self.bytes / 4;
         let need = u32::try_from(packets.len()).map_err(|_| abi::errno::Errno::E2BIG)?;
         if need + 1 >= size {
@@ -354,12 +354,12 @@ pub(crate) fn start(
     log: &dyn Fn(core::fmt::Arguments<'_>),
 ) -> Result<Gfx, Stopped> {
     let w = Bar5(gpu);
-    let boot = w.read32(crate::gcload::BOOTLOAD_STATUS);
+    let boot = w.read32(crate::amd::rdna2::gcload::BOOTLOAD_STATUS);
     if boot & BOOT_COMPLETE == 0 {
         return Err(Stopped::NotLoaded(boot));
     }
     let base = u64::from(w.read32(amdgpu::rdna2::flip::FB_LOCATION_BASE) & 0xffff) << 24;
-    let mem = crate::psp::vram_memory(gpu, base);
+    let mem = crate::amd::rdna2::psp::vram_memory(gpu, base);
     let pause = |us: u32| bus::manager().delay_us(u64::from(us));
     // The memory: all of it zero, the clear-state buffer written.
     for at in (0..0x1_3000u64).step_by(4) {
@@ -650,7 +650,7 @@ impl Gfx {
     /// Logs where the ring is and the dwords around its read pointer (a
     /// diagnostic for a stuck engine; reads only).
     pub(crate) fn hang_report(&self, gpu: &Arc<Aperture>, log: &dyn Fn(core::fmt::Arguments<'_>)) {
-        let mem = crate::psp::vram_memory(gpu, self.base);
+        let mem = crate::amd::rdna2::psp::vram_memory(gpu, self.base);
         mem.invalidate();
         let size = self.gfx.bytes / 4;
         // The live pointer (the report word is written lazily).
@@ -753,7 +753,7 @@ pub(crate) fn test(
     log: &dyn Fn(core::fmt::Arguments<'_>),
 ) -> bool {
     let w = Bar5(gpu);
-    let mem = crate::psp::vram_memory(gpu, g.base);
+    let mem = crate::amd::rdna2::psp::vram_memory(gpu, g.base);
     // 1. A scratch register: the CPU puts one value, the ring another.
     w.write32(gc::SCRATCH_REG0, 0xcafe_dead);
     let mut p = Packets::new();
@@ -896,7 +896,7 @@ pub(crate) fn vm_test(
 ) -> bool {
     use amdgpu::rdna2::vm::{Flags, Space};
     let w = Bar5(gpu);
-    let mem = crate::psp::vram_memory(gpu, g.base);
+    let mem = crate::amd::rdna2::psp::vram_memory(gpu, g.base);
     let phys = u64::from(w.read32(Hub::Gfx.reg(Reg::FbOffset))) << 24;
     let tables = VramTables::new(Arc::clone(gpu), phys, VM_TABLES_AT, VM_TABLES);
     let Ok(mut space) = Space::new(tables) else {
@@ -1003,7 +1003,7 @@ impl Sdma {
         packets: &[u32],
         ms: u32,
     ) -> Result<(), abi::errno::Errno> {
-        let mem = crate::psp::vram_memory(gpu, self.base);
+        let mem = crate::amd::rdna2::psp::vram_memory(gpu, self.base);
         let size = SDMA_RING_BYTES / 4;
         let need = u32::try_from(packets.len()).map_err(|_| abi::errno::Errno::E2BIG)?;
         if need + 8 >= size {
@@ -1054,7 +1054,7 @@ impl Sdma {
 
     /// Where the engine is: its report, our pointer and the fence word.
     pub(crate) fn report(&self, gpu: &Arc<Aperture>, log: &dyn Fn(core::fmt::Arguments<'_>)) {
-        let mem = crate::psp::vram_memory(gpu, self.base);
+        let mem = crate::amd::rdna2::psp::vram_memory(gpu, self.base);
         mem.invalidate();
         let w = Bar5(gpu);
         log(format_args!(
@@ -1081,7 +1081,7 @@ pub(crate) fn start_sdma(
 ) -> Result<Sdma, Stopped> {
     let w = Bar5(gpu);
     let base = u64::from(w.read32(amdgpu::rdna2::flip::FB_LOCATION_BASE) & 0xffff) << 24;
-    let mem = crate::psp::vram_memory(gpu, base);
+    let mem = crate::amd::rdna2::psp::vram_memory(gpu, base);
     for at in (0..0x1_1000u64).step_by(4) {
         gpu.vram_write32(usize::try_from(SDMA_AT + at).unwrap_or(0), 0);
     }
@@ -1181,7 +1181,7 @@ impl Gfx {
     ) -> Result<(), Stopped> {
         let w = Bar5(gpu);
         let base = self.base;
-        let mem = crate::psp::vram_memory(gpu, base);
+        let mem = crate::amd::rdna2::psp::vram_memory(gpu, base);
         let hw = u32::try_from(n).unwrap_or(0);
         let (pipe, queue, doorbell, _) = mqd::kernel_compute_place(hw);
         let kept = if self.compute.get(n).is_some() {
@@ -1266,7 +1266,7 @@ impl Gfx {
     ) -> Result<(), Stopped> {
         let w = Bar5(gpu);
         let base = self.base;
-        let mem = crate::psp::vram_memory(gpu, base);
+        let mem = crate::amd::rdna2::psp::vram_memory(gpu, base);
         let kept = self.fences.read(SLOT_GFX);
         // 1. The reset request: the address spaces 1 to 7, queue 0 of pipe 0.
         w.write32(gc::CP_VMID_RESET, gc::vmid_reset_value(0xfffe, 0));
@@ -1340,7 +1340,7 @@ impl Gfx {
         value: u32,
     ) -> Result<bool, Stopped> {
         let base = self.base;
-        let mem = crate::psp::vram_memory(gpu, base);
+        let mem = crate::amd::rdna2::psp::vram_memory(gpu, base);
         let hw = u32::try_from(n).unwrap_or(0);
         let (_, _, doorbell, _) = mqd::kernel_compute_place(hw);
         let at = self.compute.get(n).map_or(0, |r| r.at) + COMPUTE_PREEMPT;
@@ -1374,7 +1374,7 @@ impl Sdma {
     pub(crate) fn preempt(&mut self, gpu: &Arc<Aperture>, value: u32) -> bool {
         let w = Bar5(gpu);
         let base = self.base;
-        let mem = crate::psp::vram_memory(gpu, base);
+        let mem = crate::amd::rdna2::psp::vram_memory(gpu, base);
         let slot = SDMA_TEST_AT + 0x40;
         set_word(gpu, slot, 0);
         let mut p = amdgpu::rdna2::sdma::Packets::new();
@@ -1412,7 +1412,7 @@ impl Sdma {
     ) -> Result<(), Stopped> {
         let w = Bar5(gpu);
         let base = self.base;
-        let mem = crate::psp::vram_memory(gpu, base);
+        let mem = crate::amd::rdna2::psp::vram_memory(gpu, base);
         mem.invalidate();
         let kept = self.fences.read(SLOT_SDMA);
         amdgpu::rdna2::sdma::stop(&w, SDMA_RING_BYTES);
@@ -1512,13 +1512,13 @@ mod tests {
             ("system DMA engine", SDMA_AT, 0x1_1000),
             (
                 "address-space tables",
-                crate::render::POOLS_AT,
-                7 * crate::render::POOL_BYTES,
+                crate::amd::rdna2::render::POOLS_AT,
+                7 * crate::amd::rdna2::render::POOL_BYTES,
             ),
             (
                 "fence packet pages",
-                crate::render::FENCE_IB_AT,
-                7 * crate::render::FENCE_IB_FILE_BYTES,
+                crate::amd::rdna2::render::FENCE_IB_AT,
+                7 * crate::amd::rdna2::render::FENCE_IB_FILE_BYTES,
             ),
             // The address-space test's tables, and its buffer and data page.
             (

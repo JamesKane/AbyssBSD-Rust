@@ -55,10 +55,10 @@ Southern Islands uses only `atom`, `vbios`, `regs` and `gcfw` from outside `si/`
 
 | Place | Holds |
 |---|---|
-| top (shared) | `lib.rs`; the sysctl trigger helpers, now in `control.rs`, which AMD's code uses too |
-| `amd/rdna2/` | `amd.rs`, `amd/debug.rs`, `amd/reset.rs`, `dmcub`, `gart`, `gcload`, `gcring`, `hotplug`, `interrupt`, `kms`, `psp`, `render`, `sink`, `vram` |
-| `amd/si/` | `si.rs`, `si_power.rs` |
-| `nvidia/` | the rest of `control.rs`, and NVIDIA's part of `lib.rs` |
+| top (shared) | `lib.rs`: the driver, which picks the side by the PCI maker and chip, and the firmware reader; `sysctls`, the write-to-run triggers both makers' stages use |
+| `amd/rdna2/` | `mod.rs` (was `amd.rs`), `debug`, `reset`, `dmcub`, `gart`, `gcload`, `gcring`, `hotplug`, `interrupt`, `kms`, `psp`, `render`, `sink`, `vram` |
+| `amd/si/` | `mod.rs` (was `si.rs`), `power` (was `si_power.rs`) |
+| `nvidia/` | `control` (the rest of `control.rs`); `mod.rs`, what was NVIDIA's in `lib.rs` |
 
 `rge` serves three Realtek chips in shared files, with no file of one chip's own. It stays as it is.
 
@@ -82,8 +82,10 @@ crates, and every relative link in the documents resolves. Records keep their pa
 captured data and results. A crate a document only plans (`lib/dp`, `lib/kapi`, `lib/collections`
 and others) keeps the name it was planned with; it is placed by this ADR when it is made. Step 3,
 `amdgpu`'s split, is done: but for one helper now visible across the crate, every statement before
-it is a statement after it, and the same tests run under each of the three Mac Pro captures.
-Splitting `drmn` remains.
+it is a statement after it, and the same tests run under each of the three Mac Pro captures. Step
+4, `drmn`'s split, is done too: apart from the paths and the call that is now `nvidia::attach`, its
+statements and every string are unchanged. No QEMU case has either maker's GPU, so what attach does
+with one is proved by those comparisons and the build, not by running it. All four steps are done.
 
 Four steps, each its own commit, each passing the unit tests, `cargo xtask check` and an `x86_64`
 and an `aarch64` boot case: the directory moves with the manifests and the tools' paths; the

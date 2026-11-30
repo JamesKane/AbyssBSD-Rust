@@ -23,8 +23,8 @@ use drm::IoctlCx;
 use sync::{PreemptLock, SpinLock};
 use vgapci::Aperture;
 
-use crate::amd::Amd;
-use crate::gcring::VramTables;
+use crate::amd::rdna2::Amd;
+use crate::amd::rdna2::gcring::VramTables;
 
 /// The first video memory offset of the page-table pools: one pool of 1 MiB
 /// (256 tables) a VMID, VMIDs 1 to 7 (06 section 5).
@@ -301,7 +301,7 @@ pub(crate) struct Render {
     /// Pages mapped for clients, and how many of them in fragments.
     pages_mapped: AtomicU64,
     pages_fragmented: AtomicU64,
-    vram: Arc<crate::vram::VramPool>,
+    vram: Arc<crate::amd::rdna2::vram::VramPool>,
     vram_made: AtomicU64,
     vram_asked: AtomicU64,
     vram_asked_shared: AtomicU64,
@@ -351,7 +351,10 @@ impl Render {
                     bound: [0; COMPUTE_QUEUES],
                 },
             }),
-            vram: crate::vram::VramPool::new(crate::vram::POOL_START, crate::vram::POOL_END),
+            vram: crate::amd::rdna2::vram::VramPool::new(
+                crate::amd::rdna2::vram::POOL_START,
+                crate::amd::rdna2::vram::POOL_END,
+            ),
             vm_epoch: AtomicU64::new(1),
             ring_vm: SpinLock::new([None; ENGINES]),
             vm_skipped: AtomicU64::new(0),
@@ -1736,7 +1739,7 @@ impl Live for LiveState {
 
     fn read_register(&self, index: u32) -> Option<u32> {
         use amdgpu::regs::Window;
-        Some(crate::amd::Bar5(&self.gpu).read32(usize::try_from(index).ok()? * 4))
+        Some(crate::amd::rdna2::Bar5(&self.gpu).read32(usize::try_from(index).ok()? * 4))
     }
 }
 

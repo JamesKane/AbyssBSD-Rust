@@ -10,7 +10,7 @@ use amdgpu::rdna2::psp::{self, Buffers, Command, Memory};
 use amdgpu::regs::Window;
 use vgapci::Aperture;
 
-use crate::amd::Bar5;
+use crate::amd::rdna2::Bar5;
 
 /// Where the PSP's buffers are in video memory (BAR0 offsets): the ring, the
 /// command buffer and the fence, 4 KiB each, then the 1 MiB-aligned staging

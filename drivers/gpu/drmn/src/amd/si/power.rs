@@ -49,7 +49,7 @@ const WAIT_NS: u64 = 10_000_000;
 /// Where the controller's and the memory engine's firmware are read from.
 const FIRMWARE_DIRECTORY: &str = "/lib/firmware/amdgpu";
 
-/// The register window, written as well as read: [`crate::si`]'s attach
+/// The register window, written as well as read: [`crate::amd::si`]'s attach
 /// uses one that drops writes.
 struct Writing<'a>(&'a Aperture);
 
@@ -163,7 +163,7 @@ impl SiPower {
         work(&Machine {
             registers: &registers,
             bios: &bios,
-            link_status: crate::si::link_status(gpu),
+            link_status: crate::amd::si::link_status(gpu),
             delay_us: &delay,
             now_us: &now,
             report: &report,
@@ -171,7 +171,7 @@ impl SiPower {
     }
 
     fn files(&self, s: &Sleepable, gpu: &Aperture) -> Option<Files> {
-        let Some(rom) = crate::si::vbios_image(gpu) else {
+        let Some(rom) = crate::amd::si::vbios_image(gpu) else {
             self.log(format_args!("power: no video BIOS in VFCT"));
             return None;
         };
@@ -224,9 +224,9 @@ impl SiPower {
         // What the run left, to compare with what attach found.
         if wrote {
             let log = |args: core::fmt::Arguments<'_>| self.log(args);
-            crate::si::log_registers(&gpu, &log);
+            crate::amd::si::log_registers(&gpu, &log);
             if matches!(power, Power::Running(_)) {
-                crate::si::log_sensors(&gpu, &log);
+                crate::amd::si::log_sensors(&gpu, &log);
             }
         }
         watched
@@ -328,7 +328,7 @@ impl SiPower {
             Some(Ok(look)) if look.gpu_heat.is_some() || look.platform_limit.is_some() => {
                 self.log(format_args!("power: {look:?}"));
                 let log = |args: core::fmt::Arguments<'_>| self.log(args);
-                crate::si::log_sensors(&gpu, &log);
+                crate::amd::si::log_sensors(&gpu, &log);
             }
             Some(Err(e)) => self.log(format_args!(
                 "power: watching failed: {e:?}: {}",
@@ -406,7 +406,7 @@ pub(crate) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, power: &Arc<Si
         return;
     }
     let p = Arc::clone(power);
-    crate::control::trigger_with(
+    crate::sysctls::trigger_with(
         t,
         node,
         "si_power",
@@ -414,7 +414,7 @@ pub(crate) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, power: &Arc<Si
         move |n| p.request(n),
     );
     let p = Arc::clone(power);
-    crate::control::trigger_with(
+    crate::sysctls::trigger_with(
         t,
         node,
         "si_allow_display",
@@ -431,7 +431,7 @@ pub(crate) fn publish(t: &mut sysctl::Tree, node: sysctl::NodeId, power: &Arc<Si
         },
     );
     let p = Arc::clone(power);
-    crate::control::trigger(
+    crate::sysctls::trigger(
         t,
         node,
         "si_shutdown",
