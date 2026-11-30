@@ -822,14 +822,17 @@ stock 15.1. Open:
     about the cause, and it made no large boot log. Candidates, none reproduced here:
     - **a second mount:** AbyssBSD let a mounted file system's device be mounted again, and the
       X870E harnesses did so with the ESP mounted on `/boot/efi`, to write `CMDLINE` too (they no
-      longer do). It now fails with `EBUSY` ([VFS.md §11](VFS.md#11-mounting)); that may not be the
-      fix for this damage, since only the loader writes `PREVLOG.TXT`;
+      longer do). It now fails with `EBUSY` ([VFS.md §11](VFS.md#11-mounting)). **Reproduced in
+      QEMU on 2026-11-30 for part of the damage:** the first mount's unmount writes back its old
+      FAT entries for clusters 0-1023, which leaves a rewritten `CMDLINE`'s old cluster lost, as
+      the lost `CMDLINE` at cluster 563 is. It does **not** explain the lost `PREVLOG.TXT` chains:
+      most begin past cluster 1023, and only the loader writes that file;
     - **the loader's rewrite:** on each boot it has the firmware delete `PREVLOG.TXT` and create it
       anew, and the lost copies (144-512 clusters) are much larger than the live one (43);
     - something else, as AbyssBSD's `msdosfs` or a reset.
 
-    The owner paused the hunt on 2026-11-30, before a reproduction in QEMU (which they had agreed
-    to) was started.
+    The owner paused the hunt on 2026-11-30 and took it up again the same day. The `PREVLOG.TXT`
+    chains' cause is still open.
   - **Earlier on 2026-11-30, on `5c6b600f`** (CI passed whole, `fsx` and `fsck_ffs` passed, `p2` and
     `p4`-`p6` passed all components), before the fixes that followed:
   - **`kyua` on `5c6b600f`:** the four target areas meet ADR-0016 (98.6% to 99.3% of FreeBSD's passes, no
