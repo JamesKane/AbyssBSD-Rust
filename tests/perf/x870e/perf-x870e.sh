@@ -64,7 +64,13 @@ boot_to() {
 	done
 }
 # AbyssBSD's command line on its ESP: with the clock pin for the runs.
+# AbyssBSD has its ESP mounted at /boot/efi: it is written there, never
+# mounted a second time (two mounts of one msdosfs corrupt it).
 set_cmdline() {
+	if [ "$1" = abyss ]; then
+		ab "printf %s '$2' > /boot/efi/EFI/ABYSS/CMDLINE && sync"
+		return
+	fi
 	on $1 "mkdir -p /mnt/e; mount -t msdosfs /dev/gpt/abyssefi /mnt/e && printf %s '$2' > /mnt/e/EFI/ABYSS/CMDLINE; r=\$?; umount /mnt/e; exit \$r"
 }
 restore() {
