@@ -936,26 +936,22 @@ stock 15.1. Open:
 
 ## Phase 11: Self-hosting and hardening = **v1.0 / Day 1 complete** (L)
 
-**Detailed plan:** [PHASE11.md](PHASE11.md) (draft, 2026-11-30). It works back from the v1.0
-criteria and asks for rulings that would change the list below; until they are made, the list
-stands.
+**Plan:** [PHASE11.md](PHASE11.md), with its milestones. It works back from the v1.0 criteria.
+Scope is [ADR-0032](adr/0032-v1-scope-and-performance.md)'s.
 
-- **Self-hosting:** `pkg install rust` on AbyssBSD, then build AbyssBSD on AbyssBSD (amd64 and
-  arm64) and boot the result.
-- UFS2 **SU+J**, `fsck` on unclean boot, and swap (swap pager on a GPT partition).
-- IOMMU on x86 (VT-d, AMD-Vi) and interrupt remapping, and the SC8280XP's SMMUv2, as units of the
-  framework P9 built for the SMMUv3 ([ADR-0022](adr/0022-smmuv3-in-p9.md), IOMMU.md §9). amd64
-  FreeBSD leaves them off by default, so they are not needed to match it.
-- CPU idle and frequency: `_LPI` (with PSCI power-down states and a broadcast event timer, e.g.
-  Sky1's CIX GPT), `_CST`, HWP. (CPPC and ACPI thermal zones came in P8.4.) SCMI clients over PCC.
-- Security hardening: SMEP/SMAP/PAN enforced, KASLR, stack canaries in the loader, kernel W^X
-  audit, speculative-execution mitigations, and arm64 PAC/BTI if stable-toolchain support allows.
-- Suspend/resume (S3 / s2idle) is a **stretch goal**.
-- Performance pass: lock contention profiling and scheduler tuning on hybrid cores, aimed at
-  beating FreeBSD rather than matching it. The P11 suite adds self-hosted build time, SU+J
-  metadata workloads, and swap throughput.
-- Documentation: installation guide ([INSTALLER.md](INSTALLER.md) (draft)), supported-hardware list,
-  compat-deviations list. Forward design for the installed manuals: [MANUALS.md](MANUALS.md) (draft).
+- **Self-hosting:** AbyssBSD builds itself (amd64 and arm64) with the pinned toolchain from
+  FreeBSD's `rustup-init` package ([ADR-0031](adr/0031-self-hosting-toolchain-rustup.md)), boots
+  the result, and rebuilds from it.
+- **Swap** and memory pressure: page queues, the swap pager on a GPT partition, the
+  out-of-memory kill.
+- UFS2 **SU+J** and `fsck` on an unclean boot.
+- **Hardening:** tests that hold SMEP, SMAP, PAN, KASLR and kernel W^X; speculation mitigations
+  to FreeBSD's defaults; the `unsafe` review and the known-bug list. Loader stack canaries and
+  arm64 PAC and BTI only if stable Rust provides them.
+- **kyua:** every failure triaged.
+- **Performance:** the P11 suite, and every gate in full compliance, with no exceptions. Scheduler
+  and lock-contention work where a gate needs it.
+- **Documents:** an installation guide, the supported-hardware list, compat-deviations.
 
 **Exit (v1.0):** the success criteria in [VISION.md](VISION.md#success-criteria-for-day-1-v10) are
 met.
@@ -984,6 +980,18 @@ is recorded as an ADR or follow-up, which tells us how well the seams held.
 ---
 
 ## Later milestones (post Day 1)
+
+### Moved out of Phase 11
+
+[ADR-0032](adr/0032-v1-scope-and-performance.md); not yet scheduled.
+
+- IOMMU on x86 (VT-d, AMD-Vi) with interrupt remapping, and the SC8280XP's SMMUv2, as units of
+  the framework P9 built for the SMMUv3 ([ADR-0022](adr/0022-smmuv3-in-p9.md), IOMMU.md §9).
+  amd64 FreeBSD leaves them off by default.
+- CPU idle states: `_LPI` (with PSCI power-down states and a broadcast event timer, e.g. Sky1's
+  CIX GPT) and `_CST`. Intel HWP. SCMI clients over PCC.
+- Suspend and resume (S3 / s2idle), runtime power management, hotplug.
+- The installed manuals ([MANUALS.md](MANUALS.md)).
 
 ### M-U: Userland
 

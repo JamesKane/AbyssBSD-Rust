@@ -100,10 +100,13 @@ FreeBSD-compatible userland interfaces:
 - Stock FreeBSD 15.x `base.txz` boots multi-user from a UFS2 root on NVMe, with the ESP mounted as
   msdosfs.
 - `sshd` reachable over the network. `pkg install` works.
-- AbyssBSD can **build itself** on AbyssBSD (using FreeBSD's `rust` package).
+- AbyssBSD can **build itself** on AbyssBSD, with the pinned Rust toolchain installed by
+  FreeBSD's `rustup-init` package ([ADR-0031](adr/0031-self-hosting-toolchain-rustup.md)).
 - At least 90% of FreeBSD's kyua test suite passes for supported subsystems, and every failure is
   triaged.
 - No known memory-safety bugs. All `unsafe` blocks are documented and reviewed.
-- Every benchmark in the cumulative suite ([PERFORMANCE.md](PERFORMANCE.md)) is **no more than 2%
-  slower** than stock FreeBSD 15.1 on the same machine, on bhyve and on both physical reference
-  machines. The aim is to be faster ([ADR-0011](adr/0011-performance-parity.md)).
+- Every component the cumulative suite ([PERFORMANCE.md](PERFORMANCE.md)) measures is, overall,
+  **no more than 2% slower** than stock FreeBSD 15.1 on the same machine, on bhyve and on both
+  physical reference machines, with no exceptions
+  ([ADR-0014](adr/0014-performance-parity-per-component.md),
+  [ADR-0032](adr/0032-v1-scope-and-performance.md)). The aim is to be faster.
