@@ -813,23 +813,42 @@ stock 15.1. Open:
       be credited with it alone. The x2APIC's write is now fenced as well (by reading only).
     - `vfs.root_mount_hold` was always empty (`feb26ffe`). It lists the holds now, and the shell
       boot case waits for it, so USB attach messages no longer split the output it expects.
-  - **Open, carried past P10: damage on the X870E's ESP, cause not established.** The session working
-    on the `drm-commit-lock` branch owns it (the owner, 2026-11-30). Stock's `fsck_msdosfs` found 12 lost
-    cluster chains there: 11 hold old `PREVLOG.TXT` text, 1 an old `CMDLINE`; it listed no damage to
-    the live files. The four chains whose text has a boot date are from 11-25 to 11-29. The "`fsck`
-    clean" results, here and above, are of UFS; the ESP had not been checked. A `p7` run added no
-    chain, and the old ones were then cleared. That run shows no leak on every boot; it says little
-    about the cause, and it made no large boot log. Candidates, none reproduced here:
-    - **a second mount:** AbyssBSD let a mounted file system's device be mounted again, and the
-      X870E harnesses did so with the ESP mounted on `/boot/efi`, to write `CMDLINE` too (they no
-      longer do). It now fails with `EBUSY` ([VFS.md §11](VFS.md#11-mounting)); that may not be the
-      fix for this damage, since only the loader writes `PREVLOG.TXT`;
-    - **the loader's rewrite:** on each boot it has the firmware delete `PREVLOG.TXT` and create it
-      anew, and the lost copies (144-512 clusters) are much larger than the live one (43);
-    - something else, as AbyssBSD's `msdosfs` or a reset.
-
-    The owner paused the hunt on 2026-11-30, before a reproduction in QEMU (which they had agreed
-    to) was started.
+  - **Damage on the X870E's ESP, carried past P10: cause found and
+    fixed 2026-11-30; the machine has the new loader.** Stock's `fsck_msdosfs` had found 12 lost cluster
+    chains there, 11 of old `PREVLOG.TXT` text and 1 of an old `CMDLINE`. (The "`fsck` clean"
+    results here and above are of UFS.) Two causes:
+    - **The `CMDLINE` chain: a second mount** (the harnesses wrote it through one, with the ESP on
+      `/boot/efi`; they no longer do, and it is `EBUSY` now, [VFS.md §11](VFS.md#11-mounting)).
+      Reproduced in QEMU: the first mount's unmount writes back its old FAT entries for clusters
+      0-1023. The lost `CMDLINE` was at cluster 563. This also damaged the Orange Pi's ESP.
+    - **The `PREVLOG.TXT` chains: the firmware refusing the loader's write**
+      ([HARDWARE.md §5](HARDWARE.md#5-board-profile-amd64-ryzen-9-7900x--x870e-aorus-elite-wifi7)).
+      Reproduced on the machine, AbyssBSD rebooting into itself with console text to size the log.
+      With the old loader the second boot's save (about 180 KB) failed in both of two runs; a
+      test loader that recorded each call showed the delete succeed, the one `Write` return
+      `EFI_UNSUPPORTED` with 0 bytes taken, after all 352 clusters were allocated and part of the
+      data written, then `Close` succeed, and the directory entry stay at size 0. Logs of about
+      100 KB saved. **Size alone does not decide it:** of the 11 old chains, 6 begin at a boot's
+      first line (126 KB and more allocated) and 5 begin inside a line, as the first of a wrapped
+      ring's two parts does, one of those only 74 KB.
+    - **Two changes to the test loader each saved 12 logs of 27 to 209 KB with nothing lost** (none
+      wrapped): writes of at most 32 KiB from the ring, and one write from a page-aligned copy
+      (which also moved the buffer below 4 GiB, from `0xcbee00040` to `0x830d5000`; size,
+      alignment, address and memory type are not separated). The loader now writes in 32 KiB
+      pieces and deletes a file it could not write whole.
+    - **The loader as committed then ran on the machine** (2026-11-30, a release build of `a7540409`
+      beside the old one, under a temporary boot entry): 14 boots, 8 of them with the ring wrapped
+      (the saved log the full 262,080 bytes). Each time `LOGRING.TXT` said the log was saved,
+      `PREVLOG.TXT` had that size, its numbered console lines ran in order to the last one
+      printed, and `fsck_msdosfs -n` found no lost cluster. Stock's check afterwards was clean.
+    - **Not shown there:** the delete after a failed write (no write failed in the 26 boots with
+      pieces or the 12 from an aligned copy); a host test covers it against a fake file only. The
+      test entry and files were removed.
+    - **Installed** the same day as `EFI/BOOT/BOOTX64.EFI` (SHA-256 `78884a47…`), the old one
+      kept beside it as `BOOTX64.OLD` (`72ce2be6…`), both checked after a fresh mount and on the
+      raw partition. Its first boot through the usual entry saved the previous log (21,126 bytes)
+      and left no lost cluster. The Orange Pi's loader was updated before this fix and writes each
+      part in one call.
   - **Earlier on 2026-11-30, on `5c6b600f`** (CI passed whole, `fsx` and `fsck_ffs` passed, `p2` and
     `p4`-`p6` passed all components), before the fixes that followed:
   - **`kyua` on `5c6b600f`:** the four target areas meet ADR-0016 (98.6% to 99.3% of FreeBSD's passes, no
