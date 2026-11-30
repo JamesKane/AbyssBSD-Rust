@@ -57,8 +57,6 @@ pub enum Error {
     NotReady,
     /// The mode has no DisplayPort lanes.
     NoDisplayPort,
-    /// The core has not been powered up ([`Core::power_up`]).
-    Unpowered,
 }
 
 // The interface window (section 3.10.2).
@@ -414,20 +412,24 @@ impl UsbDpPhy {
         Ok(())
     }
 
-    /// Changes the link rate (section 3.8.3), bringing the interface up
-    /// first if it is not. The core must already be up
-    /// ([`UsbDpPhy::power_up`]): this is called from link training, under
-    /// a spin lock, where the core's power sequence could not sleep.
+    /// Changes the link rate (section 3.8.3), powering the core and
+    /// bringing the interface up first if they are not. Powering the core
+    /// sleeps on `s` (clocks and resets), so it comes before the spin lock.
+    ///
+    /// This is where link training first needs the core, and where it is
+    /// powered: after the first transfers to the sink, which work with the
+    /// core down. Powering it just before them failed each first transfer
+    /// on the Orange Pi 6 Plus.
     ///
     /// # Errors
     ///
-    /// [`Error::Unpowered`] if the core is down; otherwise [`Error`] when
-    /// the PHY or its interface does not come up.
-    pub fn set_rate(&self, rate: Rate, lanes: u8) -> Result<(), Error> {
-        let mut st = self.s.lock();
-        if !self.core.powered() {
-            return Err(Error::Unpowered);
+    /// [`Error`] when the PHY or its interface does not come up.
+    pub fn set_rate(&self, s: &Sleepable, rate: Rate, lanes: u8) -> Result<(), Error> {
+        if self.core.mode().dp_lanes() == 0 {
+            return Err(Error::NoDisplayPort);
         }
+        self.core.power_up(s)?;
+        let mut st = self.s.lock();
         // A core initialised since the interface came up has lost it.
         if st.iface_up && st.epoch != self.core.snapshot().2 {
             st.iface_up = false;
@@ -534,10 +536,12 @@ impl UsbDpPhy {
 }
 
 impl Phy for UsbDpPhy {
-    fn set_link(&self, rate: Rate, lanes: u8) {
+    type Cx = Sleepable;
+
+    fn set_link(&self, s: &Sleepable, rate: Rate, lanes: u8) {
         // A failure shows as lanes that never become ready, which the
         // controller reports.
-        let _ = self.set_rate(rate, lanes);
+        let _ = self.set_rate(s, rate, lanes);
     }
 
     fn set_drive(&self, drive: Drive) {

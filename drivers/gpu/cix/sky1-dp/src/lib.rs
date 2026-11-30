@@ -160,7 +160,7 @@ impl Adapter {
 
 /// What the encoder, connector and driver share.
 struct Link {
-    dptx: Dptx,
+    dptx: Dptx<Sleepable>,
     phy: Arc<UsbDpPhy>,
     adapter: Option<Adapter>,
     /// The core's and the PHY interface's windows, to give back at stop.
@@ -194,22 +194,6 @@ impl Link {
         self.phy.power_down(s);
         self.phy.prepare();
         self.dptx.host_init(self.apb_mhz);
-    }
-
-    /// Powers the PHY and brings the link up for `m`. The PHY's core is
-    /// powered first (section 2.5.9, steps 3 to 5), here, where the
-    /// thread may sleep; link training then only sets rates and levels.
-    fn link_up(
-        &self,
-        s: &Sleepable,
-        m: &Mode,
-        bpc: u32,
-    ) -> Result<sky1_dp_tx::dptx::Up, sky1_dp_tx::dptx::Error> {
-        if let Err(e) = self.phy.power_up(s) {
-            // Training then fails on lanes that never become ready.
-            bus::manager().log(format_args!("sky1_dp: the PHY did not power up: {e:?}"));
-        }
-        self.dptx.link_up(m, bpc)
     }
 
     /// Reads the sink: capabilities, then the monitor's data. Whether a
@@ -274,7 +258,7 @@ impl EncoderHw for Encoder {
         // (NACK) the first requests (seen on the board between two
         // modes): try again after a pause, and once more from a full
         // re-initialisation of the host side.
-        let mut tried = l.link_up(s, &m, bpc);
+        let mut tried = l.dptx.link_up(s, &m, bpc);
         for attempt in 0..2 {
             let Err(e) = &tried else { break };
             let (hpd, status) = l.dptx.aux_snapshot();
@@ -285,7 +269,7 @@ impl EncoderHw for Encoder {
             if attempt == 1 {
                 l.reinit(s);
             }
-            tried = l.link_up(s, &m, bpc);
+            tried = l.dptx.link_up(s, &m, bpc);
         }
         let up = match tried {
             Ok(up) => up,
@@ -501,7 +485,7 @@ impl Driver for SkyDp {
         if !lit {
             phy.prepare();
         }
-        let phy_dyn: Arc<dyn Phy> = phy.clone();
+        let phy_dyn: Arc<dyn Phy<Cx = Sleepable>> = phy.clone();
         let dptx = Dptx::new(
             core.clone(),
             Arc::new(KernelDelay),

@@ -316,7 +316,9 @@ impl TestPhy {
 }
 
 impl Phy for TestPhy {
-    fn set_link(&self, rate: Rate, lanes: u8) {
+    type Cx = ();
+
+    fn set_link(&self, (): &(), rate: Rate, lanes: u8) {
         self.log
             .lock()
             .unwrap()

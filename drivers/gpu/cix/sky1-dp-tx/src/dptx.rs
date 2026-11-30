@@ -75,10 +75,10 @@ pub struct Up {
 }
 
 /// The transmitter.
-pub struct Dptx {
+pub struct Dptx<C> {
     w: Arc<dyn Words>,
     d: Arc<dyn Delay>,
-    phy: Arc<dyn Phy>,
+    phy: Arc<dyn Phy<Cx = C>>,
     cfg: Config,
     /// What was last read of the sink, and the link that is up: held
     /// only to read or change them, never across a hardware wait, so the
@@ -87,7 +87,7 @@ pub struct Dptx {
     up: SpinLock<Option<Up>>,
 }
 
-impl core::fmt::Debug for Dptx {
+impl<C> core::fmt::Debug for Dptx<C> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Dptx")
             .field("caps", &self.caps)
@@ -96,9 +96,14 @@ impl core::fmt::Debug for Dptx {
     }
 }
 
-impl Dptx {
+impl<C> Dptx<C> {
     #[must_use]
-    pub fn new(w: Arc<dyn Words>, d: Arc<dyn Delay>, phy: Arc<dyn Phy>, cfg: Config) -> Self {
+    pub fn new(
+        w: Arc<dyn Words>,
+        d: Arc<dyn Delay>,
+        phy: Arc<dyn Phy<Cx = C>>,
+        cfg: Config,
+    ) -> Self {
         Self {
             w,
             d,
@@ -228,7 +233,7 @@ impl Dptx {
     /// # Errors
     ///
     /// [`Error`].
-    pub fn link_up(&self, mode: &Mode, sink_bpc: u32) -> Result<Up, Error> {
+    pub fn link_up(&self, cx: &C, mode: &Mode, sink_bpc: u32) -> Result<Up, Error> {
         let cached = *self.caps.lock();
         let caps = match cached {
             Some(c) => c,
@@ -251,6 +256,7 @@ impl Dptx {
             w: &*self.w,
             d: &*self.d,
             phy: &*self.phy,
+            cx,
             caps,
             port_lanes: self.phy.lanes().min(4),
         };

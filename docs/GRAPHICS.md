@@ -539,9 +539,11 @@ handshakes); the rate change (PLL1 bracket, per-rate values, lane selection by m
 drive levels with the table's filler cells; and `sky1_dp_tx::link::Phy` over it.
 
 Powering the core sleeps (clocks and resets go to firmware), so it has its own sleeping lock
-(`sky1 phy power`, level 245). The DisplayPort driver powers the core before it trains a link
-(specification 02 §2.5.9, steps 3 to 5). Link training calls the PHY through `link::Phy`, which
-carries no `Sleepable`: a rate change there refuses a core that is down and never powers it.
+(`sky1 phy power`, level 245). A link training's first rate change powers the core:
+`link::Phy` passes the caller's context through (`Phy::Cx`, here the thread's `Sleepable`), so
+`sky1-dp-tx` does not depend on the scheduler. The transfers to the sink that come before it work
+with the core down. Powering the core just before them instead failed the first transfer of every
+one of 21 enables on the Orange Pi 6 Plus.
 
 Not built: the USB 3 side's use of the same core (shared-user accounting), the Type-C controller that
 supplies mode and orientation (`rts5453` exists for the PD side), the S5 orientation write and reset and

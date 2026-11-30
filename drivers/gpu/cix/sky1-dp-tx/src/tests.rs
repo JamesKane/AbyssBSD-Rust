@@ -34,7 +34,7 @@ fn hd() -> Mode {
     }
 }
 
-fn rig(cfg: Config) -> (Arc<Sim>, Arc<TestPhy>, Dptx) {
+fn rig(cfg: Config) -> (Arc<Sim>, Arc<TestPhy>, Dptx<()>) {
     let sim = Arc::new(Sim::new());
     let phy = Arc::new(TestPhy::new(4));
     let d = Dptx::new(sim.clone(), sim.clone(), phy.clone(), cfg);
@@ -279,7 +279,7 @@ fn training_reaches_what_the_sink_asks_and_ends_cleanly() {
         }
     });
     d.probe().unwrap();
-    let up = d.link_up(&hd(), 8).unwrap();
+    let up = d.link_up(&(), &hd(), 8).unwrap();
     assert_eq!(
         up.trained.link,
         Link {
@@ -323,7 +323,7 @@ fn the_best_pattern_both_sides_have_is_used() {
     let (sim, _, d) = rig(Config::default());
     sim.sink(|s| s.dpcd[3] |= 0x80);
     d.probe().unwrap();
-    d.link_up(&hd(), 8).unwrap();
+    d.link_up(&(), &hd(), 8).unwrap();
     // Training pattern 4 was used (its sink code is 7): visible as the
     // last non-zero pattern in the requests.
     let pats: Vec<_> = sim
@@ -343,7 +343,7 @@ fn a_sink_that_cannot_train_at_the_chosen_rate_gets_a_slower_one() {
     let mut m = hd();
     m.clock_khz = 350_000;
     d.probe().unwrap();
-    let up = d.link_up(&m, 8).unwrap();
+    let up = d.link_up(&(), &m, 8).unwrap();
     assert_eq!(up.trained.link.rate, Rate::Hbr);
     // Training ended each time.
     assert_eq!(sim.reg(regs::TRAINING_PATTERN_SET), 0);
@@ -357,7 +357,7 @@ fn a_sink_that_never_locks_is_an_error_and_training_still_ends() {
     m.clock_khz = 297_000;
     d.probe().unwrap();
     assert_eq!(
-        d.link_up(&m, 8).unwrap_err(),
+        d.link_up(&(), &m, 8).unwrap_err(),
         Error::Train(TrainError::ClockRecovery)
     );
     sim.sink(|s| assert_eq!(s.dpcd[0x102], 0));
@@ -370,7 +370,7 @@ fn the_phy_must_report_its_lanes_ready() {
     sim.set_ready_mask(0b0011);
     d.probe().unwrap();
     assert_eq!(
-        d.link_up(&hd(), 8).unwrap_err(),
+        d.link_up(&(), &hd(), 8).unwrap_err(),
         Error::Train(TrainError::Phy)
     );
     // It waited its hundred milliseconds.
@@ -386,7 +386,7 @@ fn a_port_with_two_lanes_trains_two() {
     d.host_init(100);
     sim.set_ready_mask(0b0011);
     d.probe().unwrap();
-    let up = d.link_up(&hd(), 8).unwrap();
+    let up = d.link_up(&(), &hd(), 8).unwrap();
     assert_eq!(up.trained.link.lanes, 2);
     // 1080p60 on two lanes needs more than reduced bit rate.
     assert_eq!(up.trained.link.rate, Rate::Hbr);
@@ -402,6 +402,7 @@ fn the_trainer_can_be_used_on_its_own() {
         w: &*sim,
         d: &*sim,
         phy: &phy,
+        cx: &(),
         caps: Caps::parse(&b).unwrap(),
         port_lanes: 4,
     };
@@ -471,7 +472,7 @@ fn inverting_the_sync_flips_each_polarity() {
 fn the_stream_starts_after_the_link_and_stops_before_it_goes() {
     let (sim, _, d) = rig(Config::default());
     d.probe().unwrap();
-    d.link_up(&hd(), 8).unwrap();
+    d.link_up(&(), &hd(), 8).unwrap();
     d.stream_on(&hd()).unwrap();
     let base = regs::source(0);
     assert_eq!(sim.reg(base + regs::VIDEO_STREAM_ENABLE), 1);
@@ -501,7 +502,7 @@ fn the_stream_starts_after_the_link_and_stops_before_it_goes() {
 fn an_unplugged_sink_is_not_probed_or_put_to_sleep() {
     let (sim, _, d) = rig(Config::default());
     d.probe().unwrap();
-    d.link_up(&hd(), 8).unwrap();
+    d.link_up(&(), &hd(), 8).unwrap();
     sim.sink(|s| s.hpd = false);
     sim.sink(|s| s.dpcd[0x600] = 1);
     d.link_down();

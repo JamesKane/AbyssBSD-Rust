@@ -253,8 +253,7 @@ fn the_register_clock_is_retried_and_may_never_start() {
 #[test]
 fn a_rate_change_brackets_the_pll_and_sets_the_values() {
     let (w, phy) = rig(Mode::DpOnly);
-    phy.power_up(&s()).unwrap();
-    phy.set_rate(Rate::Hbr2, 4).unwrap();
+    phy.set_rate(&s(), Rate::Hbr2, 4).unwrap();
     assert_eq!(w.reg(tables::PLL1_INTDIV), 0x01C2);
     assert_eq!(w.reg(tables::PDIAG_PLL1_CLK_SEL), 0x0301);
     assert_eq!(w.reg(tables::PLL1_HIGH_THR), 0x012C);
@@ -280,12 +279,11 @@ fn a_rate_change_brackets_the_pll_and_sets_the_values() {
 #[test]
 fn each_rate_has_its_own_values_and_the_fast_one_its_extras() {
     let (w, phy) = rig(Mode::DpOnly);
-    phy.power_up(&s()).unwrap();
-    phy.set_rate(Rate::Rbr, 4).unwrap();
+    phy.set_rate(&s(), Rate::Rbr, 4).unwrap();
     assert_eq!(w.reg(tables::PLL1_INTDIV), 0x0195);
     assert_eq!(w.reg(tables::PDIAG_PLL1_CLK_SEL), 0x0F01);
     assert_eq!(w.reg(lane(tables::XCVR_DIAG_HSCLK_DIV, 2)), 2);
-    phy.set_rate(Rate::Hbr3, 4).unwrap();
+    phy.set_rate(&s(), Rate::Hbr3, 4).unwrap();
     assert_eq!(w.reg(tables::PLL1_INTDIV), 0x0151);
     assert_eq!(w.reg(tables::PLL1_FRACDIVL), 0x8000);
     assert_eq!(w.reg(tables::PDIAG_PLL1_ITRIM), 0x007F);
@@ -293,7 +291,7 @@ fn each_rate_has_its_own_values_and_the_fast_one_its_extras() {
     assert_eq!(w.reg(tables::PLL1_SS_CTRL3), 0x0062);
     assert_eq!(w.reg(tables::PLL1_SS_CTRL4), 0x0004);
     // Back to a slower rate restores the usual extras.
-    phy.set_rate(Rate::Hbr, 4).unwrap();
+    phy.set_rate(&s(), Rate::Hbr, 4).unwrap();
     assert_eq!(w.reg(tables::PLL1_SS_CTRL3), 0x007F);
     assert_eq!(w.reg(tables::PLL1_SS_CTRL4), 0x0003);
 }
@@ -302,8 +300,7 @@ fn each_rate_has_its_own_values_and_the_fast_one_its_extras() {
 fn a_one_lane_link_on_a_flipped_cable_programs_only_its_lane() {
     let (w, phy) = rig(Mode::UsbDp);
     phy.update(&s(), Mode::UsbDp, Orientation::Flipped).unwrap();
-    phy.power_up(&s()).unwrap();
-    phy.set_rate(Rate::Hbr, 1).unwrap();
+    phy.set_rate(&s(), Rate::Hbr, 1).unwrap();
     assert_eq!(w.reg(lane(tables::XCVR_DIAG_HSCLK_DIV, 1)), 1);
     // Lane 0 of the pair keeps the table's value (0), and so do the USB
     // lanes: only PMA 1 was written by the rate change.
@@ -313,8 +310,7 @@ fn a_one_lane_link_on_a_flipped_cable_programs_only_its_lane() {
 #[test]
 fn drive_levels_are_written_on_the_lanes_in_use_with_the_hold_bit() {
     let (w, phy) = rig(Mode::DpOnly);
-    phy.power_up(&s()).unwrap();
-    phy.set_rate(Rate::Hbr2, 2).unwrap();
+    phy.set_rate(&s(), Rate::Hbr2, 2).unwrap();
     let got = phy.set_levels(Drive {
         swing: 2,
         emphasis: 3,
@@ -341,8 +337,7 @@ fn drive_levels_are_written_on_the_lanes_in_use_with_the_hold_bit() {
 #[test]
 fn a_mode_without_displayport_cannot_be_used_for_it() {
     let (_, phy) = rig(Mode::UsbOnly);
-    phy.power_up(&s()).unwrap();
-    assert_eq!(phy.set_rate(Rate::Hbr, 2), Err(Error::NoDisplayPort));
+    assert_eq!(phy.set_rate(&s(), Rate::Hbr, 2), Err(Error::NoDisplayPort));
     assert_eq!(phy.lanes(), 0);
 }
 
@@ -388,8 +383,7 @@ fn the_interface_prepare_sequence() {
 #[test]
 fn link_off_and_power_down() {
     let (w, phy) = rig(Mode::DpOnly);
-    phy.power_up(&s()).unwrap();
-    phy.set_rate(Rate::Hbr, 4).unwrap();
+    phy.set_rate(&s(), Rate::Hbr, 4).unwrap();
     phy.link_off();
     {
         let i = w.iface.lock().unwrap();
@@ -403,18 +397,24 @@ fn link_off_and_power_down() {
     assert_eq!(w.count("core"), 2);
 }
 
-/// Powering the core may sleep, and a rate is set from link training,
-/// where it cannot: the rate change never powers the core itself.
+/// The core is powered where link training first asks for a rate, not
+/// before: the transfers to the sink that come first work with it down.
 #[test]
-fn a_rate_is_not_set_on_an_unpowered_core() {
+fn a_rate_change_powers_the_core_it_needs() {
     let (w, phy) = rig(Mode::DpOnly);
-    assert_eq!(phy.set_rate(Rate::Hbr, 4), Err(Error::Unpowered));
+    phy.prepare();
+    assert!(!phy.core().powered());
     assert_eq!(w.pclk_calls.load(Ordering::SeqCst), 0);
-    // Nor after the core has been taken down under a live interface.
-    phy.power_up(&s()).unwrap();
-    phy.set_rate(Rate::Hbr, 4).unwrap();
+    phy.set_rate(&s(), Rate::Hbr, 4).unwrap();
+    assert!(phy.core().powered());
+    assert!(w.position("core") < w.position("pllclk 1"));
+    // Another rate leaves the core as it is.
+    phy.set_rate(&s(), Rate::Hbr2, 4).unwrap();
+    assert_eq!(w.count("core"), 1);
+    // After a power-down the next one brings it all up again.
     phy.power_down(&s());
-    assert_eq!(phy.set_rate(Rate::Hbr, 4), Err(Error::Unpowered));
+    phy.set_rate(&s(), Rate::Hbr, 4).unwrap();
+    assert_eq!(w.count("core"), 2);
 }
 
 /// A clock that never starts leaves the core marked down, also when it

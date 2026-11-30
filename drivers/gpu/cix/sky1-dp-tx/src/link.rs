@@ -10,8 +10,14 @@ use crate::regs::{self, Words};
 /// What the controller needs from the physical layer (sections 03, 04 of
 /// the specification): the combo PHY of a USB-C port or the eDP PHY.
 pub trait Phy: Send + Sync {
-    /// Tells the PHY the link rate and lane count.
-    fn set_link(&self, rate: Rate, lanes: u8);
+    /// What [`Phy::set_link`] is given by the caller of
+    /// [`Dptx::link_up`](crate::dptx::Dptx::link_up): what a physical layer
+    /// needs of the calling thread, if it must wait for its machine's
+    /// clocks and resets. This crate only passes it along.
+    type Cx;
+    /// Tells the PHY the link rate and lane count. Called from link
+    /// training with no lock held, so it may sleep if [`Phy::Cx`] allows.
+    fn set_link(&self, cx: &Self::Cx, rate: Rate, lanes: u8);
     /// Sets the drive levels of every lane.
     fn set_drive(&self, drive: Drive);
     /// How many lanes the port can give DisplayPort (a combo PHY shared
@@ -135,10 +141,11 @@ pub struct Trained {
 
 /// The pieces a training run works with.
 #[allow(missing_debug_implementations)]
-pub struct Trainer<'a> {
+pub struct Trainer<'a, C> {
     pub w: &'a dyn Words,
     pub d: &'a dyn Delay,
-    pub phy: &'a dyn Phy,
+    pub phy: &'a dyn Phy<Cx = C>,
+    pub cx: &'a C,
     pub caps: Caps,
     /// Lanes the port has: the lane-ready bits to wait for.
     pub port_lanes: u8,
@@ -147,7 +154,7 @@ pub struct Trainer<'a> {
 const CR_ITERATIONS: u32 = 512;
 const EQ_ITERATIONS: u32 = 5;
 
-impl Trainer<'_> {
+impl<C> Trainer<'_, C> {
     fn aux(&self) -> Aux<'_> {
         Aux::new(self.w, self.d)
     }
@@ -167,7 +174,7 @@ impl Trainer<'_> {
         aux.write(dpcd::MAIN_LINK_CHANNEL_CODING_SET, &[1])?;
         aux.write(dpcd::LINK_BW_SET, &[l.rate.code()])?;
         self.w.write(regs::LINK_BW_SET, u32::from(l.rate.code()));
-        self.phy.set_link(l.rate, l.lanes);
+        self.phy.set_link(self.cx, l.rate, l.lanes);
         let want = (1u32 << self.port_lanes) - 1;
         for _ in 0..100 {
             if self.w.read(regs::PHY_STATUS) & want == want {
