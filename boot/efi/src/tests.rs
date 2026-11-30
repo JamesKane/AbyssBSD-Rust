@@ -392,3 +392,134 @@ fn the_loaders_lookups_work_on_1_10_firmware() {
     st.disable_watchdog().expect("SetWatchdogTimer");
     st.stall(1);
 }
+
+/// A fake file that refuses a write of more than `MOST` bytes, as the
+/// X870E's firmware refused a large one, and remembers what it was given.
+mod big_writes {
+    use super::*;
+    use std::sync::Mutex;
+    use std::vec::Vec;
+
+    pub(super) const MOST: usize = 32 * 1024;
+
+    #[derive(Default)]
+    pub(super) struct Seen {
+        pub(super) data: Vec<u8>,
+        pub(super) flushed: u32,
+        pub(super) closed: u32,
+        pub(super) deleted: u32,
+        pub(super) fail_flush: bool,
+    }
+
+    /// The tests that use the fake run one at a time.
+    pub(super) static ONE: Mutex<()> = Mutex::new(());
+    pub(super) static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+
+    pub(super) fn seen<R>(f: impl FnOnce(&mut Seen) -> R) -> R {
+        f(SEEN.lock().unwrap().get_or_insert_with(Seen::default))
+    }
+
+    unsafe extern "efiapi" fn open(
+        _: *mut raw::File,
+        _: *mut *mut raw::File,
+        _: *const u16,
+        _: u64,
+        _: u64,
+    ) -> Status {
+        Status::UNSUPPORTED
+    }
+    unsafe extern "efiapi" fn close(_: *mut raw::File) -> Status {
+        seen(|s| s.closed += 1);
+        Status::SUCCESS
+    }
+    unsafe extern "efiapi" fn delete(_: *mut raw::File) -> Status {
+        seen(|s| s.deleted += 1);
+        Status::SUCCESS
+    }
+    unsafe extern "efiapi" fn read(_: *mut raw::File, _: *mut usize, _: *mut c_void) -> Status {
+        Status::UNSUPPORTED
+    }
+    unsafe extern "efiapi" fn write(
+        _: *mut raw::File,
+        len: *mut usize,
+        data: *const c_void,
+    ) -> Status {
+        // SAFETY: the caller's length and buffer, as the protocol has them.
+        let n = unsafe { *len };
+        if n > MOST {
+            // SAFETY: as above.
+            unsafe { *len = 0 };
+            return Status::UNSUPPORTED;
+        }
+        // SAFETY: as above.
+        let bytes = unsafe { core::slice::from_raw_parts(data.cast::<u8>(), n) };
+        seen(|s| s.data.extend_from_slice(bytes));
+        Status::SUCCESS
+    }
+    unsafe extern "efiapi" fn get_info(
+        _: *mut raw::File,
+        _: *const RawGuid,
+        _: *mut usize,
+        _: *mut c_void,
+    ) -> Status {
+        Status::UNSUPPORTED
+    }
+    unsafe extern "efiapi" fn flush(_: *mut raw::File) -> Status {
+        seen(|s| {
+            s.flushed += 1;
+            if s.fail_flush {
+                Status::UNSUPPORTED
+            } else {
+                Status::SUCCESS
+            }
+        })
+    }
+
+    pub(super) fn file() -> crate::File<'static> {
+        let raw = Box::leak(Box::new(raw::File {
+            revision: 0x1_0000,
+            open,
+            close,
+            delete,
+            read,
+            write,
+            get_position: POISON,
+            set_position: POISON,
+            get_info,
+            set_info: POISON,
+            flush,
+        }));
+        // SAFETY: a live, leaked protocol instance, owned by this handle.
+        unsafe { crate::File::from_raw(raw) }.unwrap()
+    }
+}
+
+#[test]
+fn a_large_save_is_given_to_the_firmware_in_pieces() {
+    let _one = big_writes::ONE.lock().unwrap();
+    *big_writes::SEEN.lock().unwrap() = None;
+    let first: std::vec::Vec<u8> = (0..180_179u32).map(|i| (i % 251) as u8).collect();
+    let second = vec![7u8; big_writes::MOST + 1];
+    big_writes::file()
+        .write_whole_or_delete(&[&first, &second], big_writes::MOST)
+        .unwrap();
+    big_writes::seen(|s| {
+        assert_eq!(s.data, [first.as_slice(), second.as_slice()].concat());
+        assert_eq!((s.flushed, s.closed, s.deleted), (1, 1, 0));
+    });
+}
+
+#[test]
+fn a_file_not_saved_whole_is_deleted() {
+    let _one = big_writes::ONE.lock().unwrap();
+    let data = vec![1u8; big_writes::MOST * 2];
+    // A write the firmware refuses, then a flush that fails.
+    for (step, fail_flush) in [(big_writes::MOST * 2, false), (big_writes::MOST, true)] {
+        *big_writes::SEEN.lock().unwrap() = None;
+        big_writes::seen(|s| s.fail_flush = fail_flush);
+        let saved = big_writes::file().write_whole_or_delete(&[&data], step);
+        assert_eq!(saved, Err(Status::UNSUPPORTED));
+        // Deleted, which closes it: never closed besides.
+        big_writes::seen(|s| assert_eq!((s.deleted, s.closed), (1, 0)));
+    }
+}

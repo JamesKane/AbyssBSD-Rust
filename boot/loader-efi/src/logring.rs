@@ -158,9 +158,8 @@ fn save(root: &File<'_>, a: &[u8], b: &[u8]) -> bool {
 /// are saved.
 const WRITE_STEP: usize = 32 * 1024;
 
-/// Replaces the file at `path` with `parts`, one after another. A file that
-/// could not be written whole is deleted: left behind, it can hold clusters
-/// its directory entry never names.
+/// Replaces the file at `path` with `parts`, one after another, or leaves
+/// none.
 fn write_file(root: &File<'_>, path: &str, parts: &[&[u8]]) -> bool {
     if let Ok(old) = root.open(path, Mode::Create) {
         let _ = old.delete();
@@ -168,15 +167,7 @@ fn write_file(root: &File<'_>, path: &str, parts: &[&[u8]]) -> bool {
     let Ok(f) = root.open(path, Mode::Create) else {
         return false;
     };
-    let ok = parts
-        .iter()
-        .flat_map(|p| p.chunks(WRITE_STEP))
-        .all(|c| f.write(c).is_ok())
-        && f.flush().is_ok();
-    if !ok {
-        let _ = f.delete();
-    }
-    ok
+    f.write_whole_or_delete(parts, WRITE_STEP).is_ok()
 }
 
 /// The middle of the largest free region, 2 MiB aligned.
