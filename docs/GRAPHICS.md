@@ -545,6 +545,12 @@ Powering the core sleeps (clocks and resets go to firmware), so it has its own s
 with the core down. Powering the core just before them instead failed the first transfer of every
 one of 21 enables on the Orange Pi 6 Plus.
 
+The DisplayPort driver holds one sleeping lock (`sky1 dp channel`, level 242) over each use of the
+sink: a commit bringing a link up or taking it down, the hot-plug thread and the first read of a
+sink. The sideband (AUX) channel is one register set, so two users at once take each other's
+replies. A connector query comes without a thread's token: it only tries the lock, and while another
+holds it answers from the hot-plug line.
+
 Not built: the USB 3 side's use of the same core (shared-user accounting), the Type-C controller that
 supplies mode and orientation (`rts5453` exists for the PD side), the S5 orientation write and reset and
 clock handles (a `Platform` trait stands for them), the eDP PHY of unit 2, and the firmware-handover byte.

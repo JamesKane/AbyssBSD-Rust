@@ -34,14 +34,15 @@ use abi::drm::{DRM_MODE_CONNECTOR_DISPLAYPORT, DRM_MODE_ENCODER_TMDS};
 use bus::provider::ClockHandle;
 use bus::provider::ResetHandle;
 use bus::{
-    AttachCx, AttachError, Driver, DriverDecl, Ident, Ids, IrqLine, MmioGrant, Need, StartCx,
-    StopCx, StopReason,
+    AttachCx, AttachError, Concurrency, Driver, DriverDecl, Ident, Ids, IrqLine, MmioGrant, Need,
+    StartCx, StopCx, StopReason,
 };
 use devtree::ids::AcpiId;
 use drm::kms::{Connection, ConnectorHw, EncoderHw};
 use irq::Filter;
 use kms_check::Mode;
 use regs::Bytes;
+use sched::lock::{LockClass, Mutex, MutexGuard};
 use sched::{IrqCx, Sleepable};
 use sky1_dp_tx::dptx::{Config, Dptx};
 use sky1_dp_tx::link::Phy;
@@ -158,8 +159,23 @@ impl Adapter {
     }
 }
 
+/// The lock over the sink and the link to it. It sleeps, because bringing
+/// a link up does: it is held over the PHY's power sequence (245) and the
+/// clock and reset providers (260 and up), and taken under a display
+/// commit's lock (240).
+static CHANNEL: LockClass = LockClass::new("sky1 dp channel", 242);
+
+/// Proof that [`Link::channel`] is held.
+type Channel<'a> = MutexGuard<'a, ()>;
+
 /// What the encoder, connector and driver share.
 struct Link {
+    /// One user of the sink at a time. The auxiliary (AUX) channel is one
+    /// register set: a second transfer started while one runs takes its
+    /// reply. A conversation is many transfers, and a commit, the hot-plug
+    /// thread and a connector query can each hold one, so the lock is held
+    /// for the whole of each, link training and teardown included.
+    channel: Mutex<()>,
     dptx: Dptx<Sleepable>,
     phy: Arc<UsbDpPhy>,
     adapter: Option<Adapter>,
@@ -198,7 +214,7 @@ impl Link {
 
     /// Reads the sink: capabilities, then the monitor's data. Whether a
     /// usable sink is there.
-    fn read_sink(&self) -> bool {
+    fn read_sink(&self, _channel: &Channel<'_>) -> bool {
         if let Err(e) = self.dptx.probe() {
             bus::manager().log(format_args!("sky1_dp: no sink data: {e:?}"));
             *self.edid.lock() = None;
@@ -236,6 +252,7 @@ impl EncoderHw for Encoder {
 
     fn enable(&self, s: &Sleepable, _crtc: usize, mode: &Mode) {
         let l = &*self.0;
+        let _channel = l.channel.lock(s);
         let bpc = *l.sink_bpc.lock();
         let m = *mode;
         if l.adopted.swap(false, Ordering::AcqRel) {
@@ -300,6 +317,7 @@ impl EncoderHw for Encoder {
 
     fn disable(&self, s: &Sleepable) {
         let l = &*self.0;
+        let _channel = l.channel.lock(s);
         l.dptx.stream_off();
         let mut c = l.vid_clk0.lock().take();
         if let Some(h) = c.as_mut() {
@@ -324,10 +342,16 @@ impl ConnectorHw for Connector {
         if !l.dptx.connected() {
             return Connection::Disconnected;
         }
-        if l.dptx.caps().is_some() || l.read_sink() {
-            Connection::Connected
-        } else {
-            Connection::Disconnected
+        if l.dptx.caps().is_some() {
+            return Connection::Connected;
+        }
+        // Nothing has been read yet, so it is read here. This query comes
+        // without a thread's token, so it does not wait for the channel:
+        // whoever holds it is talking to the sink that the hot-plug line
+        // says is there.
+        match l.channel.try_lock() {
+            Some(channel) if !l.read_sink(&channel) => Connection::Disconnected,
+            _ => Connection::Connected,
         }
     }
 
@@ -407,11 +431,14 @@ fn filter(d: &SkyDp, _: usize, _: &IrqCx) -> Filter {
 
 /// Plug, unplug and the sink's calls for attention (section 2.2). The
 /// level is read again here: events bounce.
-fn work(d: &SkyDp, _: usize, _: &Sleepable) {
+fn work(d: &SkyDp, _: usize, s: &Sleepable) {
     let l = &d.link;
     if d.hpd.swap(false, Ordering::AcqRel) {
+        // After any commit under way, and the line's level is read only
+        // then: it may drop and rise again while a link is brought up.
+        let channel = l.channel.lock(s);
         if l.dptx.connected() {
-            l.read_sink();
+            l.read_sink(&channel);
         } else {
             // Down at once, even before the display stack disables it.
             l.dptx.stream_off();
@@ -428,6 +455,10 @@ fn work(d: &SkyDp, _: usize, _: &Sleepable) {
 impl Driver for SkyDp {
     const NAME: &'static str = "sky1_dptx";
     const IDS: Ids = Ids::Acpi(&[AcpiId::new(HID)]);
+    /// The driver orders its own users ([`Link::channel`]). The framework's
+    /// serializer is above that lock in the order, and covers only the
+    /// interrupt thread here.
+    const CONCURRENCY: Concurrency = Concurrency::Concurrent;
 
     fn describe(_: &Ident) -> String {
         "Trilinear DisplayPort transmitter (CIX Sky1)".into()
@@ -502,6 +533,7 @@ impl Driver for SkyDp {
             dptx.host_init(apb_mhz);
         }
         let link = Arc::new(Link {
+            channel: Mutex::new(&CHANNEL, ()),
             dptx,
             phy,
             adapter,
@@ -540,13 +572,15 @@ impl Driver for SkyDp {
         }
         // A sink already plugged in.
         if self.link.dptx.connected() {
-            self.link.read_sink();
+            let channel = self.link.channel.lock(cx.sleepable());
+            self.link.read_sink(&channel);
         }
         Ok(())
     }
 
-    fn stop(&self, _: &mut StopCx<'_>, _: StopReason) {
+    fn stop(&self, cx: &mut StopCx<'_>, _: StopReason) {
         outputs::withdraw(self.unit);
+        let _channel = self.link.channel.lock(cx.sleepable());
         self.link.dptx.host_exit();
         self.link.phy.link_off();
         // The card may outlive this driver and hold the encoder: the
