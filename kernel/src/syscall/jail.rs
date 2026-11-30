@@ -686,16 +686,22 @@ fn set(
         if list.is_empty() {
             continue;
         }
-        let st = pr.settings();
-        let old = if which == "env" { st.env } else { st.meta };
-        let new = apply_meta(old, &list).map_err(plain)?;
+        // Read, edit, and written back under one hold of the lock: a
+        // change of another key at the same time would otherwise be lost
+        // (FreeBSD holds `allprison_lock` through all of `jail_set`).
+        let mut result = Ok(());
         pr.update(|st| {
-            if which == "env" {
-                st.env = new;
+            let v = if which == "env" {
+                &mut st.env
             } else {
-                st.meta = new;
+                &mut st.meta
+            };
+            match apply_meta(v.clone(), &list) {
+                Ok(new) => *v = new,
+                Err(e) => result = Err(e),
             }
         });
+        result.map_err(plain)?;
     }
     pr.update(|st| {
         st.allow = (st.allow & !ch_allow) | pr_allow;
