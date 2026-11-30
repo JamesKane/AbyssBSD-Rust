@@ -35,7 +35,7 @@ const MACHINE_ARCH: &str = if cfg!(target_arch = "x86_64") {
 /// the leaves past it, where one may stand in for another); "generic"
 /// for one it does not know, "none" on bare metal. arm64 says "none", as
 /// FreeBSD's does.
-fn vm_guest() -> &'static str {
+pub(crate) fn vm_guest() -> &'static str {
     #[cfg(target_arch = "x86_64")]
     {
         use core::arch::x86_64::__cpuid;

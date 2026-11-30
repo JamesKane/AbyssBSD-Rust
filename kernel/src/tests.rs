@@ -3276,7 +3276,10 @@ ktest! {
         // FreeBSD's rmans in the same machine, in its order, those of
         // devices AbyssBSD has (QEMU's AHCI controller's own rman only
         // where one attached).
-        let recorded = if cfg!(target_arch = "x86_64") {
+        let bhyve = crate::sysctl::vm_guest() == "bhyve";
+        let recorded = if bhyve {
+            include_str!("../../tests/corpus/freebsd/rman/bhyve/devinfo-u.txt")
+        } else if cfg!(target_arch = "x86_64") {
             include_str!("../../tests/corpus/freebsd/rman/qemu-x86_64/devinfo-u.txt")
         } else {
             include_str!("../../tests/corpus/freebsd/rman/qemu-aarch64/devinfo-u.txt")
@@ -3314,13 +3317,20 @@ ktest! {
             find(d).2.iter().any(|e| e.0 == start && e.2.as_deref() == Some(who))
         };
         assert!(holds("PCI domain 0 bus numbers", 0, "pci0"));
-        assert!(holds("PCI domain 0 bus numbers", 1, "pcib1"));
-        assert!(holds("pcib1 bus numbers", 1, "pci1"));
-        // The virtio-rng behind the root port, in its windows.
-        let behind = find("pcib1 memory window").2.iter().any(|e| {
-            e.2.as_deref().is_some_and(|n| n.starts_with("virtio_pci"))
-        });
-        assert!(behind, "the root port's memory window holds the function behind it");
+        if bhyve {
+            // bhyve's machine has no bridge (its recording: `pci0` holds
+            // bus 0 and the rest are free).
+            assert!(!holds("PCI domain 0 bus numbers", 1, "pcib1"));
+        } else {
+            assert!(holds("PCI domain 0 bus numbers", 1, "pcib1"));
+            assert!(holds("pcib1 bus numbers", 1, "pci1"));
+            // The virtio-rng behind the root port, in its windows.
+            let behind = find("pcib1 memory window")
+                .2
+                .iter()
+                .any(|e| e.2.as_deref().is_some_and(|n| n.starts_with("virtio_pci")));
+            assert!(behind, "the root port's memory window holds the function behind it");
+        }
         // The NVMe controller: its BAR and its MSI-X lines.
         let irqs = if cfg!(target_arch = "x86_64") { "Interrupt request lines" } else { "Interrupts" };
         let nvme = rmans
