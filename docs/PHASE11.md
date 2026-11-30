@@ -57,6 +57,7 @@ targets turned up in a search of the amd64 repository.
 | B. Our own package of `lang/rust` with the four targets | Built from FreeBSD's port | We maintain a package and rebuild Rust for each version. Not tried |
 | C. FreeBSD's `rustc` with upstream's `rust-std` unpacked beside it | Small | The versions differ today, and `rustc` is not expected to load libraries from another build even of the same version (not tested) |
 | D. `-Zbuild-std` for the self-hosted build only | Uses the package as it is | Needs a nightly feature on a stable compiler; supersedes ADR-0003 |
+| E. FreeBSD's `rust-nightly` package with `-Zbuild-std` | FreeBSD packages alone, nearest C4's wording. The arm64 package (1.100.0, 2026-09-20) carries the library sources | A nightly compiler, not the pinned version, and a nightly feature; supersedes ADR-0003. Its standard libraries are for the host and `wasm32` only. Not tried |
 
 Recommended: **A**, with C4 reworded to "using the pinned Rust toolchain, installed by FreeBSD's
 `rustup-init` package". Independently, keep FreeBSD's `rust` package working as an application: it
@@ -70,7 +71,7 @@ should build and run host programs.
 | Kernel text dumps (ADR-0030) | **Not decided here** | An accepted design of its own; no criterion needs it. P11.3 only keeps room for its device |
 | Swap, page queues, out-of-memory handling | **In** | Not named by a criterion, but there is no swap at all: a build that outgrows RAM fails. `swapon`'s kyua cases fail |
 | SU+J and the unclean-boot path | **In** | VISION goal 4. A stock install's UFS has SU+J, and today our mount turns the journal off |
-| Speculation mitigations to FreeBSD's defaults | **In** | None found in the kernel. Also a fairness matter for C7: the same security posture on both sides |
+| Speculation mitigations to FreeBSD's defaults | **In** | None found in the kernel. What stock turns on for these CPUs is not yet read, and may be little. C7 wants the same security posture on both sides |
 | `unsafe` review, known-bug list | **In** | C6 |
 | kyua triage | **In** | C5 |
 | CPU idle states (`_CST`, `_LPI`, the broadcast timer) | **Out**, unless idle power matters for v1.0 | No criterion needs them. Idle CPUs already wait in `MWAIT` or `WFI` |
@@ -111,6 +112,13 @@ hardware follows when a milestone says so.
 - `cargo xtask syscallgen --check` fails on `main`: `generated.rs` is stale (confirmed). The other
   session traced it to a change in `../freebsd-src`'s `syscalls.master` on 2026-11-25. Read the
   difference before regenerating: the ABI target is 15.x, and that tree is 16.0-CURRENT.
+- **Where the system call table comes from.** CI passed on `feb26ffe`, and no test tier was
+  found to run that check; whether the table was stale then is not known. Name the source
+  (FreeBSD's `release/15.1.0` fits the ABI target) and make CI check it.
+- **What "builds itself" covers:** list the `xtask` commands it means (at least `build`, `image`,
+  `check`, and `test --tier unit`) and what each needs beside Cargo: base tools such as `makefs`
+  and `newfs_msdos`, the packages in `build/dist`, and for `syscallgen` a FreeBSD source tree,
+  which a guest building itself does not have.
 - After the directory moves, an incremental build may fail to link with "undefined hidden
   symbol" (reported); delete `target/*/*/debug/incremental`.
 - **Exit:** the worktree builds both architectures and passes the unit and boot tiers.
@@ -178,7 +186,8 @@ The best bug finder in the phase, so it comes first. Its first half needs no rul
   invariant each cluster relies on, and what was found. Define a check that flags modules whose
   `unsafe` changed since their review.
 - **Known-bug list:** every open crash, hang, corruption, or leak, each fixed or shown not to be a
-  memory-safety bug. Seeds (confirm each is still open): the panthor shutdown leak, the arm64
+  memory-safety bug. Seeds (confirm each is still open): **the lost clusters on the X870E's
+  ESP** (cause unknown; the hunt is paused), the panthor shutdown leak, the arm64
   `virtio` reset external abort and the NVMe controller-fatal boot failure (each seen once), and
   the board's occasional failure to return from a reboot.
 - **Exit:** the review record covers every module with `unsafe`, and the bug list has no open
@@ -270,6 +279,8 @@ To be moved or kept as R2 rules.
 - The X870E: AbyssBSD writes only its own NVMe, chosen by serial number. Never Fedora's disk, ESP
   or boot entry, nor the data disks.
 - The Orange Pi: never write its boot NVMe.
+- At the end of each run on a machine, check AbyssBSD's ESP with `fsck_msdosfs -n` from the other
+  system. P10's "fsck clean" never covered it. Under AbyssBSD use `/boot/efi`.
 - No timing-dependent tests (`timing:` takes a case out). No day-long soaks.
 - Performance: audit the path against FreeBSD's design before tuning; gates are by component.
 - FreeBSD is the behavioral reference, never transliterated. No GPL sources. No external crates.
