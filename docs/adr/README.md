@@ -36,7 +36,7 @@ Status values: **Proposed** (awaiting owner confirmation) · **Accepted** · **S
 | [0027](0027-platform-osi-and-device-properties.md) | Platforms may change `_OSI` before the DSDT loads and supply typed device properties; firmware identity includes SMBIOS (amends ADR-0020) | Accepted |
 | [0028](0028-x870e-p10-exit-syscall-and-p3.md) | The X870E's P10 performance exit accepts `syscall` (1.043) and exempts `p3` (amends ADR-0011 and ADR-0014 for that exit only) | Accepted |
 | [0029](0029-source-layout-by-taxonomy.md) | Drivers by class of hardware, vendors' SoC and board support under `platform/`, a package's kinds of hardware in subdirectories; only directories move | Accepted |
-| [0030](0030-kernel-text-dumps.md) | Panics are kept as FreeBSD text dumps on a disk, written by a polled NVMe queue of their own | Proposed |
+| [0030](0030-kernel-text-dumps.md) | Panics are kept as FreeBSD text dumps on a disk, written by a polled NVMe queue of their own | Accepted |
 
 Template:
 

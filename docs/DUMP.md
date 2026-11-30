@@ -1,20 +1,19 @@
 # Kernel text dumps
 
-Status: **design, proposed 2026-11-30** ([ADR-0030](adr/0030-kernel-text-dumps.md)). Nothing here
-is built yet.
+Status: **design, accepted by the owner 2026-11-30** ([ADR-0030](adr/0030-kernel-text-dumps.md)).
+Nothing here is built yet.
 
 After a panic the kernel writes its message buffer to a disk partition, and FreeBSD's unmodified
 `savecore(8)` collects it at a later boot. It is FreeBSD's *textdump*: a few text files in a tar
 archive, not a memory image.
 
-## 1. Decisions for the owner
+## 1. The owner's decisions (2026-11-30)
 
-1. **A dump partition on the Orange Pi's Samsung disk.** Proposed: 1 GiB, type `freebsd-swap`,
-   GPT label `abyssdump`, in the 530 GiB of free space at the end. The other partitions
-   (AbyssBSD's and VectraOS's) do not change. This edits that disk's GPT, so it is not done until
-   the owner agrees (stage 6).
-2. **Messages from a clean reboot are not covered** (§9). They were the complaint that started
-   this. A follow-up is proposed there.
+1. **A dump partition on the Orange Pi's Samsung disk:** agreed. 1 GiB, type `freebsd-swap`, GPT
+   label `abyssdump`, in the 530 GiB of free space at the end; the other partitions (AbyssBSD's
+   and VectraOS's) do not change. It is made at stage 6, for the board test.
+2. **Messages from a clean reboot** are not covered by a dump (§9), and were the complaint that
+   started this. The follow-up proposed there is agreed.
 
 ## 2. Why a disk
 
@@ -194,7 +193,7 @@ the Pi the same disk holds AbyssBSD's root and VectraOS's partitions.
 - **Hangs.** If no code runs, nothing is written. A long wait on a spin lock already panics, and
   so is covered. A watchdog reset is not. (The SBSA watchdog's first stage raises an interrupt
   that could panic; that is a separate piece of work.)
-- **Messages after `syslogd` stops in a clean reboot.** No panic, no dump. **Proposed follow-up:**
+- **Messages after `syslogd` stops in a clean reboot.** No panic, no dump. **Agreed follow-up:**
   a tunable, off by default and an extension FreeBSD does not have, that writes the same textdump
   during an ordinary reboot; `savecore` would then collect it like any other. By the time of
   the reset the disk is gone (§6 only makes it last), so it would be written after the file

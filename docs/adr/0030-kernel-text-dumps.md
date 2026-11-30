@@ -1,6 +1,6 @@
 # ADR-0030: Panics are kept as FreeBSD text dumps on a disk, written by a path of their own
 
-- Status: Proposed
+- Status: Accepted (the owner, 2026-11-30)
 - Date: 2026-11-30
 
 ## Context
