@@ -104,29 +104,32 @@ Each ends with its own targeted tests. Full CI, kyua, and the performance gates 
 exit, not at each milestone. Both architectures build at every step. QEMU and bhyve come first;
 hardware follows when a milestone says so.
 
-### P11.0 Groundwork
-- Work on the `p11` branch, from `main` after the reorganisation.
-- Still unmerged and touching Phase 11's areas or neighbors: `gctl-mbr`, `geom-nest-fix`,
-  `usb-order`, `fix-layers-busy`, and the `amd-*` branches. See what each needs before editing
-  the same code.
-- Done: the rulings are in ADR-0031, ADR-0032, VISION and ROADMAP.
-- Retag the design documents' deferrals to "P11" (§5).
-- `cargo xtask syscallgen --check` fails on `main`: `generated.rs` is stale (confirmed). The other
-  session traced it to a change in `../freebsd-src`'s `syscalls.master` on 2026-11-25. Read the
-  difference before regenerating: the ABI target is 15.x, and that tree is 16.0-CURRENT.
-- **Where the system call table comes from.** CI passed on `feb26ffe`, and no test tier was
-  found to run that check; whether the table was stale then is not known. Name the source
-  (FreeBSD's `release/15.1.0` fits the ABI target) and make CI check it.
-- **What "builds itself" covers:** list the `xtask` commands it means (at least `build`, `image`,
-  `check`, and `test --tier unit`) and what each needs beside Cargo: base tools such as `makefs`
-  and `newfs_msdos`, the packages in `build/dist`, and for `syscallgen` a FreeBSD source tree,
-  which a guest building itself does not have.
+### P11.0 Groundwork (done 2026-11-30)
+- The `p11` branch, from `main` at `2d288046`. Still unmerged then, and touching Phase 11's areas
+  or neighbors: `gctl-mbr`, `geom-nest-fix`, `usb-order`, `fix-layers-busy`, and the `amd-*`
+  branches. See what each needs before editing the same code.
+- The rulings are in ADR-0031, ADR-0032, VISION and ROADMAP, and the design documents' deferrals
+  past v1.0 are retagged.
+- **The system call table** was generated from `../freebsd-src`, 16.0-CURRENT, and nothing
+  checked it (the build server has no list to read). It is now generated from FreeBSD 15.1's
+  list, kept in `tools/syscallgen/freebsd-15.1.0/`, and the unit tier checks it. **The old table
+  was a hole in capability mode:** 16 allows `ptrace` there behind a check of its own, which we
+  lack, so a sandboxed process could attach to any process it could debug. Fixed on this branch;
+  `main` and the Phase 10 kernel have the old table.
+- **A second bug, found by the server's shell case:** `jail_set` could lose concurrent changes to
+  a jail's `env` or `meta`. Fixed.
 - After the directory moves, an incremental build may fail to link with "undefined hidden
   symbol" (reported); delete `target/*/*/debug/incremental`.
-- **Exit:** the worktree builds both architectures and passes the unit and boot tiers.
+- **Exit, met:** both architectures build; the unit and boot tiers pass in the worktree on the
+  build host without FreeBSD (before the two fixes); after them, the unit tier, the `x86_64` and
+  `aarch64` boot cases that run the fixed tests, and, on the build server,
+  `x86_64-multiuser` and `x86_64-bhyve` (with the first fix) and `x86_64-shell` (with both).
 
 ### P11.1 Self-hosting spike (amd64, bhyve)
 The best bug finder in the phase, so it comes first. Its first half uses FreeBSD's own package.
+- First write down what "builds itself" covers: the `xtask` commands (at least `build`, `image`,
+  `check`, and `test --tier unit`) and what each needs beside Cargo: base tools such as `makefs`
+  and `newfs_msdos`, and what `build/dist` holds.
 - Install FreeBSD's `rust` package on AbyssBSD. Build and run a host program, then as much of the
   tree's host-only code as 1.98.1 accepts. No crates are fetched: every dependency is in the tree.
 - With R1's toolchain (`pkg install rustup-init`): `cargo xtask test --tier unit`, then `cargo xtask build --arch all`.
