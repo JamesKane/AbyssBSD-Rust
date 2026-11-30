@@ -813,8 +813,8 @@ stock 15.1. Open:
       be credited with it alone. The x2APIC's write is now fenced as well (by reading only).
     - `vfs.root_mount_hold` was always empty (`feb26ffe`). It lists the holds now, and the shell
       boot case waits for it, so USB attach messages no longer split the output it expects.
-  - **Damage on the X870E's ESP, carried past P10: cause found 2026-11-30, fixed in the loader; the
-    machine does not have the new loader yet.** Stock's `fsck_msdosfs` had found 12 lost cluster
+  - **Damage on the X870E's ESP, carried past P10: cause found 2026-11-30, fixed in the loader and
+    tried on the machine; its installed loader is still the old one.** Stock's `fsck_msdosfs` had found 12 lost cluster
     chains there, 11 of old `PREVLOG.TXT` text and 1 of an old `CMDLINE`. (The "`fsck` clean"
     results here and above are of UFS.) Two causes:
     - **The `CMDLINE` chain: a second mount** (the harnesses wrote it through one, with the ESP on
@@ -836,12 +836,16 @@ stock 15.1. Open:
       (which also moved the buffer below 4 GiB, from `0xcbee00040` to `0x830d5000`; size,
       alignment, address and memory type are not separated). The loader now writes in 32 KiB
       pieces and deletes a file it could not write whole.
-    - **Not yet shown on the machine:** the loader as committed (it also writes `LOGRING.TXT` each
-      boot, which the test loaders did not); a wrapped ring's save, whose pieces start at other
-      addresses (in QEMU it saves whole); and the delete after a failed write (no write failed in
-      the 24 boots), which a host test covers against a fake file only. The ESP was repaired from
-      stock FreeBSD and checks clean; **with its old loader it can lose clusters again.** The
-      Orange Pi's loader was updated before this fix and writes each part in one call.
+    - **The loader as committed then ran on the machine** (2026-11-30, a release build of `a7540409`
+      beside the old one, under a temporary boot entry): 14 boots, 8 of them with the ring wrapped
+      (the saved log the full 262,080 bytes). Each time `LOGRING.TXT` said the log was saved,
+      `PREVLOG.TXT` had that size, its numbered console lines ran in order to the last one
+      printed, and `fsck_msdosfs -n` found no lost cluster. Stock's check afterwards was clean.
+    - **Not shown there:** the delete after a failed write (no write failed in the 26 boots with
+      pieces or the 12 from an aligned copy); a host test covers it against a fake file only. The
+      test entry and files were removed. **The X870E's installed loader is still the old one, so
+      it can lose clusters again until it is replaced.** The Orange Pi's loader was updated before
+      this fix and writes each part in one call.
   - **Earlier on 2026-11-30, on `5c6b600f`** (CI passed whole, `fsx` and `fsck_ffs` passed, `p2` and
     `p4`-`p6` passed all components), before the fixes that followed:
   - **`kyua` on `5c6b600f`:** the four target areas meet ADR-0016 (98.6% to 99.3% of FreeBSD's passes, no
