@@ -205,9 +205,14 @@ Open:
 - **A `sync` that overlaps another does not wait for what the other has yet to write** (as
   before, when the first took the whole list). It logs `soft dependencies left` naming what is
   being written: three rounds of two overlapping `sync`s logged 2, 1 and 1 on the kernel before
-  this fix and on the one after. From reading the code, `fsync` overlapping the syncer can
-  likewise return before the data is on the disk; FreeBSD's waits for the vnode lock. Not
-  reproduced.
+  this fix and on the one after. **`fsync` returns before the data is on the disk when it
+  overlaps a `sync`, and a crash then loses it** (reproduced 2026-12-01 on both kernels, so not
+  new): a 1,000 MiB file written through a mapping, a `sync` started, `fsync` called 0.3 s
+  later. It returned at once, with 115 to 120 MB of 2.0 GiB on the disk (alone, it takes 5.4 s
+  and waits for all of it). With the machine stopped as `fsync` returned, 931 to 948 MiB of
+  the file read back as zeros on stock FreeBSD (0 alone). FreeBSD's `fsync` waits for the vnode
+  lock, so it cannot return first. The fix is that `fsync` waits for the walk it passed over;
+  needs a test with the reproducer (`fsyncrace.c`, `pagecheck.c`).
 - From reading the code: a page written again while a write-back writes it can be taken by a
   second one, and the first's older copy can land last (it copies before the pager locks the
   inode). Not reproduced.
