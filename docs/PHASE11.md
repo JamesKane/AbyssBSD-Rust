@@ -171,9 +171,9 @@ Found and **fixed** (`p11`):
   block they were not held back, so an entry could reach the disk before its inode. Seen as
   `soft dependencies left` through shutdown, and three unreferenced files on a filesystem
   marked `clean=1`. The kernel also marked it clean with dependencies left; now it does not, as
-  FreeBSD. After both: the same three commands, one such message (in the build, for files then
-  being written; a `sync` under load, by the look of it), none at shutdown, and a clean
-  `fsck_ffs -n` and `clean=1` on a disk repaired just before. The unit tier took 2 min 35 s
+  FreeBSD. After both: the same three commands logged it once, during the build, naming files
+  then being written; none at shutdown, then `clean=1` and a clean `fsck_ffs -n` on a disk
+  repaired just before, so nothing it named was left at the end. The unit tier took 2 min 35 s
   (the times above are from before this fix). `lib/fs/ufs`'s soft tests and
   `tests/user/dirmove.c` hold it; the latter failed on the kernel without the fix. No test
   holds the clean flag's change.

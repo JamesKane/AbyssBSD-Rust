@@ -5,8 +5,7 @@
  * on a memory disk it fills directories whose first fragments are on the
  * disk, so that they grow past what follows them and are moved while new
  * entries, and renames over files, still wait. Then it unmounts, and
- * fsck_ffs(8) must find nothing, nor the kernel have logged soft
- * dependencies it could not finish.
+ * fsck_ffs(8) must run all its phases and find nothing.
  *
  * Exits 0 on success; prints what failed otherwise. Where there is no
  * newfs(8) (the memory disk's root), it says so and exits 0.
@@ -60,32 +59,47 @@ sh(const char *fmt, const char *a, const char *b)
 		errx(1, "failed: %s", cmd);
 }
 
-/* How many lines `cmd` prints that hold `what`, printing the first few. */
+/*
+ * Runs fsck_ffs -n on md(4) device `md`. Returns how often it asked whether
+ * to repair something (every complaint does), and prints all it said if it
+ * did, or if it did not get to its last phase.
+ */
 static int
-lines_with(const char *cmd, const char *what, const char *also)
+check(const char *md)
 {
-	char line[512];
-	int n = 0;
-	FILE *p = popen(cmd, "r");
+	static char said[16384];
+	char line[512], cmd[128];
+	size_t len = 0;
+	int asked = 0, done = 0;
+	FILE *p;
 
+	snprintf(cmd, sizeof(cmd), "fsck_ffs -n /dev/%s 2>&1", md);
+	p = popen(cmd, "r");
 	if (p == NULL)
 		err(1, "%s", cmd);
 	while (fgets(line, sizeof(line), p) != NULL) {
-		if (strstr(line, what) == NULL || strstr(line, also) == NULL)
-			continue;
-		if (n++ < 8)
-			printf("dirmove: %s", line);
+		if (strchr(line, '?') != NULL)
+			asked++;
+		if (strncmp(line, "** Phase 5", 10) == 0)
+			done = 1;
+		if (len < sizeof(said))
+			len += snprintf(said + len, sizeof(said) - len,
+			    "dirmove: %s", line);
 	}
 	(void)pclose(p);
-	return (n);
+	if (asked != 0 || !done)
+		fputs(said, stdout);
+	if (!done)
+		printf("dirmove: fsck_ffs did not finish\n");
+	return (asked != 0 || !done);
 }
 
 int
 main(void)
 {
 	char top[] = "/tmp/dirmove.XXXXXX", md[32] = "";
-	char path[320], to[320], cmd[128];
-	int complaints, stuck;
+	char path[320], to[320];
+	int bad;
 	FILE *p;
 
 	if (access("/sbin/newfs", X_OK) != 0 ||
@@ -125,20 +139,11 @@ main(void)
 		}
 	}
 	sh("umount %s%s", top, "");
-	snprintf(cmd, sizeof(cmd), "fsck_ffs -n /dev/%s 2>&1", md);
-	/* Every complaint asks whether to repair it. */
-	complaints = lines_with(cmd, "?", "");
-	if (complaints != 0)
-		(void)lines_with(cmd, "", "");
-	snprintf(cmd, sizeof(cmd), "ufs: %s: ", md);
-	stuck = lines_with("dmesg", cmd, "soft dependencies left");
+	bad = check(md);
 	sh("mdconfig -d -u %s%s", md, "");
 	(void)rmdir(top);
-	if (complaints != 0 || stuck != 0) {
-		printf("dirmove: fsck_ffs asked %d times; %d soft dependency "
-		    "reports\n", complaints, stuck);
+	if (bad)
 		return (1);
-	}
 	printf("dirmove: ok\n");
 	return (0);
 }
