@@ -146,9 +146,11 @@ The best bug finder in the phase, so it comes first. Its first half uses FreeBSD
 - **`cargo xtask test --tier unit` fails.** The linker is killed by `SIGBUS`; two `rustc`
   die when the kernel cannot write the signal's frame (seen as `SIGILL`).
 
-**With the two fixes below, `cargo xtask test --tier unit` passes on AbyssBSD** (284 test
-groups, `fsck_ffs` crash tests included, with the `doas` package they use). The build of both
-architectures was run before the fixes.
+**With the two fixes below, all three pass on AbyssBSD in one boot**, keeping the build tree
+between them: `build --arch all` (2 min 47 s), `test --tier unit` (8 min 10 s; 284 test groups,
+`fsck_ffs` crash tests included, with the `doas` package they use) and `check` (2 min). The
+three wrote 25 GiB for a 16 GiB build tree; no process died and nothing panicked. Four page
+daemon shortfalls were counted in `check`, with 891 MiB left free at its end.
 
 Found and **fixed** (`p11`):
 - **A page written through a shared mapping was never clean again** (since P5.3, so in the Phase
@@ -174,8 +176,15 @@ Open:
   (compat-deviations); FreeBSD write-protects what it cleans.
 - A sparse file written through a mapping goes to the disk twice (4,097 MiB for 2 GiB): holes
   are filled a page at a time.
-- `ufs: ... soft dependencies left` was logged during the unit tier's run: whether any
-  dependency is stuck is not known.
+- **A clean shutdown can leave a filesystem marked clean that is not.** After the three
+  commands, `ufs: ... soft dependencies left` was logged to the end of shutdown (2,645 at the
+  last). The superblock said `clean=1`, and stock `fsck_ffs -n` found three unreferenced files,
+  so nothing would free their space at the next boot. The message was logged 135 times in the
+  run, with counts from 92 to 4,179. Not yet known: the cause, and whether the Phase 10 kernel
+  does the same.
+- `minherit(INHERIT_COPY)` on a shared writable file mapping, then `fork`: the parent's entry
+  stays counted but releases its count from its shadow object, so the file's written pages stay
+  dirty. No data is lost.
 - `/usr/bin/time -l` reports a maximum resident size of 0; `procstat -kk 0` fails;
   `security.bsd.stack_guard_page` (which Rust's library reads) and `security.mac` are missing.
 
@@ -239,6 +248,9 @@ Open:
   memory-safety item.
 
 ### P11.6 kyua
+- Run the suite again first. Until the `md(4)` fix (P11.1), a file read from disk on a UFS on a
+  memory disk held stale memory, so earlier failures that used one may have changed (the
+  `makefs`, `growfs` and `mdconfig` tests are the likely ones).
 - Write down the "supported subsystems": the definition C5 depends on. It is a ruling: an
   unsupported subsystem is one VISION or compat-deviations already excludes.
 - List in bulk, with reasons, what only needs a reason. Of the 708 on `feb26ffe`: 423 need
