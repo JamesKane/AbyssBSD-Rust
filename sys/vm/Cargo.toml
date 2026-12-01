@@ -12,5 +12,8 @@ regs = { path = "../../lib/base/regs" }
 radix = { path = "../../lib/base/radix" }
 sync = { path = "../sync" }
 
+[dev-dependencies]
+allocwatch = { path = "../../tools/allocwatch" }
+
 [lints]
 workspace = true

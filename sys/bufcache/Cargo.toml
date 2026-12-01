@@ -9,5 +9,8 @@ publish.workspace = true
 sched = { path = "../sched" }
 sync = { path = "../sync" }
 
+[dev-dependencies]
+allocwatch = { path = "../../tools/allocwatch" }
+
 [lints]
 workspace = true

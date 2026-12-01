@@ -168,6 +168,13 @@ struct Io {
 /// `hirunningspace`): a writer past it waits for half to finish.
 const HI_RUNNING: usize = 16 << 20;
 
+/// How many buffers a walk of the table, or a run of starting writes,
+/// takes at a time. What holds one entry per buffer here is a tree, made
+/// of small nodes, not one block: the kernel heap needs contiguous pages
+/// for a large block, which short memory does not have, and has none past
+/// 16 MiB.
+const BATCH: usize = 256;
+
 /// Limits, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -375,16 +382,18 @@ impl BufCache {
     }
 
     /// Finishes the background writes that are done. The caller holds no
-    /// buffer.
-    fn reap(&self, s: &Sleepable) {
+    /// buffer. Returns whether any it finished had failed.
+    fn reap(&self, s: &Sleepable) -> bool {
         if !self.io.any_done.swap(false, Ordering::Acquire) {
-            return;
+            return false;
         }
         let done = core::mem::take(&mut *self.io.done.lock());
+        let mut failed = false;
         for b in done {
             let mut d = b.data.lock(s);
-            self.settle(s, &b, &mut d, false);
+            failed |= self.settle(s, &b, &mut d, false) == Some(false);
         }
+        failed
     }
 
     #[must_use]
@@ -560,27 +569,51 @@ impl BufCache {
         Ok(())
     }
 
-    /// The dirty buffers, oldest first, each with when it was dirtied.
-    /// A buffer someone holds, or one being written, is a candidate (as
-    /// the oldest) only if `busy`: whoever waits for it then writes it if
-    /// it is still dirty.
-    fn dirty_buffers(&self, busy: bool) -> Vec<(u64, Arc<Buffer>)> {
-        let all: Vec<Arc<Buffer>> = self.buffers.lock().values().cloned().collect();
-        let mut out: Vec<(u64, Arc<Buffer>)> = all
-            .into_iter()
-            .filter_map(|b| {
+    /// Calls `each` with what `pick` takes of every buffer, a batch at a
+    /// time, with the table's lock let go. `pick` sees each under it.
+    fn each_buffer<T>(&self, pick: impl Fn(&Arc<Buffer>) -> Option<T>, mut each: impl FnMut(T)) {
+        let mut from = Some(0);
+        let mut batch = Vec::with_capacity(BATCH);
+        while let Some(at) = from {
+            from = None;
+            {
+                let table = self.buffers.lock();
+                let mut seen = 0;
+                for (&offset, b) in table.range(at..).take(BATCH) {
+                    batch.extend(pick(b));
+                    seen += 1;
+                    if seen == BATCH {
+                        from = offset.checked_add(1);
+                    }
+                }
+            }
+            for t in batch.drain(..) {
+                each(t);
+            }
+        }
+    }
+
+    /// The dirty buffers, oldest first: each under when it was dirtied and
+    /// its offset. A buffer someone holds, or one being written, is a
+    /// candidate (as the oldest) only if `busy`: whoever waits for it then
+    /// writes it if it is still dirty.
+    fn dirty_buffers(&self, busy: bool) -> BTreeMap<(u64, u64), Arc<Buffer>> {
+        let mut out = BTreeMap::new();
+        self.each_buffer(
+            |b| Some(Arc::clone(b)),
+            |b| {
                 // A peek only to choose; the write looks again under the
                 // lock.
                 let d = match b.data.try_lock() {
-                    Some(g) if g.writing.is_some() && !busy => return None,
-                    Some(g) => g.dirty?,
-                    None if busy => 0,
-                    None => return None,
+                    Some(g) if g.writing.is_some() && !busy => return,
+                    Some(g) => g.dirty,
+                    None => busy.then_some(0),
                 };
-                Some((d, b))
-            })
-            .collect();
-        out.sort_by_key(|(d, _)| *d);
+                if let Some(d) = d {
+                    out.insert((d, b.offset), b);
+                }
+            },
+        );
         out
     }
 
@@ -623,18 +656,25 @@ impl BufCache {
     /// once, and waits for them.
     pub fn write_aged(&self, s: &Sleepable, before: u64) -> Result<(), IoError> {
         self.reap(s);
-        let mut started = Vec::new();
-        for (d, b) in self.dirty_buffers(before == u64::MAX) {
+        let mut started = BTreeMap::new();
+        let mut result = Ok(());
+        let mut n = 0;
+        for ((d, offset), b) in self.dirty_buffers(before == u64::MAX) {
             if d > before {
                 break;
             }
             if self.start_one(s, &b, true) {
-                started.push(b);
+                started.insert(offset, b);
+                // Those done go, now and then: their list grows as they
+                // complete, where an interrupt cannot reclaim memory.
+                n += 1;
+                if n % BATCH == 0 && self.reap(s) {
+                    result = Err(IoError);
+                }
             }
             self.wait_running(s);
         }
-        let mut result = Ok(());
-        for b in started {
+        for b in started.into_values() {
             let mut data = b.data.lock(s);
             if self.settle(s, &b, &mut data, true) == Some(false) {
                 result = Err(IoError);
@@ -670,12 +710,18 @@ impl BufCache {
     /// until the total not going out is under the low one.
     fn throttle(&self, s: &Sleepable) {
         if self.unstarted() > self.limits.hi_dirty {
-            for (_, b) in self.dirty_buffers(false) {
+            let mut n = 0;
+            for b in self.dirty_buffers(false).into_values() {
                 if self.unstarted() <= self.limits.lo_dirty {
                     break;
                 }
                 // A failed write stays dirty, for the syncer to retry.
-                self.start_one(s, &b, false);
+                if self.start_one(s, &b, false) {
+                    n += 1;
+                    if n % BATCH == 0 {
+                        self.reap(s);
+                    }
+                }
                 self.wait_running(s);
             }
         }
@@ -690,16 +736,15 @@ impl BufCache {
         }
         // Down to seven eighths, so the sort is paid once per eighth.
         let target = self.limits.max - self.limits.max / 8;
-        let mut idle: Vec<Arc<Buffer>> = self
-            .buffers
-            .lock()
-            .values()
-            .filter(|b| Arc::strong_count(b) == 1)
-            .cloned()
-            .collect();
-        // Each read once: users move `used` while this sorts.
-        idle.sort_by_cached_key(|b| b.used.load(Ordering::Relaxed));
-        for b in idle {
+        // Oldest use first, each read once: users move `used` meanwhile.
+        let mut idle = BTreeMap::new();
+        self.each_buffer(
+            |b| (Arc::strong_count(b) == 1).then(|| Arc::clone(b)),
+            |b| {
+                idle.insert((b.used.load(Ordering::Relaxed), b.offset), b);
+            },
+        );
+        for b in idle.into_values() {
             if self.bytes.load(Ordering::Relaxed) <= target {
                 break;
             }
