@@ -874,7 +874,7 @@ impl AddressSpace {
         let objects = self.map.lock(s).objects_in(&range)?;
         // Written with the map unlocked: a pager may sleep.
         for (object, start, end) in objects {
-            if object.sync(start, end).is_err() {
+            if object.sync_waiting(s, start, end).is_err() {
                 return Err(SpaceError::Io);
             }
         }

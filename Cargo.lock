@@ -1569,6 +1569,7 @@ dependencies = [
  "hal",
  "radix",
  "regs",
+ "sched",
  "sync",
 ]
 

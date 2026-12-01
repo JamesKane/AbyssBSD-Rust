@@ -581,7 +581,7 @@ impl Vnode {
     pub fn fsync(&self, s: &Sleepable) -> Result<(), Errno> {
         // The pages go with the vnode unlocked: a pager may lock it.
         if let Some(o) = self.object(s) {
-            o.sync(0, u64::MAX).map_err(|_| Errno::EIO)?;
+            o.sync_waiting(s, 0, u64::MAX).map_err(|_| Errno::EIO)?;
         }
         if self.mount().read_only() {
             return Ok(());
