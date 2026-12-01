@@ -298,7 +298,7 @@ impl<B: BlockIo> Ufs<B> {
                 ip.size = (nb + 1) * bsize;
                 self.place_direct(cx, ino, idx64(nb), new, (old, osize), free_old);
                 if metadata {
-                    self.soft(cx, |d| d.dir_block(ino, nb, new));
+                    self.soft(cx, |d| d.dir_block(ino, nb, new, Some(old)));
                 }
             }
         }
@@ -330,7 +330,7 @@ impl<B: BlockIo> Ufs<B> {
                 ip.db[i] = new;
                 self.place_direct(cx, ino, i, new, (nb, osize), free_old);
                 if metadata {
-                    self.soft(cx, |d| d.dir_block(ino, lbn, new));
+                    self.soft(cx, |d| d.dir_block(ino, lbn, new, Some(nb)));
                 }
                 return Ok(new);
             }
@@ -345,7 +345,7 @@ impl<B: BlockIo> Ufs<B> {
             ip.db[i] = new;
             self.place_direct(cx, ino, i, new, (0, 0), None);
             if metadata {
-                self.soft(cx, |d| d.dir_block(ino, lbn, new));
+                self.soft(cx, |d| d.dir_block(ino, lbn, new, None));
             }
             if clear && !metadata {
                 self.zero_data(cx, new * fsize, nsize)?;
@@ -434,7 +434,7 @@ impl<B: BlockIo> Ufs<B> {
         }
         self.ind_set(cx, blk, slot, new)?;
         if metadata {
-            self.soft(cx, |d| d.dir_block(ino, lbn, new));
+            self.soft(cx, |d| d.dir_block(ino, lbn, new, None));
         }
         Ok(new)
     }
