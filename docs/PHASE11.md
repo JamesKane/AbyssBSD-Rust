@@ -146,37 +146,38 @@ The best bug finder in the phase, so it comes first. Its first half uses FreeBSD
 - **`cargo xtask test --tier unit` fails.** The linker is killed by `SIGBUS`; two `rustc`
   die when the kernel cannot write the signal's frame (seen as `SIGILL`).
 
-Defects found, open:
-1. **A page written through a shared mapping is never clean again** (`sys/vm/src/object.rs`,
-   `mapped_writable`; since P5.3, so the Phase 10 kernel has it). Writing such a page back
-   leaves it dirty, because the mapping's later writes are not seen: nothing takes the write
-   permission back. The flag is cleared only by truncation past the page and by collapsing a
-   shadow, **not when the writable mappings go**. So after a program (a linker, say) writes a
-   file through a mapping and exits, every `sync` and syncer pass writes the whole file again,
-   and its pages can never be reclaimed. FreeBSD write-protects the pages as it cleans them
-   (`vm_object_page_clean`), so they are written again only if written again.
-   Measured in bhyve with a program that writes a 2 GiB file through a mapping and exits:
-   10 times the file written to the disk in one run, 20 times in the next two. The same
-   file written with `write`: 1.0 times.
-2. **What follows from it**, seen after building: about 1.96 TB written in 68 minutes onto a
-   file system holding 25 GB; a `sync` of over ten minutes; `SIGBUS` once most of memory was
-   pages that could not be freed (`cat` and the linker killed, and two `rustc` when no signal
-   frame could be written). With the cache filled only from files written before the boot,
-   reclaim works: 8 GiB, as one process and as eight, allocated without fault.
-3. **Kernel panics when the heap cannot give a large buffer**, twice, both while writing back:
-   4 MiB in UFS `sync` (`Shared::cells` from `wait_writes`) at shutdown, and 56 MiB in
-   `vm::object::Inner::take_dirty` from the syncer. These are bugs of their own: memory
-   pressure must not panic the kernel.
+**With the two fixes below, `cargo xtask test --tier unit` passes on AbyssBSD** (284 test
+groups, `fsck_ffs` crash tests included, with the `doas` package they use). The build of both
+architectures was run before the fixes.
 
-That 2 follows from 1 is an inference from the two measurements and the code; no fix has been
-tried yet. Stock FreeBSD's figures for the mapped write are not measured. `fsck_ffs -n` from
-the server found the guest's root clean after each crash.
+Found and **fixed** (`p11`):
+- **A page written through a shared mapping was never clean again** (since P5.3, so in the Phase
+  10 kernel). Nothing takes a mapping's write permission back, so such a page was held dirty, and
+  nothing let it go when the mapping did. After a linker wrote through a mapping and exited, each
+  `sync` wrote the file again, and its pages could not be reclaimed: about 1.96 TB written in 68
+  minutes onto 25 GB of data, a `sync` of over ten minutes, and `SIGBUS` once memory was full of
+  them. Now an object's pages are let go when its last writable shared mapping goes; regular
+  files' mappings had not been counted, and are. A 2 GiB mapped write: 40,960 MiB to the disk
+  before, 2,048 after.
+- **`md(4)` never filled the pages a read gave it** (since P5.9, so in the Phase 10 kernel): a
+  file read from disk on a UFS on a memory disk held stale memory. `tests/user/mapremount.c`
+  holds this and the fix above; the boot tier's shell case on the build server runs it.
 
-4. Smaller: `/usr/bin/time -l` reports a maximum resident size of 0; `procstat -kk 0` fails;
-   `security.bsd.stack_guard_page` (which Rust's library reads) and `security.mac` are missing.
-
-Defects 1-3 are memory pressure and write-back: P11.3's ground, needed here first. Whether the
-panics of 3 are in the Phase 10 kernel was not checked.
+Open:
+- **Kernel panics when the heap cannot give a large buffer**, both while writing back, seen
+  before the fixes: 4 MiB in UFS `sync` (`Shared::cells` from `wait_writes`) at shutdown, 56 MiB
+  in `vm::object::Inner::take_dirty` from the syncer. Not seen since, and not fixed: memory
+  pressure must not panic the kernel.
+- A page allocation fails (`SIGBUS`) when nothing is clean, where FreeBSD waits for write-back
+  (P11.3).
+- While a file stays mapped writable, each write-back writes its written pages again
+  (compat-deviations); FreeBSD write-protects what it cleans.
+- A sparse file written through a mapping goes to the disk twice (4,097 MiB for 2 GiB): holes
+  are filled a page at a time.
+- `ufs: ... soft dependencies left` was logged during the unit tier's run: whether any
+  dependency is stuck is not known.
+- `/usr/bin/time -l` reports a maximum resident size of 0; `procstat -kk 0` fails;
+  `security.bsd.stack_guard_page` (which Rust's library reads) and `security.mac` are missing.
 
 ### P11.2 A self-built system boots (amd64)
 - `cargo xtask image` runs on AbyssBSD (`makefs`, `newfs_msdos`).
