@@ -1206,7 +1206,7 @@ impl Deps {
                     kind: Kind::DirAdd(DirAdd { written: true, .. }),
                     ..
                 })
-            ) || self.inflight.values().any(|f| f.out.contains(a))
+            ) || self.inflight.get(&at).is_some_and(|f| f.out.contains(a))
         });
         let block = self.dir_blocks.get(&(dir, lbn)).and_then(|b| b.alloc);
         let mut removal = alloc::vec![Wait::Buffer { at, stamp }];
