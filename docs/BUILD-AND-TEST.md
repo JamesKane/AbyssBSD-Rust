@@ -652,8 +652,10 @@ pipeline definition stays thin.
     1,000,000 times (8 million reads a boot) before drivers turned decoding on first, which was a
     defect of its own. The crash has happened again since that fix.
   - QEMU 11.0 and 11.1.2 keep a pointer to the map's entry in place of the number, which by their
-    source removes this race. Neither has been run against it, and the upstream change appears to
-    have been made for another fault (an address space mismatch); no report of this race was found.
+    source removes this race. The upstream change appears to have been made for another fault (an
+    address space mismatch); no report of this race was found. The forced test below ran 20 times
+    on the build server's 11.1.2 (a FreeBSD host, where 10.2's rate was never measured): no
+    external abort and no QEMU assertion in any run.
   - In a forced test (a kernel changing the map continuously), 2 of 6 runs stopped on the
     `iotlb_to_section` assertion with a TCG thread per CPU, and it did not occur in 6 runs with
     `-accel tcg,thread=single`: too few to say that prevents it. The tiers do not use it.
