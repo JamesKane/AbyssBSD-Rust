@@ -265,6 +265,23 @@ Open:
 - **Exit:** stage 2 boots and passes the unit tier. A scripted boot case or `xtask` command does
   the whole cycle.
 
+**Status, 2026-12-01** (the guest of P11.1, a kernel built on the server as stage 1):
+- Stage 2, built on AbyssBSD with `cargo xtask build --arch x86_64 --release` in 3 min 51 s, was
+  installed on the guest's own ESP (`/boot/efi/EFI/BOOT/BOOTX64.EFI`) and root
+  (`/boot/kernel/kernel`), and booted (`xtask image` was not needed: the loader and kernel are
+  copied, as the guest's ESP and root exist).
+- Running on stage 2: stage 3's build (3 min 55 s), `test --tier unit` (1 min 30 s, 286 groups
+  ok) and `check` (1 min 35 s) pass. **The stage 3 kernel is byte for byte stage 2's.** The
+  loaders differ in 4 bytes of the PE header (a stamp), so the loader is not reproducible.
+- `dmesg` has no `panic`, signal or signal-frame lines. It logs six `soft dependencies left`
+  (the open overlapping-`sync` item below, while files were being written); the disk ends
+  `clean=1` and `fsck_ffs -n` is clean.
+- `tests/selfhost/cycle.sh` is the cycle as a script (the guest and its restart are given to
+  it); `tests/selfhost/stage.sh` is what runs in the guest. Not yet run end to end as one
+  script: the above was run by hand in the same steps.
+- Left: `cargo xtask image` on AbyssBSD (`makefs`, `newfs_msdos`); the second turn of the cycle
+  as the script's own run; the loader's stamp.
+
 ### P11.3 Swap and memory pressure
 - First an audit against `sys/vm/vm_pageout.c`, `swap_pager.c`, and `vm_swapout`, written down:
   today the page daemon frees only clean file pages, and there are no inactive or laundry queues.
