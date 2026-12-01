@@ -580,7 +580,7 @@ impl Open {
     /// `uhub_explore_handle_re_enumerate` clears the wait only after
     /// `usbd_set_config_index` and the probe.
     fn wait_explored(s: &Sleepable, dev: &UsbDevice) {
-        while dev.pending() != Pending::Done && !dev.has_left() {
+        while dev.is_awaited() {
             ::bus::manager().sleep_ms(s, 8);
         }
     }
