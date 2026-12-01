@@ -241,6 +241,13 @@ impl Entry {
         self
     }
 
+    /// Whether it is counted among its object's write mappings
+    /// ([`Self::counting_writes`]).
+    #[must_use]
+    pub const fn counts_writes(&self) -> bool {
+        self.writecnt
+    }
+
     /// `self`, inherited by a child as `inherit` says.
     #[must_use]
     pub const fn with_inherit(mut self, inherit: Inherit) -> Self {
