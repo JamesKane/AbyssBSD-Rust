@@ -1495,6 +1495,62 @@ fn a_page_mapped_writable_stays_dirty_when_written_back() {
 }
 
 #[test]
+fn pages_are_cleanable_once_their_writable_mappings_go() {
+    use crate::object::dirty_here;
+    let before = dirty_here();
+    let (object, file) = written_file(4);
+    let shared = |first, offset, pages| {
+        Entry::shared(
+            range(first, pages),
+            Prot::RW,
+            Prot::ALL,
+            Arc::clone(&object),
+            offset,
+        )
+        .counting_writes()
+    };
+    let pages = Pages::new();
+    let mut a = VmMap::new(va(0)..va(1 << 18), pages);
+    a.insert(shared(0, 0, 4)).unwrap();
+    // What a write fault through it does.
+    object.mark_mapped_writable(1);
+    // A forked child shares the mapping.
+    a.set_inherit(range(0, 4), Inherit::Share).unwrap();
+    let mut child = a.fork().child;
+    // Part of the parent's goes, then all of it: the child's still writes.
+    a.remove(range(2, 2)).unwrap();
+    object.sync(0, 4).unwrap();
+    assert!(object.is_dirty(1));
+    a.remove(range(0, 2)).unwrap();
+    object.sync(0, 4).unwrap();
+    assert!(object.is_dirty(1));
+    assert_eq!(file.written.lock().unwrap().len(), 2);
+    // The last goes: written once more, as it may have been written
+    // through since the last time, and clean from then.
+    child.remove(range(0, 4)).unwrap();
+    assert_eq!(object.writemappings(), 0);
+    assert!(object.is_dirty(1));
+    object.sync(0, 4).unwrap();
+    assert_eq!(file.written.lock().unwrap().len(), 3);
+    assert!(!object.is_dirty(1));
+    object.sync(0, 4).unwrap();
+    assert_eq!(file.written.lock().unwrap().len(), 3);
+    assert_eq!(dirty_here() - before, 0);
+    // Mapped writable again, it is held dirty again, until that goes.
+    a.insert(shared(8, 0, 4)).unwrap();
+    object.mark_mapped_writable(1);
+    object.sync(0, 4).unwrap();
+    assert!(object.is_dirty(1));
+    drop(a);
+    object.sync(0, 4).unwrap();
+    assert!(!object.is_dirty(1));
+    // And is then reclaimed.
+    drop(child);
+    assert_eq!(Arc::clone(&object).drop_clean(usize::MAX), 4);
+    assert_eq!(dirty_here() - before, 0);
+}
+
+#[test]
 fn dirty_pages_that_go_leave_the_count() {
     use crate::object::dirty_here;
     let before = dirty_here();

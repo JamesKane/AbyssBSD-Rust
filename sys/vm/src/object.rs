@@ -712,8 +712,9 @@ struct Page {
     dirty: bool,
     /// A shared mapping has mapped it writable: writing it back leaves it
     /// dirty, since writes through that mapping are not seen (no page
-    /// table is searched to take the write right back). Only ever set on
-    /// a dirty page.
+    /// table is searched to take the write right back). Cleared when the
+    /// object's last writable shared mapping goes
+    /// ([`Object::sub_writemappings`]). Only ever set on a dirty page.
     mapped_writable: bool,
 }
 
@@ -827,6 +828,17 @@ impl Inner {
         }
         self.cleaned(cleaned);
         out
+    }
+
+    /// No mapping writes any page now. Only dirty pages are held for
+    /// one, so this walks no further than their span.
+    fn forget_mapped_writes(&mut self) {
+        let Some(span) = self.dirty_span(0, PageIndex::MAX) else {
+            return;
+        };
+        for (_, p) in self.pages.range_mut(span) {
+            p.mapped_writable = false;
+        }
     }
 
     /// Flags the pages held in `[start, end)` dirty.
@@ -1206,8 +1218,17 @@ impl Object {
         }
     }
 
+    /// `bytes` of writable shared mappings are gone: their translations
+    /// were removed and flushed first (or their space is loaded nowhere).
+    /// With the last of them nothing can write a page unseen, so those
+    /// held dirty for them are written back once more and are then clean.
     pub(crate) fn sub_writemappings(&self, bytes: u64) {
-        self.writemappings.fetch_sub(bytes, Ordering::AcqRel);
+        // Counted down under the lock: another mapping's fault marks its
+        // page under it, after that mapping was counted.
+        let mut inner = self.inner.lock();
+        if self.writemappings.fetch_sub(bytes, Ordering::AcqRel) == bytes && bytes != 0 {
+            inner.forget_mapped_writes();
+        }
     }
 
     /// Whether only one mapping reaches this object.
@@ -1893,7 +1914,9 @@ impl Object {
     }
 
     /// Records that a shared mapping maps page `index` writable (it was
-    /// just marked dirty): it stays dirty for good.
+    /// just marked dirty): it stays dirty while any writable shared
+    /// mapping does. That mapping must be counted among them
+    /// (`Entry::counting_writes`).
     pub fn mark_mapped_writable(&self, index: PageIndex) {
         if self.tracks_dirty() {
             let mut inner = self.inner.lock();
