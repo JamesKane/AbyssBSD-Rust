@@ -635,6 +635,13 @@ pipeline definition stays thin.
   which then read an undecoding function's status 1,000,000 times (8 million reads a boot). Drivers
   now turn decoding on before they touch a BAR, and a boot makes about 111 such reads. That
   narrows the window; it does not close it. How often it happens now is not measured.
+- **Open: `xhci0 leaked grants` at shutdown** (a debug kernel's panic in
+  `Manager::detach`, after `xhci0: at stop, 1 other reference(s) to the controller are held`).
+  Something besides the driver's instance still holds the controller, and with it its register
+  grant. Seen 2026-11-30 in `aarch64-smmu-warm-reset`, which then passed 5 times; the shutdown
+  came while USB devices were still attaching (a disk and a keyboard appear in the log after the
+  reboot was asked for), which is the suspect and is not shown. What holds the reference is not
+  known. The driver has logged other holders since 2026-11-23.
 - A QEMU boot case that times out is paused and its log ends with every CPU's registers and its
   frame-pointer chain (`xtask: CPU#n at PC, returns to ...`), read through the monitor. Subtract
   the `slide` the loader logged and symbolize them with `llvm-addr2line -f -i -e` on the kernel
