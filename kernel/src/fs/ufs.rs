@@ -770,7 +770,10 @@ impl Shared {
 
     /// Writes everything: pages, inodes, buffers, and the summary (still
     /// marked dirty, unless `clean`). With soft updates, again and again,
-    /// doing the work each round leaves, until nothing is waiting.
+    /// doing the work each round leaves, until nothing is waiting. With
+    /// something still waiting then, the file system is not marked clean,
+    /// so that `fsck` looks at it (FreeBSD's `ffs_unmount` marks nothing
+    /// clean when `softdep_flushfiles` fails).
     fn sync_all(&self, s: &Sleepable, clean: bool) -> Result<(), Errno> {
         let Ok(sum) = self.sum() else {
             return Ok(());
@@ -794,11 +797,13 @@ impl Shared {
                 break;
             }
         }
+        let mut stuck = false;
         if let Some(deps) = &self.deps
             && !self.is_failing()
         {
             let left = deps.with(s, |d| d.len());
-            if left != 0 {
+            stuck = left != 0;
+            if stuck {
                 kprintln!("ufs: {}: {left} soft dependencies left:", io.disk.name());
                 let held = deps.with(s, |d| d.describe());
                 for line in held.lines().take(12) {
@@ -810,7 +815,7 @@ impl Shared {
         if sum.modified || clean {
             let r = self
                 .ufs
-                .write_summary(s, &mut sum, clean, wall_seconds())
+                .write_summary(s, &mut sum, clean && !stuck, wall_seconds())
                 .map_err(errno);
             // With the disk gone, the summary goes with it.
             if !self.is_failing() {
