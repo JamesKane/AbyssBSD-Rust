@@ -624,22 +624,43 @@ pipeline definition stays thin.
 - Panics print a symbolized backtrace. Frame pointers are kept in all kernel builds
   (`-C force-frame-pointers=yes`).
 - Serial logs from all test runs are kept as artifacts.
-- **A synchronous external abort in an `aarch64` QEMU run** (`esr 0x96000010`, in an MMIO or ECAM
-  read, early in boot while drivers attach) can be QEMU's own. Under TCG (QEMU 10.2.2), reads made
-  while the PCI memory map changes on another CPU (a function's decoding turned on or off) have
-  aborted: with each virtio function forced to change the map over and over, the abort came on a
-  read of its own decoding function, and once on a read of configuration space (ECAM), which no
-  guest write unmaps (2026-11-30). Reads of a function that decodes nothing aborted too; alone,
-  some 8 million of them did not (they return all ones). Two runs of that forced test also ended
-  with QEMU exiting with no report. A normal boot hit it twice in a day, at virtio's first reset,
-  which then read an undecoding function's status 1,000,000 times (8 million reads a boot). Drivers
-  now turn decoding on before they touch a BAR, and a boot makes about 111 such reads. That
-  narrows the window; it does not close it. How often it happens now is not measured; it has
-  happened since, in an ECAM read (`nvme`'s attach turning memory decoding on). Rerun the case.
-- **Open: QEMU exiting on `msix_table_mmio_write: Assertion ... failed`** (`hw/pci/msix.c`), seen
-  once on 2026-11-30 in the `aarch64` case, early in boot while PCI drivers attached; the next run
-  passed. Whether QEMU delivered another region's write there (the memory map race above) or the
-  kernel wrote past a function's MSI-X table is not known.
+- **QEMU 10.1 and 10.2's TCG can send a guest's device access to the wrong device.** Seen only
+  in `aarch64` runs (this workstation runs `x86_64` under KVM, which the race is not in); the
+  code is TCG's, for any guest. The build server's QEMU is 11.1.2. A run dies early in boot, while
+  drivers attach and the PCI memory map changes (a function's decoding turned on or off), in one
+  of three ways: a synchronous external abort in an MMIO or
+  ECAM read (`esr 0x96000010`); QEMU stopping on `iotlb_to_section: Assertion 'section_index <
+  d->map.sections_nb' failed`; or QEMU stopping in another device's own check, seen as
+  `msix_table_mmio_write: Assertion ... failed`. Rerun the case.
+  - **Cause** (QEMU 10.2.2's `system/physmem.c` and `accel/tcg/cputlb.c`, read to diagnose it). A
+    CPU's translation cache keeps a device page as a number in the memory map's table.
+    `iotlb_to_section` looks the number up in the map as it is now, while a change of map only
+    queues each other CPU's cache flush (`tcg_commit`). Until a CPU runs it, its old numbers name
+    other entries, or none. 10.0 looked them up in a copy of the map that each CPU replaced as it
+    flushed.
+  - **Shown** by the core dump of the MSI-X case (2026-11-30). The guest's 4-byte write of 2 was to
+    `nvme0`'s admin submission queue doorbell (BAR 0 + 0x1000), an ordinary write. Its CPU had
+    two flushes still queued, and its cached number, 161, was no longer that page's (170). QEMU
+    gave the write to the other NVMe controller's MSI-X table, at offset 0x1000 of its 0x410
+    bytes. (Entry 161 in the map as dumped is an MSI-X pending array, not that table: the map
+    changed again between the lookup and the assertion.) The `iotlb_to_section` assertion is a stale number past the end of a map that has since
+    shrunk, by its own condition. That the external abort is the same race (a number that now
+    names an unmapped entry) fits the code and was not caught in a core dump.
+  - **Not a kernel defect.** FreeBSD attaches one device at a time; this kernel attaches in
+    parallel, so one CPU changes the map while another uses a device. A kernel that makes the map
+    change less is hit less: virtio's first reset once read an undecoding function's status
+    1,000,000 times (8 million reads a boot) before drivers turned decoding on first, which was a
+    defect of its own. The crash has happened again since that fix.
+  - QEMU 11.0 and 11.1.2 keep a pointer to the map's entry in place of the number, which by their
+    source removes this race. Neither has been run against it, and the upstream change appears to
+    have been made for another fault (an address space mismatch); no report of this race was found.
+  - In a forced test (a kernel changing the map continuously), 2 of 6 runs stopped on the
+    `iotlb_to_section` assertion with a TCG thread per CPU, and it did not occur in 6 runs with
+    `-accel tcg,thread=single`: too few to say that prevents it. The tiers do not use it.
+- **Open: `rw_waiting_writer_goes_before_late_readers` failed once** (2026-11-30, "a late reader
+  came before the writer"), in one of those forced `thread=single` runs. Not explained: the test
+  gives its writer 400 ms to go to sleep, which that setting may not have, but nothing shows that
+  is what happened.
 - A QEMU boot case that times out is paused and its log ends with every CPU's registers and its
   frame-pointer chain (`xtask: CPU#n at PC, returns to ...`), read through the monitor. Subtract
   the `slide` the loader logged and symbolize them with `llvm-addr2line -f -i -e` on the kernel
