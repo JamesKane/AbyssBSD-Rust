@@ -178,11 +178,44 @@ Found and **fixed** (`p11`):
   `tests/user/dirmove.c` hold it; the latter failed on the kernel without the fix. No test
   holds the clean flag's change.
 
+- **Write-back asked the heap for buffers that grew with the work** (two panics, seen during
+  the runs above). A large request needs contiguous pages, and one over 16 MiB always fails.
+  `take_dirty` listed all of a file's dirty pages at 16 bytes each, so more than 4 GiB dirty in
+  one file panicked at its next write-back, however much memory was free: a 4,300 MiB mapped
+  write with about 15.6 GiB free gave `memory allocation of 17612800 bytes failed`, from
+  `start_sync` under `sync(2)`. The other, 4 MiB for UFS's list of in-core inodes, needed memory
+  too short or too fragmented. UFS's `sync` also held every file through the whole pass, so
+  none of their clean pages could be reclaimed meanwhile. Now a file's dirty pages are taken
+  256 at a time, ending on a block; a run is copied only if there is room (else it goes page by
+  page); `truncate` zeroes with no list; UFS walks its in-core inodes a piece at a time, holding
+  only that piece; and the buffer cache keeps its working sets in trees and collects finished
+  writes every 256. Taking pieces alone was wrong: a second `sync` of a file took the next piece
+  while the first filled holes, they allocated in turns, and a later rewrite of 1,000 MiB took
+  14,663 and 17,111 writes, not 8,006 (found in the guest before the commit). So a `sync` walking
+  a file keeps what it has not reached, and later write-backs pass over it. They do not wait:
+  out of space, the first itself comes back into write-back (`flush_frees`). After: 8,021 and
+  8,022 writes, as with one `sync`; and the 4,300 MiB write with two overlapping `sync`s passes,
+  every page right as stock FreeBSD reads it, and `fsck_ffs -n` clean. Held by
+  `sys/vm/src/object/tests.rs` (request sizes, through `tools/allocwatch`, and overlapping
+  walks) and tests in `sys/bufcache` and `lib/base/intmap`. With it, the same three commands pass
+  again in one boot, in the same times (unit tier 286 groups), with nothing logged, `clean=1`
+  and a clean `fsck_ffs -n`.
+
 Open:
-- **Kernel panics when the heap cannot give a large buffer**, both while writing back, seen
-  before the fixes: 4 MiB in UFS `sync` (`Shared::cells` from `wait_writes`) at shutdown, 56 MiB
-  in `vm::object::Inner::take_dirty` from the syncer. Not seen since, and not fixed: memory
-  pressure must not panic the kernel.
+- **A `sync` that overlaps another does not wait for what the other has yet to write** (as
+  before, when the first took the whole list). It logs `soft dependencies left` naming what is
+  being written: three rounds of two overlapping `sync`s logged 2, 1 and 1 on the kernel before
+  this fix and on the one after. From reading the code, `fsync` overlapping the syncer can
+  likewise return before the data is on the disk; FreeBSD's waits for the vnode lock. Not
+  reproduced.
+- From reading the code: a page written again while a write-back writes it can be taken by a
+  second one, and the first's older copy can land last (it copies before the pager locks the
+  inode). Not reproduced.
+- Requests that still grow with the machine on the write-back path, all far under 16 MiB but
+  with no way to fail softly: an `IntMap` shard's slot array as it grows, and one piece of the
+  in-core inode table, collected from a shard. By estimate, at most 512 KiB and about 130 KiB
+  on the X870E. With no memory at all, a small request still panics, where FreeBSD's `M_WAITOK`
+  sleeps. Other paths and file systems are not audited.
 - A page allocation fails (`SIGBUS`) when nothing is clean, where FreeBSD waits for write-back
   (P11.3).
 - While a file stays mapped writable, each write-back writes its written pages again

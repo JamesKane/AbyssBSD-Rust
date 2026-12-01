@@ -7,7 +7,12 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use std::sync::Mutex as StdMutex;
 
+use allocwatch::{Watched, watch};
+
 use super::*;
+
+#[global_allocator]
+static ALLOCATOR: Watched = Watched;
 
 #[allow(unsafe_code)]
 fn s() -> Sleepable {
@@ -200,6 +205,70 @@ fn a_failed_write_stays_dirty() {
     disk.fail_writes.store(false, Ordering::Relaxed);
     c.sync(&s).unwrap();
     assert_eq!(disk.at(0), 5);
+}
+
+/// Syncing and trimming a cache of many buffers asks for no block that
+/// grows with how many there are, and a failed write is still reported
+/// when the writing of many goes on after it.
+#[test]
+fn many_buffers_make_no_large_request() {
+    const MANY: u64 = 20_000;
+    const MOST: usize = 64 * 1024;
+    let disk = Disk::new(usize::try_from(MANY * 512).unwrap());
+    let c = cache(
+        &disk,
+        Limits {
+            max: 1 << 30,
+            hi_dirty: 1 << 30,
+            lo_dirty: 1 << 29,
+        },
+    );
+    let s = s();
+    let dirty = |from: u64| {
+        for i in from..MANY {
+            c.write(&s, i * 512, 512, Fill::Overwrite, WriteMode::Delayed, |d| {
+                d.fill(1);
+            })
+            .unwrap();
+        }
+    };
+    dirty(0);
+    let mut result = Err(IoError);
+    let largest = watch(|| result = c.sync(&s));
+    assert_eq!(result, Ok(()));
+    assert!(largest <= MOST, "sync asked for {largest} bytes");
+    assert_eq!(disk.writes.load(Ordering::Relaxed) as u64, MANY);
+    assert_eq!(c.usage().1, 0);
+
+    dirty(0);
+    disk.fail_writes.store(true, Ordering::Relaxed);
+    assert_eq!(c.sync(&s), Err(IoError));
+    assert_eq!(c.usage().1 as u64, MANY * 512);
+    disk.fail_writes.store(false, Ordering::Relaxed);
+    c.sync(&s).unwrap();
+
+    // Past a smaller limit, the next new buffer evicts.
+    let c = cache(
+        &disk,
+        Limits {
+            max: usize::try_from(MANY * 512).unwrap() - 4096,
+            hi_dirty: 1 << 30,
+            lo_dirty: 1 << 29,
+        },
+    );
+    let largest = watch(|| {
+        for i in 0..MANY {
+            c.read(&s, i * 512, 512, |_| ()).unwrap();
+        }
+    });
+    assert!(largest <= MOST, "trim asked for {largest} bytes");
+    assert!(c.usage().0 <= usize::try_from(MANY * 512).unwrap() - 4096);
+    // The oldest went; the newest stayed.
+    let reads = disk.reads.load(Ordering::Relaxed);
+    c.read(&s, (MANY - 1) * 512, 512, |_| ()).unwrap();
+    assert_eq!(disk.reads.load(Ordering::Relaxed), reads);
+    c.read(&s, 0, 512, |_| ()).unwrap();
+    assert_eq!(disk.reads.load(Ordering::Relaxed), reads + 1);
 }
 
 #[test]

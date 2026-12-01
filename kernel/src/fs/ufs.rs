@@ -701,7 +701,8 @@ impl Shared {
         let ufs = &self.ufs;
         ufs.io().cache.invalidate();
         self.reread_superblock(s)?;
-        for (cell, object) in self.cells() {
+        let pick = |(c, o): &InCore| Some((c.upgrade()?, o.as_ref().and_then(Weak::upgrade)));
+        self.each_in_core(pick, |(cell, object)| {
             let ip = ufs.inode(s, cell.ino).map_err(errno)?;
             let mut st = cell.lock(s);
             let old = st.ip.size;
@@ -715,48 +716,84 @@ impl Shared {
                 drop(st);
                 o.drop_clean(usize::MAX);
             }
+            Ok(())
+        })
+    }
+
+    /// Calls `each` with what `pick` takes of every in-core inode, one
+    /// piece of the table at a time (a sixteenth of a small table, a 256th
+    /// of a large one): no list of them all, which short memory may not
+    /// have room for, and only a piece's inodes and objects
+    /// held, so that the rest's clean pages can be reclaimed meanwhile
+    /// ([`vm::object::reclaim_clean`] leaves a held object alone).
+    fn each_in_core<T>(
+        &self,
+        pick: impl Fn(&InCore) -> Option<T>,
+        mut each: impl FnMut(T) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        let pieces = self.inodes.lock().pieces();
+        for piece in 0..pieces {
+            let held: Vec<T> = self
+                .inodes
+                .lock()
+                .piece(piece, pieces)
+                .filter_map(|(_, i)| pick(i))
+                .collect();
+            for t in held {
+                each(t)?;
+            }
         }
         Ok(())
     }
 
-    /// The in-core inodes still alive, with their objects.
-    fn cells(&self) -> Vec<(Arc<InodeCell>, Option<Arc<Object>>)> {
-        self.inodes
-            .lock()
-            .values()
-            .filter_map(|(c, o)| Some((c.upgrade()?, o.as_ref().and_then(Weak::upgrade))))
-            .collect()
+    /// Calls `each` with every in-core inode.
+    fn each_cell(
+        &self,
+        each: impl FnMut(Arc<InodeCell>) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        self.each_in_core(|(c, _)| c.upgrade(), each)
+    }
+
+    /// Calls `each` with every in-core file's object.
+    fn each_object(&self, mut each: impl FnMut(Arc<Object>)) {
+        let _ = self.each_in_core(
+            |(_, o)| o.as_ref().and_then(Weak::upgrade),
+            |o| {
+                each(o);
+                Ok(())
+            },
+        );
     }
 
     /// Writes every in-core file's dirty pages.
     fn sync_pages(&self, s: &Sleepable) {
         // All under way at once (FreeBSD's `bawrite` of each file's
         // buffers), then waited for.
-        let objects: Vec<Arc<Object>> = self.cells().into_iter().filter_map(|(_, o)| o).collect();
-        for o in &objects {
+        self.each_object(|o| {
             wait_running(s);
             o.start_sync(0, u64::MAX);
-        }
+        });
         self.wait_writes(s);
         // What could not start (a hole to allocate, a block still being
         // written) goes now.
-        for o in &objects {
+        self.each_object(|o| {
             if o.dirty_pages() != 0 {
                 let _ = o.sync(0, u64::MAX);
             }
-        }
+        });
     }
 
     /// Waits for every in-core file's writes under way.
     fn wait_writes(&self, s: &Sleepable) {
-        for (c, _) in self.cells() {
+        let _ = self.each_cell(|c| {
             c.writing.wait_all(s);
-        }
+            Ok(())
+        });
     }
 
     /// Writes every changed in-core inode.
     fn write_inodes(&self, s: &Sleepable, mode: Mode) -> Result<(), Errno> {
-        for (c, _) in self.cells() {
+        self.each_cell(|c| {
             let mut st = c.lock(s);
             if st.dirty {
                 self.ufs
@@ -764,8 +801,8 @@ impl Shared {
                     .map_err(errno)?;
                 st.dirty = false;
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Writes everything: pages, inodes, buffers, and the summary (still
@@ -2461,6 +2498,10 @@ impl Pager for FilePager {
 
     fn max_run(&self) -> PageIndex {
         MAX_RUN
+    }
+
+    fn block_pages(&self) -> PageIndex {
+        u64::from(self.fs.ufs.superblock().bsize) / PAGE
     }
 
     fn fill(&self, index: PageIndex, page: &mut [u8]) -> Result<(), PagerError> {

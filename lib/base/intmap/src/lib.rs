@@ -89,6 +89,9 @@ const SHARD_BITS: u32 = 8;
 const SHARDS: usize = 1 << SHARD_BITS;
 const SPLIT: usize = 8192;
 
+/// The pieces a walk of an unsplit map takes ([`IntMap::pieces`]).
+const FEW_PIECES: usize = 16;
+
 /// A key's hash: Fibonacci hashing, whose top bits are the well mixed ones.
 fn hash<K: IntKey>(key: K) -> u64 {
     key.bits().wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -365,6 +368,40 @@ impl<K: IntKey, V> IntMap<K, V> {
         self.into_iter()
     }
 
+    /// How many pieces a walk of the map takes now, for one that lets the
+    /// map change between them: ask once, then take [`IntMap::piece`] for
+    /// each number below it. Every key held from the walk's start to its
+    /// end comes up in just one piece, whatever else comes and goes.
+    #[must_use]
+    pub fn pieces(&self) -> usize {
+        if self.tables.len() == SHARDS {
+            SHARDS
+        } else {
+            FEW_PIECES
+        }
+    }
+
+    /// The entries in piece `piece` of a walk of `of` pieces
+    /// ([`IntMap::pieces`]): those whose keys' hashes begin with that
+    /// number, which no change to the map alters.
+    pub fn piece(&self, piece: usize, of: usize) -> impl Iterator<Item = (&K, &V)> {
+        let of = of.clamp(2, SHARDS);
+        let bits = of.trailing_zeros();
+        // Split, the piece is whole tables; one table is looked through.
+        let tables = if self.tables.len() == SHARDS {
+            let each = SHARDS / of;
+            self.tables.get(piece * each..(piece + 1) * each)
+        } else {
+            Some(self.tables.as_slice())
+        };
+        tables
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|t| t.slots.iter().flatten())
+            .filter(move |(k, _)| usize::try_from(hash(*k) >> (64 - bits)).ok() == Some(piece))
+            .map(|(k, v)| (k, v))
+    }
+
     /// Each value, in no particular order.
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.iter().map(|(_, v)| v)
@@ -462,6 +499,46 @@ mod tests {
 
     use super::*;
     use alloc::collections::BTreeMap;
+
+    /// A walk piece by piece, with keys coming and going between pieces
+    /// and the map splitting, meets each key held throughout exactly once.
+    #[test]
+    fn a_walk_in_pieces_meets_what_stays_once() {
+        // Start sizes: small, about to split, split.
+        for held in [0, 1, 100, SPLIT as u64 - 10, 3 * SPLIT as u64] {
+            let mut m: IntMap<u64, u64> = IntMap::new();
+            let mut coming = BTreeMap::new();
+            for k in 0..held {
+                m.insert(k, k);
+                // Odd keys go during the walk.
+                if k % 2 == 1 {
+                    coming.insert(k, ());
+                }
+            }
+            let of = m.pieces();
+            let mut met: BTreeMap<u64, u32> = BTreeMap::new();
+            let mut new = 1 << 32;
+            for p in 0..of {
+                for (&k, &v) in m.piece(p, of) {
+                    if k < held {
+                        assert_eq!(k, v);
+                    }
+                    *met.entry(k).or_default() += 1;
+                }
+                for _ in 0..40 {
+                    if let Some((k, ())) = coming.pop_first() {
+                        m.remove(&k);
+                    }
+                    m.insert(new, new);
+                    new += 1;
+                }
+            }
+            for k in (0..held).step_by(2) {
+                assert_eq!(met.get(&k), Some(&1), "key {k} of {held}");
+            }
+            assert!(met.values().all(|&n| n == 1), "of {held}");
+        }
+    }
 
     #[test]
     fn agrees_with_an_ordered_map() {

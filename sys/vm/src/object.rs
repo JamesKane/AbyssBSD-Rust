@@ -99,6 +99,11 @@ pub trait Pager: Send + Sync {
         }
         Ok(())
     }
+    /// The pages in one of the pager's blocks: a write-back of a long run
+    /// ends its pieces on one.
+    fn block_pages(&self) -> PageIndex {
+        1
+    }
     /// Whether pages written through mappings or the page cache go back
     /// to the pager (then the object tracks which are dirty).
     fn writes_back(&self) -> bool {
@@ -181,6 +186,10 @@ pub enum LookupError {
 pub type PageIndex = u64;
 
 const PAGE_BYTES: usize = 4096;
+
+/// The most pages a write-back takes from an object at a time: one list of
+/// them fits a page, and the largest transfer (1 MiB) fits one piece.
+const PIECE: PageIndex = 256;
 
 /// Pages dirty in every object, for throttling writers: how many pages
 /// have [`Page::dirty`] set, each object's [`Inner::dirty_n`] summed.
@@ -781,6 +790,11 @@ struct Inner {
     /// when none is. A walk for dirty pages looks no further.
     dirty_lo: PageIndex,
     dirty_hi: PageIndex,
+    /// What each [`Object::sync`] walking the object has yet to take, under
+    /// its number, the oldest first.
+    cleaning: Vec<(u64, core::ops::Range<PageIndex>)>,
+    /// The next such walk's number.
+    walks: u64,
     /// The object this one shadows, and where this one's index 0 falls in
     /// it.
     backing: Option<(Arc<Object>, PageIndex)>,
@@ -793,6 +807,8 @@ impl Inner {
             dirty_n: 0,
             dirty_lo: 0,
             dirty_hi: 0,
+            cleaning: Vec::new(),
+            walks: 0,
             backing,
         }
     }
@@ -836,19 +852,55 @@ impl Inner {
         (lo < hi).then_some(lo..hi)
     }
 
-    /// The dirty pages in `[start, end)`, to write back: each is clean
-    /// from now, unless a shared mapping maps it writable. One walk of the
-    /// span, as `vm_object_page_clean` walks the object's pages for the
-    /// dirty ones.
-    fn take_dirty(&mut self, start: PageIndex, end: PageIndex) -> Vec<(PageIndex, Pfn)> {
-        let Some(span) = self.dirty_span(start, end) else {
-            return Vec::new();
-        };
-        let most = usize::try_from(span.end - span.start).unwrap_or(usize::MAX);
-        let mut out = Vec::with_capacity(self.dirty_n.min(most));
+    /// A piece of the dirty pages in `span`, to write back, into `out`
+    /// (cleared first, with room for [`PIECE`]): each is clean from now,
+    /// unless a shared mapping maps it writable. The piece covers at most
+    /// [`PIECE`] pages from its first dirty one, and ends where a block of
+    /// `block` pages does if the span goes further. Returns where the next
+    /// piece's walk begins (`span.end`: nowhere). As
+    /// `vm_object_page_clean`, which walks the object's pages for the dirty
+    /// ones, a cluster at a time.
+    ///
+    /// What older walks in [`Self::cleaning`] have yet to take is theirs
+    /// and is passed over; `walk` is this one's number there, or `None` for
+    /// one that is not there, to which all of them are older. So one walk
+    /// writes a file's pages in order, and its pager allocates their blocks
+    /// in order, as `vn_lock` around `vm_object_page_clean` has it; but a
+    /// second does not wait for the first, which its own pager may be
+    /// inside (out of space).
+    fn take_dirty(
+        &mut self,
+        span: core::ops::Range<PageIndex>,
+        walk: Option<u64>,
+        block: PageIndex,
+        out: &mut Vec<(PageIndex, Pfn)>,
+    ) -> PageIndex {
+        out.clear();
+        let mine = walk.and_then(|n| self.cleaning.iter().position(|c| c.0 == n));
+        let older = &self.cleaning[..mine.unwrap_or(self.cleaning.len())];
+        let mut open = span;
+        while !open.is_empty()
+            && let Some((_, theirs)) = older.iter().find(|c| c.1.contains(&open.start))
+        {
+            open.start = theirs.end.min(open.end);
+        }
+        for (_, theirs) in older {
+            if !theirs.is_empty() && theirs.start > open.start {
+                open.end = open.end.min(theirs.start);
+            }
+        }
+        let mut next = open.end;
         let mut cleaned = 0;
-        for (i, p) in self.pages.range_mut(span) {
+        for (i, p) in self.pages.range_mut(open) {
+            if i >= next {
+                break;
+            }
             if p.dirty {
+                if out.is_empty() {
+                    let full = i.saturating_add(PIECE);
+                    let on_block = full - full % block.max(1);
+                    next = next.min(if on_block > i { on_block } else { full });
+                }
                 if !p.mapped_writable {
                     p.dirty = false;
                     cleaned += 1;
@@ -857,7 +909,10 @@ impl Inner {
             }
         }
         self.cleaned(cleaned);
-        out
+        if let Some(mine) = mine {
+            self.cleaning[mine].1.start = next;
+        }
+        next
     }
 
     /// No mapping writes any page now. Only dirty pages are held for
@@ -1974,46 +2029,92 @@ impl Object {
         self.inner.lock().dirty_n
     }
 
+    /// Where to walk for the dirty pages in `[start, end)` now, and an
+    /// empty list with room for a piece of them, made with the lock free
+    /// (making it may reclaim). The walk goes no further than what is
+    /// dirty now, so writers appending meanwhile do not keep it going.
+    #[allow(clippy::type_complexity)]
+    fn dirty_walk(
+        &self,
+        start: PageIndex,
+        end: PageIndex,
+    ) -> Option<(core::ops::Range<PageIndex>, Vec<(PageIndex, Pfn)>)> {
+        let span = self.inner.lock().dirty_span(start, end)?;
+        let room = usize::try_from((span.end - span.start).min(PIECE)).unwrap_or(0);
+        Some((span, Vec::with_capacity(room)))
+    }
+
     /// Writes the dirty pages in `[start, end)` back to the pager (each is
     /// clean from just before its write; one that fails is dirty again).
+    /// Those an older call here has yet to reach are left to it, without
+    /// waiting for it.
     pub fn sync(&self, start: PageIndex, end: PageIndex) -> Result<(), PagerError> {
         let Some(pager) = &self.pager else {
             return Ok(());
         };
         // The pages are written outside the lock: hold them in place.
         let _io = self.io();
-        let todo = self.inner.lock().take_dirty(start, end);
+        let Some((mut span, mut todo)) = self.dirty_walk(start, end) else {
+            return Ok(());
+        };
         // Runs of consecutive pages go back together.
         let max_run = usize::try_from(pager.max_run().max(1)).unwrap_or(1);
+        let block = pager.block_pages();
+        let walk = {
+            let mut inner = self.inner.lock();
+            let walk = inner.walks;
+            inner.walks += 1;
+            inner.cleaning.push((walk, span.clone()));
+            walk
+        };
         let mut result = Ok(());
-        let mut rest = todo.as_slice();
-        while let Some(&(first, _)) = rest.first() {
-            let len = rest
-                .iter()
-                .zip(first..)
-                .take(max_run)
-                .take_while(|&(&(i, _), want)| i == want)
-                .count();
-            let (run, after) = rest.split_at(len);
-            rest = after;
-            let mut r = Ok(());
-            if let [(i, pfn)] = run {
-                self.pages_ops
-                    .access(*pfn, &mut |page| r = pager.write_back(*i, page));
-            } else {
-                let mut buf = Vec::with_capacity(run.len() * PAGE_BYTES);
-                for &(_, pfn) in run {
-                    self.pages_ops
-                        .access(pfn, &mut |page| buf.extend_from_slice(page));
+        while !span.is_empty() {
+            span.start = self
+                .inner
+                .lock()
+                .take_dirty(span.clone(), Some(walk), block, &mut todo);
+            let mut rest = todo.as_slice();
+            while let Some(&(first, _)) = rest.first() {
+                let len = rest
+                    .iter()
+                    .zip(first..)
+                    .take(max_run)
+                    .take_while(|&(&(i, _), want)| i == want)
+                    .count();
+                let (run, after) = rest.split_at(len);
+                rest = after;
+                if let Err(e) = self.write_run(&**pager, run) {
+                    // The run is every index from `first` to its last.
+                    let last = run.last().map_or(first, |&(i, _)| i);
+                    self.inner.lock().redirty(first, last.saturating_add(1));
+                    result = Err(e);
                 }
-                r = pager.write_back_run(first, &buf);
             }
-            if r.is_err() {
-                // The run is every index from `first` to its last.
-                let last = run.last().map_or(first, |&(i, _)| i);
-                self.inner.lock().redirty(first, last.saturating_add(1));
-                result = r;
+        }
+        self.inner.lock().cleaning.retain(|c| c.0 != walk);
+        result
+    }
+
+    /// Writes `run`, consecutive pages of this object, to `pager`: in one
+    /// transfer from a copy of them, or, with no memory for the copy, one
+    /// page at a time.
+    fn write_run(&self, pager: &dyn Pager, run: &[(PageIndex, Pfn)]) -> Result<(), PagerError> {
+        let mut buf = Vec::new();
+        if run.len() > 1 && buf.try_reserve_exact(run.len() * PAGE_BYTES).is_ok() {
+            for &(_, pfn) in run {
+                self.pages_ops
+                    .access(pfn, &mut |page| buf.extend_from_slice(page));
             }
+            let first = run.first().map_or(0, |&(i, _)| i);
+            return pager.write_back_run(first, &buf);
+        }
+        let mut result = Ok(());
+        for &(i, pfn) in run {
+            self.pages_ops.access(pfn, &mut |page| {
+                if let Err(e) = pager.write_back(i, page) {
+                    result = Err(e);
+                }
+            });
         }
         result
     }
@@ -2022,34 +2123,46 @@ impl Object {
     /// waiting (FreeBSD's `bawrite` of a filled block): each run of them
     /// is clean from now, lent to the write as it is (or copied where
     /// pages have no fixed place); a run the pager will not start now
-    /// stays dirty, for a later [`Self::sync`].
+    /// stays dirty, for a later [`Self::sync`]. Pages a [`Self::sync`] has
+    /// yet to reach are left to it.
     pub fn start_sync(self: &Arc<Self>, start: PageIndex, end: PageIndex) {
         let Some(pager) = &self.pager else {
             return;
         };
-        let todo = self.inner.lock().take_dirty(start, end);
-        let mut rest = todo.as_slice();
-        while let Some(&(first, _)) = rest.first() {
-            let len = rest
-                .iter()
-                .zip(first..)
-                .take_while(|&(&(i, _), want)| i == want)
-                .count();
-            let (run, after) = rest.split_at(len);
-            rest = after;
-            let buf = self.lend(run).unwrap_or_else(|| {
-                let mut buf = Vec::with_capacity(run.len() * PAGE_BYTES);
-                for &(_, pfn) in run {
-                    self.pages_ops
-                        .access(pfn, &mut |page| buf.extend_from_slice(page));
+        let Some((mut span, mut todo)) = self.dirty_walk(start, end) else {
+            return;
+        };
+        let block = pager.block_pages();
+        while !span.is_empty() {
+            span.start = self
+                .inner
+                .lock()
+                .take_dirty(span.clone(), None, block, &mut todo);
+            let mut rest = todo.as_slice();
+            while let Some(&(first, _)) = rest.first() {
+                let len = rest
+                    .iter()
+                    .zip(first..)
+                    .take_while(|&(&(i, _), want)| i == want)
+                    .count();
+                let (run, after) = rest.split_at(len);
+                rest = after;
+                // The kernel lends every page (its direct map): the copy
+                // is for page operations with no fixed place.
+                let buf = self.lend(run).unwrap_or_else(|| {
+                    let mut buf = Vec::with_capacity(run.len() * PAGE_BYTES);
+                    for &(_, pfn) in run {
+                        self.pages_ops
+                            .access(pfn, &mut |page| buf.extend_from_slice(page));
+                    }
+                    IoBuf::Owned(buf)
+                });
+                if pager
+                    .start_write_back_run(first, buf, Arc::downgrade(self))
+                    .is_err()
+                {
+                    self.redirty(first, PageIndex::try_from(len).map_or(end, |n| first + n));
                 }
-                IoBuf::Owned(buf)
-            });
-            if pager
-                .start_write_back_run(first, buf, Arc::downgrade(self))
-                .is_err()
-            {
-                self.redirty(first, PageIndex::try_from(len).map_or(end, |n| first + n));
             }
         }
     }
@@ -2102,6 +2215,30 @@ impl Object {
         self.inner.lock().redirty(start, end);
     }
 
+    /// Zeroes every page held from `from` on, in batches, without
+    /// allocating: there may be more of them than a list has room for.
+    fn zero_from(&self, mut from: PageIndex) {
+        // Holds the pages in place while their numbers are out of the lock.
+        let _io = self.io();
+        loop {
+            let mut batch = [Pfn(0); DROP_BATCH];
+            let mut n = 0;
+            let mut next = None;
+            for (i, p) in self.inner.lock().pages.range(from..).take(DROP_BATCH) {
+                batch[n] = p.pfn;
+                n += 1;
+                next = i.checked_add(1);
+            }
+            for &pfn in &batch[..n] {
+                self.pages_ops.access(pfn, &mut |page| page.fill(0));
+            }
+            match next {
+                Some(i) if n == DROP_BATCH => from = i,
+                _ => break,
+            }
+        }
+    }
+
     /// Cuts the object to `pages` pages: those past it go, if nothing but
     /// the caller holds the object (no mapping can still reach them, since
     /// every map entry and shadow holds a reference). Otherwise they stay,
@@ -2117,22 +2254,15 @@ impl Object {
             // end there is nothing to write back: clean, and no mapping's
             // write keeps one dirty.
             let mut cleaned = 0;
-            let kept: Vec<Pfn> = inner
-                .pages
-                .range_mut(pages..)
-                .map(|(_, p)| {
-                    p.synced = false;
-                    cleaned += usize::from(p.dirty);
-                    p.dirty = false;
-                    p.mapped_writable = false;
-                    p.pfn
-                })
-                .collect();
+            for (_, p) in inner.pages.range_mut(pages..) {
+                p.synced = false;
+                cleaned += usize::from(p.dirty);
+                p.dirty = false;
+                p.mapped_writable = false;
+            }
             inner.cleaned(cleaned);
             drop(inner);
-            for pfn in kept {
-                self.pages_ops.access(pfn, &mut |p| p.fill(0));
-            }
+            self.zero_from(pages);
             return;
         }
         let doomed = inner.pages.split_off(&pages);
@@ -2278,3 +2408,6 @@ impl core::fmt::Debug for Object {
             .finish()
     }
 }
+
+#[cfg(test)]
+mod tests;

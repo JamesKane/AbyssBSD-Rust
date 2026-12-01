@@ -76,6 +76,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocwatch"
+version = "0.0.0"
+
+[[package]]
 name = "amd-kms"
 version = "0.0.0"
 dependencies = [
@@ -236,6 +240,7 @@ dependencies = [
 name = "bufcache"
 version = "0.0.0"
 dependencies = [
+ "allocwatch",
  "sched",
  "sync",
 ]
@@ -1560,6 +1565,7 @@ name = "vm"
 version = "0.0.0"
 dependencies = [
  "addr",
+ "allocwatch",
  "hal",
  "radix",
  "regs",
