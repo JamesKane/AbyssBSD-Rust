@@ -636,6 +636,10 @@ pipeline definition stays thin.
   now turn decoding on before they touch a BAR, and a boot makes about 111 such reads. That
   narrows the window; it does not close it. How often it happens now is not measured; it has
   happened since, in an ECAM read (`nvme`'s attach turning memory decoding on). Rerun the case.
+- **Open: QEMU exiting on `msix_table_mmio_write: Assertion ... failed`** (`hw/pci/msix.c`), seen
+  once on 2026-11-30 in the `aarch64` case, early in boot while PCI drivers attached; the next run
+  passed. Whether QEMU delivered another region's write there (the memory map race above) or the
+  kernel wrote past a function's MSI-X table is not known.
 - A QEMU boot case that times out is paused and its log ends with every CPU's registers and its
   frame-pointer chain (`xtask: CPU#n at PC, returns to ...`), read through the monitor. Subtract
   the `slide` the loader logged and symbolize them with `llvm-addr2line -f -i -e` on the kernel

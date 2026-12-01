@@ -1269,7 +1269,9 @@ A hot-unplugged device (USB, PCIe hotplug later) is reported by its bus. The nod
 and detach runs with `DetachReason::Gone`. Until `stop` is called, the driver may observe the
 removal as all-ones reads, failed transfers, or timeouts. Drivers must treat these as errors
 (§8.4), and the class fails outstanding requests. The node stays in the tree, in state `Gone`,
-until the last `DeviceRef` is dropped.
+until the last `DeviceRef` is dropped. USB does not do that yet: it deletes an unplugged
+interface's node once its driver has detached (`Manager::delete_child`, FreeBSD's
+`device_delete_child`; USB.md §5.2).
 
 All-ones reads are what x86 and most arm64 root complexes return. Some do not: on the SC8280XP a
 completer abort or unsupported request is a fatal SError. The PCI bus records, per root complex,
