@@ -279,11 +279,16 @@ document says a test runs on both arches in QEMU, only amd64's runs. aarch64 kee
 - a build of its loader and kernels, plain and `ktest`, in a boot tier run without `--case`
   (clippy links nothing);
 - the host unit tests;
-- `cargo xtask run --arch aarch64`, which is not a test.
+- what is not a test, which still starts an aarch64 guest when asked: `cargo xtask run`,
+  `acpidump`, and `freebsd-record --shell-vm` (it records FreeBSD's devices).
 
 **No automated test runs aarch64 code on an aarch64 machine meanwhile**, so a defect in it can
-pass every tier. To turn the tests back on, remove the aarch64 arm of `tests_off` in
-`xtask/src/qemu.rs`, this note, and the notes that point here.
+pass every tier.
+
+**When to look again:** when the workstation's packaged QEMU (Fedora's) is 11.0 or later. Run the
+aarch64 boot tier and the forced test (§6) on it, and turn the tests back on if the user agrees:
+remove the aarch64 arm of `tests_off` in `xtask/src/qemu.rs`, this note, and the notes that point
+here.
 
 | Tier | What | Where | When |
 |---|---|---|---|
