@@ -193,6 +193,12 @@ A disconnect marks the device `Gone`: its pipes fail new transfers with `Gone`, 
 transfer completes with `Gone`, the framework detaches the children (DRIVER-MODEL.md §10.3), and the
 slot is disabled once the last pipe is dropped.
 
+An interface's node is deleted, not only detached, when its device is unconfigured or unplugged,
+when `USB_IFACE_DRIVER_DETACH` takes its driver, and when its hub stops
+(`Manager::delete_child`, FreeBSD's `device_delete_child` in `usb_detach_device_sub` and
+`uhub_detach`). A node left behind kept the interface, and with it the `UsbDevice` it named: each
+unplug or `set_config` added one to its hub.
+
 ### 5.3 Hubs
 
 `uhub` is a driver on device class 9 that implements `Ports` over hub-class requests and a status
@@ -256,7 +262,9 @@ listing, the root hub's descriptors, FIFO buffer sizes) in `lib/protocol/usb/src
   to it until the device is configured again. `USB_DEVICEENUMERATE` (`PRIV_DRIVER`), `USB_SET_CONFIG`,
   and `USB_SET_POWER_MODE` to off (the device unconfigured, its port disabled) and back on are
   done by the bus's explore thread, as FreeBSD's `re_enumerate_wait` has `uhub_explore` do them,
-  and the request waits until it has. Enumerating again resets the port, addresses the device on a
+  and the request waits until it has, the interfaces' drivers attached. (It once stopped waiting
+  when the old device object was marked gone, before the new one was in place: `libusb_reset_device`
+  could return with no device to open, or no driver.) Enumerating again resets the port, addresses the device on a
   new slot, reads its descriptors, and configures it, keeping its index, `plugtime`, session, and
   power mode, so libusb's handles stay good. Hubs (the root hub too) start in `SAVE`, other devices
   in `ON`, as `uhub_attach` and `usb_alloc_device` leave them.

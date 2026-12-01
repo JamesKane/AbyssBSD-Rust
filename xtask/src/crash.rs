@@ -82,6 +82,9 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         .map_err(|_| "--seed wants a number")?;
     let release = !args.take_flag("--debug");
     args.finish()?;
+    if crate::qemu::skip_test("crash-test", Vmm::Qemu, arch) {
+        return Ok(());
+    }
     let script = util::root().join("build").join("crash-work.sh");
     std::fs::create_dir_all(script.parent().ok_or("no build directory")?)?;
     std::fs::write(&script, WORKLOAD)?;

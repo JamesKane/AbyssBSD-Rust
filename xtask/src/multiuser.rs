@@ -229,6 +229,10 @@ pub(crate) fn cmd_freebsd_multiuser(mut args: Args) -> Result<()> {
         return Err("freebsd-multiuser needs the build server (bhyve, mdconfig)".into());
     }
     for arch in arches {
+        // aarch64 has only QEMU.
+        if arch == Arch::Aarch64 && crate::qemu::skip_test("freebsd-multiuser", Vmm::Qemu, arch) {
+            continue;
+        }
         let (image, work) = crate::perf::freebsd_multiuser_image(arch)?;
         for vmm in [Vmm::Bhyve, Vmm::Qemu] {
             if only.is_some_and(|o| o != vmm) || !vmm.available(arch) {

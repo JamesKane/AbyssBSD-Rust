@@ -496,8 +496,9 @@ impl Hub {
     }
 
     /// `usb_unconfigure`: the device's interface drivers detach (each
-    /// saying so; a USB driver's detach cannot be refused), its endpoint
-    /// nodes go, and it has no configuration.
+    /// saying so; a USB driver's detach cannot be refused) and their
+    /// nodes are deleted (`usb_detach_device_sub`), its endpoint nodes
+    /// go, and it has no configuration.
     fn unconfigure(&self, s: &Sleepable, dev: &UsbDevice, why: DetachReason) {
         let mgr = ::bus::manager();
         let hub = mgr.nameunit(self.node, s).unwrap_or_default();
@@ -506,16 +507,18 @@ impl Hub {
                 mgr.ident(c, s),
                 Some(Ident::Usb(_, p)) if p.port == dev.port && p.dev_addr == dev.index
             );
-            if !here || mgr.state(c, s) != Some(::bus::NodeState::Attached) {
+            if !here {
                 continue;
             }
-            if let Some(name) = mgr.nameunit(c, s) {
+            if mgr.state(c, s) == Some(::bus::NodeState::Attached)
+                && let Some(name) = mgr.nameunit(c, s)
+            {
                 mgr.log(format_args!(
                     "{name}: at {hub}, port {}, addr {} (disconnected)",
                     dev.port, dev.address
                 ));
             }
-            let _ = mgr.detach(c, why, s);
+            mgr.delete_child(c, why, s);
         }
         dev.ifaces.lock().iter_mut().for_each(|c| *c = None);
         if dev.is_configured() {
@@ -552,7 +555,7 @@ impl Hub {
                 }
                 match self.bring_up(s, bus, port, Some(dev), index) {
                     Ok(new) => {
-                        dev.set_gone();
+                        dev.set_replaced();
                         if let Some(p) = self.port_state.lock().get_mut(usize::from(port - 1)) {
                             p.attached = Some(Attached {
                                 dev: Arc::clone(&new),
@@ -583,9 +586,9 @@ impl Hub {
             .collect();
         for d in devs {
             gone(s, &bus, &d, false);
-            if d.is_configured() {
-                crate::ugen::endpoints_removed(s, &d);
-            }
+            // Its interfaces' nodes go with it, whatever is below the
+            // hub (`uhub_detach`'s `usb_free_device`).
+            self.unconfigure(s, &d, DetachReason::Parent);
             finish(s, &bus, &d);
         }
     }

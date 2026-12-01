@@ -575,9 +575,12 @@ impl Open {
     }
 
     /// Waits for the explore thread to finish what this request asked of
-    /// `dev` (`usb_ioctl`'s wait for `re_enumerate_wait`).
+    /// `dev` (`usb_ioctl`'s wait for `re_enumerate_wait`): for a device
+    /// enumerated again, until its interfaces' drivers have attached, as
+    /// `uhub_explore_handle_re_enumerate` clears the wait only after
+    /// `usbd_set_config_index` and the probe.
     fn wait_explored(s: &Sleepable, dev: &UsbDevice) {
-        while dev.pending() != Pending::Done && !dev.is_gone() {
+        while dev.is_awaited() {
             ::bus::manager().sleep_ms(s, 8);
         }
     }
@@ -1095,19 +1098,19 @@ fn detach_interface(s: &Sleepable, dev: &UsbDevice, n: u8) {
         return;
     };
     let m = ::bus::manager();
-    if m.state(node, s) == Some(NodeState::Attached) {
-        if let Some(name) = m.nameunit(node, s) {
-            let hub = m
-                .parent(node, s)
-                .and_then(|p| m.nameunit(p, s))
-                .unwrap_or_default();
-            m.log(format_args!(
-                "{name}: at {hub}, port {}, addr {} (disconnected)",
-                dev.port, dev.address
-            ));
-        }
-        let _ = m.detach(node, DetachReason::Forced, s);
+    if m.state(node, s) == Some(NodeState::Attached)
+        && let Some(name) = m.nameunit(node, s)
+    {
+        let hub = m
+            .parent(node, s)
+            .and_then(|p| m.nameunit(p, s))
+            .unwrap_or_default();
+        m.log(format_args!(
+            "{name}: at {hub}, port {}, addr {} (disconnected)",
+            dev.port, dev.address
+        ));
     }
+    m.delete_child(node, DetachReason::Forced, s);
 }
 
 impl CharDevice for Open {

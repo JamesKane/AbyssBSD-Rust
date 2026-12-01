@@ -87,6 +87,37 @@ impl Vmm {
     }
 }
 
+/// Why no test runs an `arch` guest under `vmm`, if none does.
+///
+/// aarch64 in QEMU is off until a QEMU release fixes the race that sends a
+/// guest's device accesses astray under its emulated CPUs
+/// (docs/BUILD-AND-TEST.md, "QEMU 10.1/10.2"). To turn the tests back on,
+/// remove the arm. `cargo xtask run` is not a test and is not affected.
+fn tests_off(vmm: Vmm, arch: Arch) -> Option<&'static str> {
+    match (vmm, arch) {
+        (Vmm::Qemu, Arch::Aarch64) => Some(
+            "aarch64 tests in QEMU are off until QEMU fixes its device access race \
+             (docs/BUILD-AND-TEST.md)",
+        ),
+        _ => None,
+    }
+}
+
+/// [`skip_test`] without the message, for making lists of tests.
+pub(crate) fn tests_off_for(vmm: Vmm, arch: Arch) -> bool {
+    tests_off(vmm, arch).is_some()
+}
+
+/// Whether the test `what` is off for `arch` under `vmm`, saying so if it
+/// is. Every command that tests a guest asks before starting one.
+pub(crate) fn skip_test(what: &str, vmm: Vmm, arch: Arch) -> bool {
+    let why = tests_off(vmm, arch);
+    if let Some(why) = why {
+        println!("== {what}: skipped, {why}");
+    }
+    why.is_some()
+}
+
 /// One virtual machine to start.
 #[derive(Debug)]
 pub(crate) struct Vm {

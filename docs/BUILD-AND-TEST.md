@@ -268,6 +268,29 @@ inside `tests/`.
 
 ## 4. Test pyramid
 
+**aarch64 has no tests in QEMU for now** (the user's decision, 2026-12-01), because of QEMU's
+device access race (§6, "QEMU 10.1 and 10.2"). It applies to every host and every QEMU version,
+the build server's 11.1.2 included, until QEMU's fix is taken. Every command that would test an
+aarch64 guest under QEMU says that it skipped, and succeeds: all the boot tier's `aarch64*`
+cases, `--tier stress`, `crash-test`, `pjdfstest`, `graphics`, `ubench`, and the aarch64 halves
+of `freebsd-multiuser`, `freebsd-net`, `freebsd-usertests` and `freebsd-diff`. Where this
+document says a test runs on both arches in QEMU, only amd64's runs. aarch64 keeps:
+
+- clippy for its loader and kernel (`check`);
+- a build of its loader and kernels, plain and `ktest`, in a boot tier run without `--case`
+  (clippy links nothing);
+- the host unit tests;
+- what is not a test, which still starts an aarch64 guest when asked: `cargo xtask run`,
+  `acpidump`, and `freebsd-record --shell-vm` (it records FreeBSD's devices).
+
+**No automated test runs aarch64 code on an aarch64 machine meanwhile**, so a defect in it can
+pass every tier.
+
+**When to look again:** when the workstation's packaged QEMU (Fedora's) is 11.0 or later. Run the
+aarch64 boot tier and the forced test (§6) on it, and turn the tests back on if the user agrees:
+remove the aarch64 arm of `tests_off` in `xtask/src/qemu.rs`, this note, and the notes that point
+here.
+
 | Tier | What | Where | When |
 |---|---|---|---|
 | **Unit** | Pure crates (`lib/`, and those beside drivers): parsers, AML, collections, on-disk formats, TCP state machine, allocator algorithms | Host `cargo test`, plus Miri for `unsafe` crates | Every commit |
@@ -596,7 +619,8 @@ required):
 1. CI runs at milestone exits, not on every push: a full run takes about half an hour (the
    boot tier's cases side by side), too long to gate each change. Pushing a tag `exit/<milestone>` (`exit/u6`, `exit/p6`) to the server's bare
    repo (`~/abyss/repo.git`) triggers `tools/ci/post-receive`, which runs
-   `cargo xtask test --tier all` (unit tests, then boot tests on both arches in QEMU and bhyve)
+   `cargo xtask test --tier all` (unit tests, then boot tests in QEMU and bhyve; aarch64's are
+   off, §4)
    on the tagged commit in a persistent work tree, `~/abyss/ci-work`. Runs are serialized, and
    each one writes `~/abyss/ci/<time>-<milestone>-<rev>.log` ending in `PASS` or `FAIL`. A push
    to `main` only updates the repository. Between exits, a change runs the tests that cover it:
@@ -625,6 +649,55 @@ pipeline definition stays thin.
 - Panics print a symbolized backtrace. Frame pointers are kept in all kernel builds
   (`-C force-frame-pointers=yes`).
 - Serial logs from all test runs are kept as artifacts.
+- **QEMU 10.1 and 10.2's TCG can send a guest's device access to the wrong device.** Seen only
+  in `aarch64` runs (this workstation runs `x86_64` under KVM, which the race is not in); the
+  code is TCG's, for any guest. The build server's QEMU is 11.1.2. A run dies early in boot, while
+  drivers attach and the PCI memory map changes (a function's decoding turned on or off), in one
+  of three ways: a synchronous external abort in an MMIO or
+  ECAM read (`esr 0x96000010`); QEMU stopping on `iotlb_to_section: Assertion 'section_index <
+  d->map.sections_nb' failed`; or QEMU stopping in another device's own check, seen as
+  `msix_table_mmio_write: Assertion ... failed`. Rerun the case.
+  - **Cause** (QEMU 10.2.2's `system/physmem.c` and `accel/tcg/cputlb.c`, read to diagnose it). A
+    CPU's translation cache keeps a device page as a number in the memory map's table.
+    `iotlb_to_section` looks the number up in the map as it is now, while a change of map only
+    queues each other CPU's cache flush (`tcg_commit`). Until a CPU runs it, its old numbers name
+    other entries, or none. 10.0 looked them up in a copy of the map that each CPU replaced as it
+    flushed.
+  - **Shown** by the core dump of the MSI-X case (2026-11-30). The guest's 4-byte write of 2 was to
+    `nvme0`'s admin submission queue doorbell (BAR 0 + 0x1000), an ordinary write. Its CPU had
+    two flushes still queued, and its cached number, 161, was no longer that page's (170). QEMU
+    gave the write to the other NVMe controller's MSI-X table, at offset 0x1000 of its 0x410
+    bytes. (Entry 161 in the map as dumped is an MSI-X pending array, not that table: the map
+    changed again between the lookup and the assertion.) The `iotlb_to_section` assertion is a stale number past the end of a map that has since
+    shrunk, by its own condition. That the external abort is the same race (a number that now
+    names an unmapped entry) fits the code and was not caught in a core dump.
+  - **Not a kernel defect.** FreeBSD attaches one device at a time; this kernel attaches in
+    parallel, so one CPU changes the map while another uses a device. A kernel that makes the map
+    change less is hit less: virtio's first reset once read an undecoding function's status
+    1,000,000 times (8 million reads a boot) before drivers turned decoding on first, which was a
+    defect of its own. The crash has happened again since that fix.
+  - QEMU 11.0 and 11.1.2 keep a pointer to the map's entry in place of the number, which by their
+    source removes this race. The upstream change appears to have been made for another fault (an
+    address space mismatch); no report of this race was found. The forced test below ran 20 times
+    on the build server's 11.1.2 (a FreeBSD host, where 10.2's rate was never measured): no
+    external abort and no QEMU assertion in any run.
+  - **The tests it hits are off** (§4). "Rerun the case" is for a run made with them turned
+    back on.
+  - In a forced test (a kernel changing the map continuously), 2 of 6 runs stopped on the
+    `iotlb_to_section` assertion with a TCG thread per CPU, and it did not occur in 6 runs with
+    `-accel tcg,thread=single`: too few to say that prevents it. The tiers do not use it.
+- **Open: `rw_waiting_writer_goes_before_late_readers` failed once** (2026-11-30, "a late reader
+  came before the writer"), in one of those forced `thread=single` runs. Not explained: the test
+  gives its writer 400 ms to go to sleep, which that setting may not have, but nothing shows that
+  is what happened.
+- **Open: `nvme0: attach failed: Device("controller fatal status")`** in the `aarch64` case, which
+  then fails for want of the disk. Seen three times on 2026-11-30 (twice before the day's USB
+  work), each just as `pcib1` and the function behind it were attaching; the case then passed 3
+  times running. A register write of the controller's setup sent to another device, as above, would
+  explain it without any QEMU check firing, but nothing shows that, and a defect in `nvme` is not
+  ruled out. QEMU's `pci_nvme_err_*` trace events should say why it set the status. It and the
+  lock test's failure were seen only under aarch64 in QEMU, so looking into either means turning
+  those tests on in a local tree.
 - A QEMU boot case that times out is paused and its log ends with every CPU's registers and its
   frame-pointer chain (`xtask: CPU#n at PC, returns to ...`), read through the monitor. Subtract
   the `slide` the loader logged and symbolize them with `llvm-addr2line -f -i -e` on the kernel

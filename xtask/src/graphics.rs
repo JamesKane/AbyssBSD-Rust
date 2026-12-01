@@ -121,6 +121,9 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         1
     };
     args.finish()?;
+    if crate::qemu::skip_test("graphics", Vmm::Qemu, arch) {
+        return Ok(());
+    }
     fs::create_dir_all(&out)?;
     let root = util::root();
     let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();

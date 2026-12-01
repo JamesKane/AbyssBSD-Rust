@@ -54,6 +54,9 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         .map(|g| g.split(',').map(str::to_string).collect())
         .unwrap_or_default();
     args.finish()?;
+    if crate::qemu::skip_test("pjdfstest", vmm, arch) {
+        return Ok(());
+    }
     if !cfg!(target_os = "freebsd") {
         return Err("pjdfstest needs a FreeBSD host (makefs, and FreeBSD's results)".into());
     }

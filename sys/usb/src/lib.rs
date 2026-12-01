@@ -32,6 +32,7 @@ pub mod bus;
 pub mod device;
 pub mod hc;
 pub mod hub;
+mod request;
 pub mod transfer;
 pub mod ugen;
 

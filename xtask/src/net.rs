@@ -487,6 +487,10 @@ pub(crate) fn cmd_freebsd_net(mut args: Args) -> Result<()> {
         return Err("freebsd-net needs the build server (mdconfig, the test bridge)".into());
     }
     for arch in arches {
+        // aarch64 has only QEMU.
+        if arch == Arch::Aarch64 && crate::qemu::skip_test("freebsd-net", Vmm::Qemu, arch) {
+            continue;
+        }
         let (image, work) = crate::perf::freebsd_net_image(arch)?;
         for vmm in [Vmm::Bhyve, Vmm::Qemu] {
             if only.is_some_and(|o| o != vmm) || !vmm.available(arch) {

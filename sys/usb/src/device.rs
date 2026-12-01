@@ -18,6 +18,7 @@ use vm::object::IoBuf;
 use crate::UsbError;
 use crate::bus::Bus;
 use crate::hc::{HostController, SlotId, Tt};
+use crate::request::Request;
 use crate::transfer::{Rejected, Stats, Transfer, Waiter};
 
 /// How long a control request may take (FreeBSD's `USB_DEFAULT_TIMEOUT`
@@ -88,8 +89,9 @@ pub struct UsbDevice {
     /// The configuration index: 0, or `USB_UNCONFIG_INDEX` once
     /// unconfigured (powered off, or `USB_SET_CONFIG` to none).
     pub(crate) config_index: AtomicU8,
-    /// What the explore thread is to do to it ([`Pending`]).
-    pub(crate) pending: AtomicU8,
+    /// What the explore thread is to do to it ([`Pending`]), and whether
+    /// it is gone.
+    request: Request,
     /// For [`Pending::SetConfig`]: the index.
     pub(crate) next_config: AtomicU8,
     /// Its interfaces' nodes, by interface index; `None` once a driver
@@ -101,7 +103,6 @@ pub struct UsbDevice {
     /// re-enumeration keeps it.
     pub session: u64,
     slot_freed: AtomicBool,
-    gone: AtomicBool,
 }
 
 /// What the explore thread is asked to do to a device (FreeBSD's
@@ -121,7 +122,7 @@ pub(crate) enum Pending {
 }
 
 impl Pending {
-    fn of(v: u8) -> Self {
+    pub(crate) fn of(v: u8) -> Self {
         match v {
             1 => Self::Start,
             2 => Self::PowerOff,
@@ -208,7 +209,7 @@ impl UsbDevice {
             stats: Arc::new(Stats::default()),
             power_mode: AtomicU8::new(i.power_mode),
             config_index: AtomicU8::new(0),
-            pending: AtomicU8::new(Pending::Done as u8),
+            request: Request::default(),
             next_config: AtomicU8::new(0),
             ifaces: SpinLock::new(vec![None; iface_count]),
             session: i.session,
@@ -232,7 +233,6 @@ impl UsbDevice {
             manufacturer: i.manufacturer,
             product: i.product,
             serial: i.serial,
-            gone: AtomicBool::new(false),
         }
     }
 
@@ -257,7 +257,7 @@ impl UsbDevice {
     /// Whether it was unplugged.
     #[must_use]
     pub fn is_gone(&self) -> bool {
-        self.gone.load(Ordering::Acquire)
+        self.request.is_gone()
     }
 
     /// Its configuration index (`curr_config_index`): 0, or
@@ -285,24 +285,17 @@ impl UsbDevice {
 
     /// What the explore thread has yet to do to it.
     pub(crate) fn pending(&self) -> Pending {
-        Pending::of(self.pending.load(Ordering::Acquire))
+        self.request.pending()
     }
 
-    /// Asks the explore thread to do `p` unless something else is asked
-    /// already; `false` if it is.
+    /// [`Request::ask`].
     pub(crate) fn ask(&self, p: Pending) -> bool {
-        self.pending
-            .compare_exchange(
-                Pending::Done as u8,
-                p as u8,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
+        self.request.ask(p)
     }
 
+    /// [`Request::done`].
     pub(crate) fn done(&self) {
-        self.pending.store(Pending::Done as u8, Ordering::Release);
+        self.request.done();
     }
 
     /// The configuration index [`Pending::SetConfig`] selects.
@@ -368,7 +361,17 @@ impl UsbDevice {
     }
 
     pub(crate) fn set_gone(&self) {
-        self.gone.store(true, Ordering::Release);
+        self.request.set_gone();
+    }
+
+    /// [`Request::set_replaced`].
+    pub(crate) fn set_replaced(&self) {
+        self.request.set_replaced();
+    }
+
+    /// [`Request::is_awaited`].
+    pub(crate) fn is_awaited(&self) -> bool {
+        self.request.is_awaited()
     }
 
     /// FreeBSD's description (`usb_devinfo`).

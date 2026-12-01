@@ -8,7 +8,7 @@ use crate::build;
 use crate::cli::Args;
 use crate::image;
 use crate::policy;
-use crate::qemu::{Outcome, Vm, Vmm};
+use crate::qemu::{self, Outcome, Vm, Vmm};
 use crate::util::{self, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +59,18 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         util::run(util::cargo().args(["test", "--quiet"]))?;
         crate::syscalls::check()?;
     }
+    if matches!(tier, Tier::Boot | Tier::All) && only.is_none() {
+        // An architecture whose tests are off still has its images built:
+        // `check` runs clippy only, which links nothing.
+        for &arch in &arches {
+            if qemu::skip_test(&format!("boot tests ({arch})"), Vmm::Qemu, arch) {
+                for ktest in [false, true] {
+                    println!("== build ({arch}, ktest: {ktest})");
+                    image::build(arch, build::Options { release, ktest }, "")?;
+                }
+            }
+        }
+    }
     if matches!(tier, Tier::Boot | Tier::All) && only.is_none() && jobs > 1 {
         let mut flags = Vec::new();
         for (on, flag) in [
@@ -80,6 +92,9 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
             .iter()
             .filter(|c| arches.contains(&c.arch) && wanted(c.name))
         {
+            if qemu::skip_test(case.name, case.vmm, case.arch) {
+                continue;
+            }
             if !case.vmm.available(case.arch) {
                 println!(
                     "== boot tests ({}): skipped, needs a FreeBSD host",
@@ -102,7 +117,7 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
                     Vmm::Qemu => format!("{arch}-shell"),
                     Vmm::Bhyve => format!("{arch}-bhyve-shell"),
                 };
-                if !wanted(&name) {
+                if !wanted(&name) || qemu::skip_test(&name, vmm, arch) {
                     continue;
                 }
                 if !vmm.available(arch) {
@@ -127,7 +142,7 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         }
         for &arch in &arches {
             let name = format!("{arch}-console");
-            if !wanted(&name) {
+            if !wanted(&name) || qemu::skip_test(&name, Vmm::Qemu, arch) {
                 continue;
             }
             println!("== boot tests ({name}, Qemu)");
@@ -146,7 +161,7 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
                     Vmm::Qemu => format!("{arch}-multiuser"),
                     Vmm::Bhyve => format!("{arch}-bhyve-multiuser"),
                 };
-                if !wanted(&name) || !vmm.available(arch) {
+                if !wanted(&name) || qemu::skip_test(&name, vmm, arch) || !vmm.available(arch) {
                     continue;
                 }
                 if !cfg!(target_os = "freebsd") {
@@ -171,7 +186,7 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
                     Vmm::Qemu => format!("{arch}-net"),
                     Vmm::Bhyve => format!("{arch}-bhyve-net"),
                 };
-                if !wanted(&name) || !vmm.available(arch) {
+                if !wanted(&name) || qemu::skip_test(&name, vmm, arch) || !vmm.available(arch) {
                     continue;
                 }
                 if !cfg!(target_os = "freebsd") {
@@ -195,6 +210,9 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
     if tier == Tier::Stress {
         let mut failed = Vec::new();
         for &arch in &arches {
+            if qemu::skip_test(&format!("stress-{arch}"), Vmm::Qemu, arch) {
+                continue;
+            }
             println!("== stress test ({arch}, {duration} s, 8 CPUs)");
             match stress(arch, duration, release, verbose)? {
                 Ok(()) => println!("stress-{arch}: PASS"),
@@ -217,10 +235,14 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
 fn case_names(arches: &[Arch]) -> Vec<String> {
     let mut names: Vec<String> = BOOT_CASES
         .iter()
-        .filter(|c| arches.contains(&c.arch))
+        .filter(|c| arches.contains(&c.arch) && !qemu::tests_off_for(c.vmm, c.arch))
         .map(|c| c.name.to_owned())
         .collect();
     for &arch in arches {
+        // Without QEMU an aarch64 guest has nothing to run under.
+        if qemu::tests_off_for(Vmm::Qemu, arch) {
+            continue;
+        }
         for kind in ["shell", "console", "multiuser", "net"] {
             names.push(format!("{arch}-{kind}"));
             if kind != "console" && Vmm::Bhyve.available(arch) {
