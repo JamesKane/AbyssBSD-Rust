@@ -176,12 +176,15 @@ Open:
   (compat-deviations); FreeBSD write-protects what it cleans.
 - A sparse file written through a mapping goes to the disk twice (4,097 MiB for 2 GiB): holes
   are filled a page at a time.
-- **A clean shutdown can leave a filesystem marked clean that is not.** After the three
-  commands, `ufs: ... soft dependencies left` was logged to the end of shutdown (2,645 at the
-  last). The superblock said `clean=1`, and stock `fsck_ffs -n` found three unreferenced files,
-  so nothing would free their space at the next boot. The message was logged 135 times in the
-  run, with counts from 92 to 4,179. Not yet known: the cause, and whether the Phase 10 kernel
-  does the same.
+- **A clean shutdown can leave a filesystem marked clean that is not.** In the boot that ran
+  the three commands, `ufs: ... soft dependencies left` was logged 135 times, to the end of
+  shutdown (counts from 92 to 4,179; 2,130 recurs from early in the boot; 2,645 at the last).
+  The superblock then said `clean=1`, and stock `fsck_ffs -n` (exit 0: read its output) found
+  three unreferenced files, so nothing would free their space at the next boot. The files were
+  last written in an earlier boot of the same kernel (the first unit tier run), so which boot
+  orphaned them is not known. Not yet known: the cause, and whether it comes from the mapped
+  page fix or the Phase 10 kernel does it too. (The one earlier `fsck_ffs` with no complaint
+  followed a panic on the kernel before the fixes, after different work: no comparison.)
 - `minherit(INHERIT_COPY)` on a shared writable file mapping, then `fork`: the parent's entry
   stays counted but releases its count from its shadow object, so the file's written pages stay
   dirty. No data is lost.
