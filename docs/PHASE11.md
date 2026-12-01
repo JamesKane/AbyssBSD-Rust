@@ -164,6 +164,19 @@ Found and **fixed** (`p11`):
 - **`md(4)` never filled the pages a read gave it** (since P5.9, so in the Phase 10 kernel): a
   file read from disk on a UFS on a memory disk held stale memory. `tests/user/mapremount.c`
   holds this and the fix above; the boot tier's shell case on the build server runs it.
+- **Soft updates lost what waited in a directory block that moved** (since P5.7, so in the Phase
+  10 kernel). Where the block had been was found only if its own pointer was still on its way to
+  the disk; otherwise the pending entries stayed under the old address, never written again.
+  They were held for good, so a file renamed over stayed allocated with no name, and in the new
+  block they were not held back, so an entry could reach the disk before its inode. Seen as
+  `soft dependencies left` through shutdown, and three unreferenced files on a filesystem
+  marked `clean=1`. The kernel also marked it clean with dependencies left; now it does not, as
+  FreeBSD. After both: the same three commands, one such message (in the build, for files then
+  being written; a `sync` under load, by the look of it), none at shutdown, and a clean
+  `fsck_ffs -n` and `clean=1` on a disk repaired just before. The unit tier took 2 min 35 s
+  (the times above are from before this fix). `lib/fs/ufs`'s soft tests and
+  `tests/user/dirmove.c` hold it; the latter failed on the kernel without the fix. No test
+  holds the clean flag's change.
 
 Open:
 - **Kernel panics when the heap cannot give a large buffer**, both while writing back, seen
@@ -176,15 +189,6 @@ Open:
   (compat-deviations); FreeBSD write-protects what it cleans.
 - A sparse file written through a mapping goes to the disk twice (4,097 MiB for 2 GiB): holes
   are filled a page at a time.
-- **A clean shutdown can leave a filesystem marked clean that is not.** In the boot that ran
-  the three commands, `ufs: ... soft dependencies left` was logged 135 times, to the end of
-  shutdown (counts from 92 to 4,179; 2,130 recurs from early in the boot; 2,645 at the last).
-  The superblock then said `clean=1`, and stock `fsck_ffs -n` (exit 0: read its output) found
-  three unreferenced files, so nothing would free their space at the next boot. The files were
-  last written in an earlier boot of the same kernel (the first unit tier run), so which boot
-  orphaned them is not known. Not yet known: the cause, and whether it comes from the mapped
-  page fix or the Phase 10 kernel does it too. (The one earlier `fsck_ffs` with no complaint
-  followed a panic on the kernel before the fixes, after different work: no comparison.)
 - `minherit(INHERIT_COPY)` on a shared writable file mapping, then `fork`: the parent's entry
   stays counted but releases its count from its shadow object, so the file's written pages stay
   dirty. No data is lost.
