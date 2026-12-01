@@ -300,6 +300,8 @@ const DROP_BATCH: usize = 64;
 /// A memory object.
 pub struct Object {
     inner: PreemptLock<Inner>,
+    /// Woken as a walk of [`Object::sync`] ends, for [`Object::sync_waiting`].
+    walked: sched::WaitQueue,
     pages_ops: &'static dyn PageOps,
     /// Only one mapping (possibly clipped into several entries of one map)
     /// reaches this object, so unmapping a range may free its pages
@@ -975,6 +977,7 @@ impl Object {
     pub fn anonymous(ops: &'static dyn PageOps) -> Arc<Self> {
         Arc::new(Self {
             inner: PreemptLock::new(Inner::new(None)),
+            walked: sched::WaitQueue::new(),
             pages_ops: ops,
             one_mapping: AtomicBool::new(true),
             writemappings: AtomicU64::new(0),
@@ -1153,6 +1156,7 @@ impl Object {
         let ops = backing.pages_ops;
         Arc::new(Self {
             inner: PreemptLock::new(Inner::new(Some((backing, offset)))),
+            walked: sched::WaitQueue::new(),
             pages_ops: ops,
             one_mapping: AtomicBool::new(true),
             writemappings: AtomicU64::new(0),
@@ -1178,6 +1182,7 @@ impl Object {
     pub fn with_pager(ops: &'static dyn PageOps, pager: Arc<dyn Pager>) -> Arc<Self> {
         let o = Arc::new(Self {
             inner: PreemptLock::new(Inner::new(None)),
+            walked: sched::WaitQueue::new(),
             pages_ops: ops,
             one_mapping: AtomicBool::new(false),
             writemappings: AtomicU64::new(0),
@@ -2092,6 +2097,36 @@ impl Object {
             }
         }
         self.inner.lock().cleaning.retain(|c| c.0 != walk);
+        self.walked.wake_all();
+        result
+    }
+
+    /// Whether a walk numbered below `n` is still under way.
+    fn walking_before(&self, n: u64) -> bool {
+        self.inner.lock().cleaning.iter().any(|c| c.0 < n)
+    }
+
+    /// [`Object::sync`], and then, for the pages an older walk had yet to
+    /// reach, waits until that walk is over (FreeBSD's `fsync` waits for
+    /// the vnode lock, which a `sync` holds for its walk): when this
+    /// returns, what was dirty in `[start, end)` on entry is written, or
+    /// failed. Only for callers that hold nothing a walk may need, and not
+    /// from a pager (`sync` is the one that does not wait, as a walk that
+    /// runs out of space comes back here).
+    pub fn sync_waiting(
+        &self,
+        s: &sched::Sleepable,
+        start: PageIndex,
+        end: PageIndex,
+    ) -> Result<(), PagerError> {
+        let older = self.inner.lock().walks;
+        let mut result = self.sync(start, end);
+        self.walked.wait_until(s, || !self.walking_before(older));
+        // What the older walk could not write is dirty again.
+        if self.inner.lock().dirty_span(start, end).is_some() {
+            let again = self.sync(start, end);
+            result = result.and(again);
+        }
         result
     }
 

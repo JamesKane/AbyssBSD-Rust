@@ -10,6 +10,7 @@ addr = { path = "../../lib/base/addr" }
 hal = { path = "../../arch/hal" }
 regs = { path = "../../lib/base/regs" }
 radix = { path = "../../lib/base/radix" }
+sched = { path = "../sched" }
 sync = { path = "../sync" }
 
 [dev-dependencies]

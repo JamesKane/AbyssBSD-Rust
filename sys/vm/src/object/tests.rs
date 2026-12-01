@@ -357,3 +357,28 @@ fn another_thread_leaves_a_walk_its_pages() {
             .eq(&[0, 256, 512, 768])
     );
 }
+
+/// A walk is under way until its last transfer is done, though its claim
+/// has no page left to take: what `fsync` waits for after a `sync` passed
+/// over the pages of the walk it overlapped.
+#[test]
+fn a_walk_is_under_way_until_its_writes_are_done() {
+    let pager = Recorder::new(256, 1, None);
+    let o = dirty(Frames::leak(true), &pager, 0, 256);
+    let (inside, entered) = std::sync::mpsc::channel();
+    let (go, held) = std::sync::mpsc::channel::<()>();
+    *pager.during.lock().unwrap() = Some(Box::new(move || {
+        inside.send(()).unwrap();
+        held.recv().unwrap();
+    }));
+    let walker = Arc::clone(&o);
+    let walk = std::thread::spawn(move || walker.sync(0, u64::MAX));
+    entered.recv().unwrap();
+    // Every page is taken, and the walk is still under way.
+    assert_eq!(o.dirty_pages(), 0);
+    assert!(o.walking_before(1));
+    assert!(!o.walking_before(0));
+    go.send(()).unwrap();
+    walk.join().unwrap().unwrap();
+    assert!(!o.walking_before(1));
+}
