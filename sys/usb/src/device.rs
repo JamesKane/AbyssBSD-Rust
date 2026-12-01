@@ -102,6 +102,9 @@ pub struct UsbDevice {
     pub session: u64,
     slot_freed: AtomicBool,
     gone: AtomicBool,
+    /// Gone because the explore thread is enumerating it again: whoever
+    /// asked for that waits until the new device has its drivers.
+    replaced: AtomicBool,
 }
 
 /// What the explore thread is asked to do to a device (FreeBSD's
@@ -233,6 +236,7 @@ impl UsbDevice {
             product: i.product,
             serial: i.serial,
             gone: AtomicBool::new(false),
+            replaced: AtomicBool::new(false),
         }
     }
 
@@ -369,6 +373,20 @@ impl UsbDevice {
 
     pub(crate) fn set_gone(&self) {
         self.gone.store(true, Ordering::Release);
+    }
+
+    /// [`UsbDevice::set_gone`] for a device enumerated again, its
+    /// request still to be [`UsbDevice::done`].
+    pub(crate) fn set_replaced(&self) {
+        // Before `gone`, so no waiter sees it gone and not replaced.
+        self.replaced.store(true, Ordering::Release);
+        self.set_gone();
+    }
+
+    /// Whether nothing is left to wait for on this device: it left,
+    /// rather than being enumerated again.
+    pub(crate) fn has_left(&self) -> bool {
+        self.is_gone() && !self.replaced.load(Ordering::Acquire)
     }
 
     /// FreeBSD's description (`usb_devinfo`).

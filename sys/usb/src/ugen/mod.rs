@@ -575,9 +575,12 @@ impl Open {
     }
 
     /// Waits for the explore thread to finish what this request asked of
-    /// `dev` (`usb_ioctl`'s wait for `re_enumerate_wait`).
+    /// `dev` (`usb_ioctl`'s wait for `re_enumerate_wait`): for a device
+    /// enumerated again, until its interfaces' drivers have attached, as
+    /// `uhub_explore_handle_re_enumerate` clears the wait only after
+    /// `usbd_set_config_index` and the probe.
     fn wait_explored(s: &Sleepable, dev: &UsbDevice) {
-        while dev.pending() != Pending::Done && !dev.is_gone() {
+        while dev.pending() != Pending::Done && !dev.has_left() {
             ::bus::manager().sleep_ms(s, 8);
         }
     }

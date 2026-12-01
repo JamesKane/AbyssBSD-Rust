@@ -555,7 +555,7 @@ impl Hub {
                 }
                 match self.bring_up(s, bus, port, Some(dev), index) {
                     Ok(new) => {
-                        dev.set_gone();
+                        dev.set_replaced();
                         if let Some(p) = self.port_state.lock().get_mut(usize::from(port - 1)) {
                             p.attached = Some(Attached {
                                 dev: Arc::clone(&new),

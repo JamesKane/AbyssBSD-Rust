@@ -3287,7 +3287,8 @@ ktest! {
             let d = d.instance_open(&s, false, true, true).unwrap().unwrap_or(d);
             let mut arg = value.to_ne_bytes();
             d.ioctl_file(&s, req, &mut arg, 3).expect("a ugen request");
-            m.wait_idle(&s);
+            // No other wait: a configuration request returns once the
+            // device's drivers are back.
         };
         let set_config = |index: i32| ugen(abi::usb::USB_SET_CONFIG, index);
         // Counted after one round: a device configured again has only
