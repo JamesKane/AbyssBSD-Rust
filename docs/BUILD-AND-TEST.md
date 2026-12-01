@@ -663,6 +663,12 @@ pipeline definition stays thin.
   came before the writer"), in one of those forced `thread=single` runs. Not explained: the test
   gives its writer 400 ms to go to sleep, which that setting may not have, but nothing shows that
   is what happened.
+- **Open: `nvme0: attach failed: Device("controller fatal status")`** in the `aarch64` case, which
+  then fails for want of the disk. Seen three times on 2026-11-30 (twice before the day's USB
+  work), each just as `pcib1` and the function behind it were attaching; the case then passed 3
+  times running. A register write of the controller's setup sent to another device, as above, would
+  explain it without any QEMU check firing, but nothing shows that, and a defect in `nvme` is not
+  ruled out. QEMU's `pci_nvme_err_*` trace events should say why it set the status.
 - A QEMU boot case that times out is paused and its log ends with every CPU's registers and its
   frame-pointer chain (`xtask: CPU#n at PC, returns to ...`), read through the monitor. Subtract
   the `slide` the loader logged and symbolize them with `llvm-addr2line -f -i -e` on the kernel
