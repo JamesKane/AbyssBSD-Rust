@@ -656,6 +656,36 @@ impl IoBuf {
         }
     }
 
+    /// A copy of its bytes, for a driver that moves them with the CPU.
+    #[must_use]
+    pub fn to_vec(&self) -> Vec<u8> {
+        match self {
+            Self::Owned(v) => v.clone(),
+            Self::Lent(r) => r.to_vec(),
+            Self::Fresh(f) => f.to_vec(),
+        }
+    }
+
+    /// Fills the buffer where it is with `src`, which is as long as it: a
+    /// read's data, put by the CPU into whatever memory it was given for
+    /// (pages not to be traded for a copy of them).
+    ///
+    /// # Panics
+    ///
+    /// If `src` has another length.
+    pub fn copy_from(&mut self, src: &[u8]) {
+        assert_eq!(src.len(), self.len(), "a read's length");
+        let mut done = 0;
+        for i in 0..crate::dma::DmaBuf::ranges(self) {
+            let (p, n) = crate::dma::DmaBuf::range(self, i);
+            // SAFETY: a `DmaBuf`'s range is `n` bytes, valid while `self`
+            // is, and its to fill: `&mut self` is the one use of it, as a
+            // device's write by DMA would be.
+            unsafe { core::ptr::copy_nonoverlapping(src[done..done + n].as_ptr(), p, n) };
+            done += n;
+        }
+    }
+
     /// The bytes, owned (a lent run's copied).
     #[must_use]
     pub fn into_vec(self) -> Vec<u8> {

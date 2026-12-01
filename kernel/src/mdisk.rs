@@ -162,28 +162,36 @@ fn worker(s: &Sleepable, q: &Queue, backing: Option<Backing>) {
             let r = if gone {
                 Err(BioError::Gone)
             } else {
+                // The buffer stays the request's own: a read's data goes
+                // into the memory it brought (pages being filled), not
+                // into a copy that would take its place.
                 match (bio.op, &backing) {
-                    (BioOp::Read | BioOp::Write, Some(b)) => {
-                        let write = bio.op == BioOp::Write;
-                        let mut buf = core::mem::take(&mut bio.buf).into_vec();
-                        let r = b.transfer(s, bio.offset, &mut buf, write);
-                        bio.buf = buf.into();
+                    (BioOp::Read, backing) => {
+                        let mut data = alloc::vec![0; bio.buf.len()];
+                        let r = match backing {
+                            Some(b) => b.transfer(s, bio.offset, &mut data, false),
+                            None => {
+                                pages.transfer(bio.offset, &mut data, false);
+                                Ok(())
+                            }
+                        };
+                        if r.is_ok() {
+                            bio.buf.copy_from(&data);
+                        }
                         r
                     }
-                    (BioOp::Flush, Some(b)) => b.vnode.fsync(s).map_err(|_| BioError::Io),
-                    (BioOp::Read, None) => {
-                        let mut buf = core::mem::take(&mut bio.buf).into_vec();
-                        pages.transfer(bio.offset, &mut buf, false);
-                        bio.buf = buf.into();
-                        Ok(())
-                    }
-                    (BioOp::Write, None) => {
+                    (BioOp::Write, backing) => {
                         // Lent pages are copied: memory to memory either way.
-                        let mut buf = core::mem::take(&mut bio.buf).into_vec();
-                        pages.transfer(bio.offset, &mut buf, true);
-                        bio.buf = buf.into();
-                        Ok(())
+                        let mut data = bio.buf.to_vec();
+                        match backing {
+                            Some(b) => b.transfer(s, bio.offset, &mut data, true),
+                            None => {
+                                pages.transfer(bio.offset, &mut data, true);
+                                Ok(())
+                            }
+                        }
                     }
+                    (BioOp::Flush, Some(b)) => b.vnode.fsync(s).map_err(|_| BioError::Io),
                     (BioOp::Flush, None) => Ok(()),
                 }
             };
