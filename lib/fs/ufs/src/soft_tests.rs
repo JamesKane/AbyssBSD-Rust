@@ -2318,3 +2318,124 @@ fn an_indirect_block_freed_under_its_write_leaves_no_mark() {
     d.write_done(other_at, true);
     assert!(d.is_idle(), "{}", d.describe());
 }
+
+/// A directory block already on the disk (so tracked by no pointer of its
+/// own) takes new and changed entries and then moves, its fragments grown:
+/// what waits on those entries goes with them. Left at the old address,
+/// whose buffer is never written again, they would be held for good, and
+/// with them the removal of a file renamed over.
+#[test]
+fn entries_waiting_in_a_directory_block_that_moves_go_with_it() {
+    let Some(image) = an_image() else {
+        std::eprintln!("no soft-test.img or ufs-test.img (run fetch-base): skipped");
+        return;
+    };
+    let (fs, mut sum) = soft_on(image);
+    let who = maker(&mut Rng(1), Reserve::Allowed);
+    let fsize = u64::from(fs.superblock().fsize);
+    let mut root = fs.inode(&(), ROOT_INO).unwrap();
+    let (dir, mut dip) = fs
+        .create(
+            &(),
+            &mut sum,
+            ROOT_INO,
+            &mut root,
+            b"d",
+            ops::NewKind::Directory,
+            &who,
+        )
+        .unwrap();
+    // Long names: two to a directory chunk.
+    let name = |i: usize| std::format!("{i:0>200}").into_bytes();
+    let add = |sum: &mut Summary, dip: &mut Inode, i: usize| {
+        fs.create(&(), sum, dir, dip, &name(i), ops::NewKind::Regular, &who)
+            .unwrap()
+    };
+    let (old, _) = add(&mut sum, &mut dip, 0);
+    settled(&fs, &mut sum, "with the directory made");
+    // Something right after its fragment, so that it cannot grow there:
+    // small files of the directory's, until one takes the next fragment.
+    let was = fs.bmap(&(), &dip, 0).unwrap();
+    let blocked = (0..8).any(|i| {
+        let short = [b'x', b'0' + i];
+        let (ino, mut ip) = fs
+            .create(
+                &(),
+                &mut sum,
+                dir,
+                &mut dip,
+                &short,
+                ops::NewKind::Regular,
+                &who,
+            )
+            .unwrap();
+        fill(&fs, &mut sum, ino, &mut ip, idx64(fsize));
+        let at = fs.bmap(&(), &ip, 0).unwrap();
+        at == was + 1
+    });
+    assert!(blocked, "nothing took the fragment after the directory's");
+    settled(&fs, &mut sum, "with a file after it");
+    assert_eq!(fs.bmap(&(), &dip, 0).unwrap(), was);
+    // A new entry, and one renamed over a file on the disk.
+    let (new, mut nip) = add(&mut sum, &mut dip, 1);
+    let mut oip = fs.inode(&(), old).unwrap();
+    fs.rename(
+        &(),
+        &mut sum,
+        dir,
+        &mut dip,
+        &name(1),
+        new,
+        &mut nip,
+        None,
+        &name(0),
+        Some((old, &mut oip)),
+        NOW,
+        Reserve::Allowed,
+    )
+    .unwrap();
+    // Entries until the fragment moves.
+    let mut i = 2;
+    while fs.bmap(&(), &dip, 0).unwrap() == was {
+        assert!(
+            dip.size <= u64::from(fs.superblock().bsize),
+            "it never moved"
+        );
+        add(&mut sum, &mut dip, i);
+        i += 1;
+    }
+    // The moved block alone, before any inode: nothing in it may name one
+    // not yet on the disk.
+    let now = fs.bmap(&(), &dip, 0).unwrap() * fsize;
+    fs.io().begin(now);
+    let out = fs.io().flying.borrow()[&now].out.clone();
+    let disk = fs.io().disk.borrow().clone();
+    let back = Ufs::open(&(), &disk[..], 512).unwrap();
+    // The block's first chunk, which was all on the disk before the move
+    // or waits: each name in it is of an inode that is there.
+    let mut at = 0;
+    while at < out.len() {
+        let ino = u32::from_le_bytes(out[at..at + 4].try_into().unwrap());
+        let len = usize::from(u16::from_le_bytes([out[at + 4], out[at + 5]]));
+        if len == 0 {
+            break;
+        }
+        if ino != 0 {
+            assert_ne!(
+                back.inode(&(), ino).unwrap().mode,
+                0,
+                "the entry at {at} goes out naming inode {ino}, not on the disk"
+            );
+        }
+        at += len;
+    }
+    fs.io().land(now);
+    crash_ok(&fs, "with the moved block written first");
+    settled(&fs, &mut sum, "in the end");
+    nothing_held(&fs, "in the end");
+    assert_eq!(
+        fs.inode(&(), old).unwrap().mode,
+        0,
+        "renamed over, so freed"
+    );
+}

@@ -791,14 +791,16 @@ impl Deps {
 
     /// Block `bno` (just placed) holds block `lbn` of directory `dir`:
     /// entries in it are on the disk only once its pointer is. A block
-    /// moved here from elsewhere brings its entries and waits along (the
-    /// old buffer is discarded, and never written again).
-    pub fn dir_block(&mut self, dir: u32, lbn: u64, bno: u64) {
+    /// moved here from block `from` brings its entries and waits along (the
+    /// old buffer is discarded, and never written again). A block on the
+    /// disk already is not tracked here, though entries in it may wait, so
+    /// only the caller knows where it was.
+    pub fn dir_block(&mut self, dir: u32, lbn: u64, bno: u64, from: Option<u64>) {
         let Some(&id) = self.by_bno.get(&bno) else {
             return;
         };
         let at = bno * u64::from(self.sb.fsize);
-        let old_at = self.dir_blocks.get(&(dir, lbn)).map(|b| b.at);
+        let old_at = from.map(|b| b * u64::from(self.sb.fsize));
         self.dir_blocks.insert(
             (dir, lbn),
             DirBlock {
@@ -1204,7 +1206,7 @@ impl Deps {
                     kind: Kind::DirAdd(DirAdd { written: true, .. }),
                     ..
                 })
-            ) || self.inflight.get(&at).is_some_and(|f| f.out.contains(a))
+            ) || self.inflight.values().any(|f| f.out.contains(a))
         });
         let block = self.dir_blocks.get(&(dir, lbn)).and_then(|b| b.alloc);
         let mut removal = alloc::vec![Wait::Buffer { at, stamp }];
