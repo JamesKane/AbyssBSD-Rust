@@ -196,8 +196,13 @@ fn file_object(
                 return Err(Errno::EINVAL);
             }
             let (object, keep) = crate::fs::mapped(s, v).ok_or(Errno::ENODEV)?;
+            // A shared mapping that is or may become writable is counted
+            // (`writemappings`): while any is, the pages it has written
+            // stay dirty. One that could not become writable now never
+            // can, so none is missed.
+            let writecnt = flags & MAP_SHARED != 0 && max.contains(Prot::WRITE);
             Ok((
-                Backing::Object(object, pos / PAGE_SIZE, false, Some(keep)),
+                Backing::Object(object, pos / PAGE_SIZE, writecnt, Some(keep)),
                 max,
             ))
         }
