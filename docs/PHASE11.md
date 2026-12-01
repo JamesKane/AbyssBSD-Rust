@@ -277,10 +277,16 @@ Open:
   (the open overlapping-`sync` item below, while files were being written); the disk ends
   `clean=1` and `fsck_ffs -n` is clean.
 - `tests/selfhost/cycle.sh` is the cycle as a script (the guest and its restart are given to
-  it); `tests/selfhost/stage.sh` is what runs in the guest. Not yet run end to end as one
-  script: the above was run by hand in the same steps.
-- Left: `cargo xtask image` on AbyssBSD (`makefs`, `newfs_msdos`); the second turn of the cycle
-  as the script's own run; the loader's stamp.
+  it); `tests/selfhost/stage.sh` is what runs in the guest. Run as one script on the same guest
+  (stage 2 built, installed on the ESP and root, rebooted, then stage 3 built, `test --tier unit`
+  with 286 groups ok, and `check`): all pass, the stage 3 kernel is again stage 2's, no `panic`
+  or signal lines and no `soft dependencies left` this time; the disk ends `clean=1`. (The unit
+  tier took 37 s because the guest kept the debug build from the run before.)
+- `cargo xtask image --arch x86_64 --release` (the memory-disk image, with `newfs_msdos`) runs on
+  AbyssBSD in 1.8 s. The UFS-root images (`--root installed`) stop at `yacc` on
+  `../freebsd-src/usr.bin/find/getdate.y`: they build FreeBSD's own test programs, so they need
+  FreeBSD's source tree beside ours. Left: put that tree on the guest, or leave the images to the
+  server; and the loader's stamp (4 bytes of the PE header differ between builds).
 
 ### P11.3 Swap and memory pressure
 - First an audit against `sys/vm/vm_pageout.c`, `swap_pager.c`, and `vm_swapout`, written down:
