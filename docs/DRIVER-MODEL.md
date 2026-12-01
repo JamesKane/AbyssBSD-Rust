@@ -1235,7 +1235,13 @@ Detach runs the same sequence whatever the reason (`DetachReason`: `Requested`, 
 1. **Ask** (only for `Requested`). Check `may_detach()` and the FreeBSD busy count (`device_busy()`,
    which open cdevs hold). If either refuses, return `EBUSY`, as FreeBSD does without `-f`.
 2. **Detach children**, depth-first. Consumers in the dependency graph are detached first,
-   with reason `Parent`.
+   with reason `Parent`. A child or consumer still attaching is waited for and then detached, and
+   so is a child another thread is detaching: FreeBSD holds its topology lock across attach and
+   detach (`bus_topo_lock`), so a bus never stops under a child halfway through either. Skipping
+   one left it attached under a deleted bus, holding what the bus gave it: a shutdown during USB
+   enumeration then panicked with `xhci0 leaked grants`. A child added once its parent is
+   detaching waits for a supplier and never attaches. `shutdown` likewise waits for the attaches
+   under way before it orders the devices.
 3. **Revoke publications.** Close every gate in reverse order of publication, and wait for
    in-flight calls to drain. From here no class, file, or consumer can enter the driver. Pending
    class requests are failed with `ENXIO` by their class, or held for the class to fail.

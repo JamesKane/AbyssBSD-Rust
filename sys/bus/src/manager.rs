@@ -1486,6 +1486,12 @@ impl Manager {
 
     fn done_one(&self) {
         self.busy.fetch_sub(1, Ordering::AcqRel);
+        self.settled();
+    }
+
+    /// Wakes whatever waits for a node to be through its attach, start,
+    /// or detach.
+    fn settled(&self) {
         self.jobs_done.fetch_add(1, Ordering::AcqRel);
         self.idle_q.wake_all();
     }
@@ -1955,6 +1961,18 @@ impl Manager {
         why: DetachReason,
         s: &Sleepable,
     ) -> Result<(), DetachError> {
+        self.detach_in(id, why, s, &mut Vec::new())
+    }
+
+    /// [`Manager::detach`], where `path` is the nodes this thread is
+    /// already detaching.
+    fn detach_in(
+        &self,
+        id: DeviceId,
+        why: DetachReason,
+        s: &Sleepable,
+        path: &mut Vec<DeviceId>,
+    ) -> Result<(), DetachError> {
         // Take the binding out under the lock; the node becomes ours.
         let (binding, children, name, unit, provides, mut sysctl) = {
             let mut t = self.topo.write(s);
@@ -1993,9 +2011,11 @@ impl Manager {
         };
         // 2. Children and consumers first, newest first; then its
         // providers stop, before its instance goes.
+        path.push(id);
         for c in children.into_iter().rev() {
-            let _ = self.detach(c, DetachReason::Parent, s);
+            self.detach_dependent(id, c, s, path);
         }
+        path.pop();
         provides.revoke();
         // The sources hold the driver's implementations, and with them
         // its grants (a controller's registers): gone before the ledger
@@ -2041,7 +2061,45 @@ impl Manager {
             self.event(l);
         }
         self.bump();
+        self.settled();
         Ok(())
+    }
+
+    /// Detaches `c`, a child or consumer of `of`, before `of` goes. One
+    /// still attaching is waited for and then detached, as is a child
+    /// another thread is detaching: FreeBSD holds its topology lock
+    /// across both (`bus_topo_lock`), so a bus never stops under a child
+    /// halfway through either. Left alone, such a child would outlive its
+    /// bus, holding what the bus gave it.
+    fn detach_dependent(&self, of: DeviceId, c: DeviceId, s: &Sleepable, path: &mut Vec<DeviceId>) {
+        loop {
+            // Read before looking, so a job that ends after the look
+            // still wakes this.
+            let done = self.jobs_done.load(Ordering::Acquire);
+            if !self.in_transition(of, c, s, path) {
+                match self.detach_in(c, DetachReason::Parent, s, path) {
+                    // It began to attach or detach between the two.
+                    Err(DetachError::NotAttached) if self.in_transition(of, c, s, path) => continue,
+                    _ => return,
+                }
+            }
+            self.idle_q
+                .wait_until(s, || self.jobs_done.load(Ordering::Acquire) != done);
+        }
+    }
+
+    /// Whether `of`'s detach must wait for `c`: it is attaching, or it is
+    /// `of`'s child and some other thread is detaching it. A detach is
+    /// waited for only from the node's parent, and never for a node on
+    /// `path` (a cycle in the graph), so no two threads wait for each
+    /// other's detaches.
+    fn in_transition(&self, of: DeviceId, c: DeviceId, s: &Sleepable, path: &[DeviceId]) -> bool {
+        let t = self.topo.read(s);
+        t.node(c).is_some_and(|n| match n.state {
+            NodeState::Attaching => true,
+            NodeState::Detaching(_) => n.parent == Some(of.index) && !path.contains(&c),
+            _ => false,
+        })
     }
 
     /// Matches and attaches a node that has no driver, again offering it
@@ -2104,6 +2162,9 @@ impl Manager {
 
     /// [`Manager::shutdown`] for `top`'s subtree only.
     pub fn shutdown_under(&self, top: DeviceId, s: &Sleepable) {
+        // A device halfway through its attach is not in the order below
+        // until it is through; under the root, nothing else would stop it.
+        self.wait_settled(top, s);
         let order: Vec<DeviceId> = {
             let t = self.topo.read(s);
             let mut under = alloc::vec![false; t.nodes.len()];

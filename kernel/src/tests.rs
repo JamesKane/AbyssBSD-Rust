@@ -1704,7 +1704,7 @@ ktest! {
 pub(crate) mod bus_test {
     use alloc::string::String;
     use alloc::vec;
-    use core::sync::atomic::{AtomicU64, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use bus::{
         AttachCx, AttachError, Driver, DriverDecl, Ident, Ids, MmioGrant, Resource, StartCx,
@@ -1916,6 +1916,87 @@ pub(crate) mod bus_test {
         fn stop(&self, _: &mut StopCx<'_>, _: StopReason) {}
     }
 
+    /// What the gated bus's devices did, in order.
+    pub(crate) static GATE_ORDER: sync::SpinLock<alloc::vec::Vec<&'static str>> =
+        sync::SpinLock::new(alloc::vec::Vec::new());
+    /// The gated child is in its attach.
+    pub(crate) static GATE_ENTERED: AtomicBool = AtomicBool::new(false);
+    /// The gated child's attach may go on.
+    pub(crate) static GATE_OPEN: AtomicBool = AtomicBool::new(false);
+
+    /// While set, the gated child stays in its stop.
+    pub(crate) static GATE_HOLDS_STOP: AtomicBool = AtomicBool::new(false);
+    /// The gated child is in that stop.
+    pub(crate) static GATE_STOPPING: AtomicBool = AtomicBool::new(false);
+
+    /// A bus with two children (model 32): the first stays in its attach
+    /// until the test lets it go, and the second, attached meanwhile,
+    /// waits for its turn to start behind it.
+    pub(crate) struct GateBus;
+
+    impl Driver for GateBus {
+        const NAME: &'static str = "gatebus";
+        const IDS: Ids = Ids::Test(&[TestId {
+            model: 32,
+            rank: Rank::DEFAULT,
+        }]);
+        fn describe(_: &Ident) -> String {
+            "Gated test bus".into()
+        }
+        fn attach(_: &mut AttachCx<'_>) -> Result<Self, AttachError> {
+            Ok(Self)
+        }
+        fn start(&self, cx: &mut StartCx<'_, Self>) -> Result<(), AttachError> {
+            for gated in [true, false] {
+                cx.add_child(
+                    Ident::Test(TestIdent { model: 33 }),
+                    Some(alloc::sync::Arc::new(gated)),
+                    vec![],
+                );
+            }
+            Ok(())
+        }
+        fn stop(&self, _: &mut StopCx<'_>, _: StopReason) {
+            GATE_ORDER.lock().push("bus");
+        }
+    }
+
+    pub(crate) struct Gated {
+        name: &'static str,
+    }
+
+    impl Driver for Gated {
+        const NAME: &'static str = "gated";
+        const IDS: Ids = Ids::Test(&[TestId {
+            model: 33,
+            rank: Rank::DEFAULT,
+        }]);
+        fn describe(_: &Ident) -> String {
+            "Gated test device".into()
+        }
+        fn attach(cx: &mut AttachCx<'_>) -> Result<Self, AttachError> {
+            if !*cx.bus_data::<bool>().expect("whether gated") {
+                return Ok(Self { name: "second" });
+            }
+            GATE_ENTERED.store(true, Ordering::Release);
+            while !GATE_OPEN.load(Ordering::Acquire) {
+                crate::time::sleep_ns(cx.sleepable(), 1_000_000);
+            }
+            Ok(Self { name: "gated" })
+        }
+        fn stop(&self, cx: &mut StopCx<'_>, _: StopReason) {
+            if self.name == "gated" {
+                while GATE_HOLDS_STOP.load(Ordering::Acquire) {
+                    GATE_STOPPING.store(true, Ordering::Release);
+                    crate::time::sleep_ns(cx.sleepable(), 1_000_000);
+                }
+            }
+            GATE_ORDER.lock().push(self.name);
+        }
+    }
+
+    pub(crate) const GATE_BUS: DriverDecl = DriverDecl::of::<GateBus>();
+    pub(crate) const GATED: DriverDecl = DriverDecl::of::<Gated>();
     pub(crate) const SLOW: DriverDecl = DriverDecl::of::<Slow>();
     pub(crate) const NEEDY: DriverDecl = DriverDecl::of::<Needy>();
     pub(crate) const TEST_BUS: DriverDecl = DriverDecl::of::<TestBus>();
@@ -3068,6 +3149,106 @@ ktest! {
         for pa in pages {
             crate::mm::free_pages(pa, vm::Order::ZERO);
         }
+    }
+}
+
+ktest! {
+    fn a_detach_waits_for_a_childs_attach() {
+        use bus::{DetachReason, Ident, TestIdent};
+        use core::sync::atomic::Ordering;
+        let s = cx();
+        let m = bus::manager();
+        bus_test::GATE_ORDER.lock().clear();
+        bus_test::GATE_ENTERED.store(false, Ordering::Release);
+        bus_test::GATE_OPEN.store(false, Ordering::Release);
+        let gb = m.add_child(&s, m.root(), Ident::Test(TestIdent { model: 32 }), None, alloc::vec![], &[]);
+        while !bus_test::GATE_ENTERED.load(Ordering::Acquire) {
+            crate::time::sleep_ns(&s, 1_000_000);
+        }
+        let kids = m.children(gb, &s);
+        // The bus goes while one child is in its attach and the other
+        // waits behind it; the attach ends a while into the detach.
+        let opener = sched::spawn("gate", sched::Priority::KERNEL, |s| {
+            crate::time::sleep_ns(s, 100_000_000);
+            bus_test::GATE_OPEN.store(true, Ordering::Release);
+        })
+        .expect("a thread");
+        m.detach(gb, DetachReason::Requested, &s).expect("detach");
+        opener.join(&s);
+        m.wait_idle(&s);
+        // Both children attached, stopped before their bus (the newest
+        // first), and went with it.
+        let order = bus_test::GATE_ORDER.lock().clone();
+        assert_eq!(order, ["second", "gated", "bus"]);
+        for c in kids {
+            assert_eq!(m.state(c, &s), None);
+        }
+        m.shutdown_under(gb, &s);
+        let _ = m.take_events();
+    }
+}
+
+ktest! {
+    fn a_detach_waits_for_another_threads_detach_of_a_child() {
+        use bus::{DetachReason, Ident, TestIdent};
+        use core::sync::atomic::Ordering;
+        let s = cx();
+        let m = bus::manager();
+        bus_test::GATE_OPEN.store(true, Ordering::Release);
+        let gb = m.add_child(&s, m.root(), Ident::Test(TestIdent { model: 32 }), None, alloc::vec![], &[]);
+        m.wait_idle(&s);
+        bus_test::GATE_ORDER.lock().clear();
+        bus_test::GATE_STOPPING.store(false, Ordering::Release);
+        bus_test::GATE_HOLDS_STOP.store(true, Ordering::Release);
+        let child = m.children(gb, &s)[0];
+        let other = sched::spawn("gate detach", sched::Priority::KERNEL, move |s| {
+            bus::manager().detach(child, DetachReason::Requested, s).expect("detach");
+        })
+        .expect("a thread");
+        while !bus_test::GATE_STOPPING.load(Ordering::Acquire) {
+            crate::time::sleep_ns(&s, 1_000_000);
+        }
+        // The bus goes while the child is in its stop, which ends a while
+        // into the bus's detach.
+        let opener = sched::spawn("gate", sched::Priority::KERNEL, |s| {
+            crate::time::sleep_ns(s, 100_000_000);
+            bus_test::GATE_HOLDS_STOP.store(false, Ordering::Release);
+        })
+        .expect("a thread");
+        m.detach(gb, DetachReason::Requested, &s).expect("detach");
+        opener.join(&s);
+        other.join(&s);
+        assert_eq!(*bus_test::GATE_ORDER.lock(), ["second", "gated", "bus"]);
+        m.shutdown_under(gb, &s);
+        let _ = m.take_events();
+    }
+}
+
+ktest! {
+    fn a_shutdown_stops_a_device_still_attaching() {
+        use bus::{Ident, TestIdent};
+        use core::sync::atomic::Ordering;
+        let s = cx();
+        let m = bus::manager();
+        bus_test::GATE_ORDER.lock().clear();
+        bus_test::GATE_ENTERED.store(false, Ordering::Release);
+        bus_test::GATE_OPEN.store(false, Ordering::Release);
+        let gated: alloc::sync::Arc<dyn core::any::Any + Send + Sync> = alloc::sync::Arc::new(true);
+        let ident = Ident::Test(TestIdent { model: 33 });
+        let dev = m.add_child(&s, m.root(), ident, Some(gated), alloc::vec![], &[]);
+        while !bus_test::GATE_ENTERED.load(Ordering::Acquire) {
+            crate::time::sleep_ns(&s, 1_000_000);
+        }
+        let opener = sched::spawn("gate", sched::Priority::KERNEL, |s| {
+            crate::time::sleep_ns(s, 100_000_000);
+            bus_test::GATE_OPEN.store(true, Ordering::Release);
+        })
+        .expect("a thread");
+        m.shutdown_under(dev, &s);
+        opener.join(&s);
+        m.wait_idle(&s);
+        assert_eq!(*bus_test::GATE_ORDER.lock(), ["gated"]);
+        let _ = m.take_events();
     }
 }
 
