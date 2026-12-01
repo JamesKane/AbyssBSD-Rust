@@ -1095,19 +1095,19 @@ fn detach_interface(s: &Sleepable, dev: &UsbDevice, n: u8) {
         return;
     };
     let m = ::bus::manager();
-    if m.state(node, s) == Some(NodeState::Attached) {
-        if let Some(name) = m.nameunit(node, s) {
-            let hub = m
-                .parent(node, s)
-                .and_then(|p| m.nameunit(p, s))
-                .unwrap_or_default();
-            m.log(format_args!(
-                "{name}: at {hub}, port {}, addr {} (disconnected)",
-                dev.port, dev.address
-            ));
-        }
-        let _ = m.detach(node, DetachReason::Forced, s);
+    if m.state(node, s) == Some(NodeState::Attached)
+        && let Some(name) = m.nameunit(node, s)
+    {
+        let hub = m
+            .parent(node, s)
+            .and_then(|p| m.nameunit(p, s))
+            .unwrap_or_default();
+        m.log(format_args!(
+            "{name}: at {hub}, port {}, addr {} (disconnected)",
+            dev.port, dev.address
+        ));
     }
+    m.delete_child(node, DetachReason::Forced, s);
 }
 
 impl CharDevice for Open {

@@ -193,6 +193,12 @@ A disconnect marks the device `Gone`: its pipes fail new transfers with `Gone`, 
 transfer completes with `Gone`, the framework detaches the children (DRIVER-MODEL.md §10.3), and the
 slot is disabled once the last pipe is dropped.
 
+An interface's node is deleted, not only detached, when its device is unconfigured or unplugged,
+when `USB_IFACE_DRIVER_DETACH` takes its driver, and when its hub stops
+(`Manager::delete_child`, FreeBSD's `device_delete_child` in `usb_detach_device_sub` and
+`uhub_detach`). A node left behind kept the interface, and with it the `UsbDevice` it named: each
+unplug or `set_config` added one to its hub.
+
 ### 5.3 Hubs
 
 `uhub` is a driver on device class 9 that implements `Ports` over hub-class requests and a status

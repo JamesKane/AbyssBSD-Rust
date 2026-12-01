@@ -2013,7 +2013,7 @@ impl Manager {
         // providers stop, before its instance goes.
         path.push(id);
         for c in children.into_iter().rev() {
-            self.detach_dependent(id, c, s, path);
+            self.detach_dependent(id, c, DetachReason::Parent, s, path);
         }
         path.pop();
         provides.revoke();
@@ -2071,13 +2071,20 @@ impl Manager {
     /// across both (`bus_topo_lock`), so a bus never stops under a child
     /// halfway through either. Left alone, such a child would outlive its
     /// bus, holding what the bus gave it.
-    fn detach_dependent(&self, of: DeviceId, c: DeviceId, s: &Sleepable, path: &mut Vec<DeviceId>) {
+    fn detach_dependent(
+        &self,
+        of: DeviceId,
+        c: DeviceId,
+        why: DetachReason,
+        s: &Sleepable,
+        path: &mut Vec<DeviceId>,
+    ) {
         loop {
             // Read before looking, so a job that ends after the look
             // still wakes this.
             let done = self.jobs_done.load(Ordering::Acquire);
             if !self.in_transition(of, c, s, path) {
-                match self.detach_in(c, DetachReason::Parent, s, path) {
+                match self.detach_in(c, why, s, path) {
                     // It began to attach or detach between the two.
                     Err(DetachError::NotAttached) if self.in_transition(of, c, s, path) => continue,
                     _ => return,
@@ -2119,6 +2126,24 @@ impl Manager {
         drop(t);
         self.bump();
         Ok(())
+    }
+
+    /// Detaches `id`, if it is attached, and removes it from the tree
+    /// (`device_delete_child`): for a bus whose child has gone, such as
+    /// a USB interface when its device is unplugged or unconfigured. One
+    /// attaching or being detached is waited for first. `why` is a
+    /// reason a driver cannot refuse (not `Requested`).
+    pub fn delete_child(&self, id: DeviceId, why: DetachReason, s: &Sleepable) {
+        debug_assert!(why != DetachReason::Requested, "a refusable delete");
+        let Some(parent) = self.parent(id, s) else {
+            return;
+        };
+        // Until it is gone: something else may attach it again between
+        // the detach and the delete.
+        while self.state(id, s).is_some() {
+            self.detach_dependent(parent, id, why, s, &mut Vec::new());
+            self.delete(id, s);
+        }
     }
 
     /// Removes a node that is not attached (and its subtree) from the tree.

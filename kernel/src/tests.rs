@@ -3253,6 +3253,93 @@ ktest! {
 }
 
 ktest! {
+    /// A USB device unconfigured and configured again (`usbconfig
+    /// set_config`, as a device pulled out and put back) leaves its hub
+    /// no more children than it had: FreeBSD deletes an interface's node
+    /// when it detaches it (`usb_detach_device_sub`,
+    /// `device_delete_child`). Skipped without the USB set.
+    fn a_usb_interfaces_node_goes_with_its_configuration() {
+        use bus::Ident;
+        let s = cx();
+        let m = bus::manager();
+        bus::root_mount_wait(&s);
+        let nexus = crate::devices::nexus();
+        let Some((_, hub)) = find_named(m, &s, nexus, "uhub0") else {
+            kprintln!("usb: no uhub0; skipped");
+            return;
+        };
+        // The keyboard: the child usbhid drives with an hkbd below it.
+        let kbd = m.children(hub, &s).into_iter().find_map(|c| {
+            find_named(m, &s, c, "hkbd0")?;
+            match m.ident(c, &s) {
+                Some(Ident::Usb(_, p)) => Some(p),
+                _ => None,
+            }
+        });
+        let Some(place) = kbd else {
+            kprintln!("usb: no USB keyboard; skipped");
+            return;
+        };
+        let path = alloc::format!("usb/0.{}.0", place.dev_addr);
+        let ugen = |req: u32, value: i32| {
+            let v = crate::fs::devfs::vnode_of(&s, path.as_bytes()).expect("ugen node");
+            let d = v.device(&s).unwrap().ops;
+            let d = d.instance_open(&s, false, true, true).unwrap().unwrap_or(d);
+            let mut arg = value.to_ne_bytes();
+            d.ioctl_file(&s, req, &mut arg, 3).expect("a ugen request");
+            m.wait_idle(&s);
+        };
+        let set_config = |index: i32| ugen(abi::usb::USB_SET_CONFIG, index);
+        // Counted after one round: a device configured again has only
+        // what its drivers make now, not what earlier tests left under
+        // it (the raw HID node, once hidraw has been on).
+        set_config(i32::from(abi::usb::USB_UNCONFIG_INDEX));
+        set_config(0);
+        let (children, nodes) = (m.children(hub, &s).len(), m.snapshot(&s).len());
+        for _ in 0..3 {
+            set_config(i32::from(abi::usb::USB_UNCONFIG_INDEX));
+            // Its node is gone with its driver, not left without one.
+            assert_eq!(m.children(hub, &s).len(), children - 1);
+            set_config(0);
+        }
+        assert_eq!(m.children(hub, &s).len(), children);
+        assert_eq!(m.snapshot(&s).len(), nodes);
+        // `USB_IFACE_DRIVER_DETACH` deletes the node too.
+        let interface = 0i32;
+        ugen(abi::usb::USB_IFACE_DRIVER_DETACH, interface);
+        assert_eq!(m.children(hub, &s).len(), children - 1);
+        set_config(i32::from(abi::usb::USB_UNCONFIG_INDEX));
+        set_config(0);
+        assert_eq!(m.snapshot(&s).len(), nodes);
+        // And a hub that stops takes what is below it along
+        // (`uhub_detach`, `usb_free_device`): the QEMU hub and its mouse.
+        if let Some((_, hub1)) = find_named(m, &s, nexus, "uhub1") {
+            let below = m.children(hub1, &s).len();
+            let restart = || {
+                m.detach(hub1, bus::DetachReason::Requested, &s)
+                    .expect("detach");
+                assert_eq!(m.children(hub1, &s).len(), 0);
+                m.probe_and_attach(hub1, &s).expect("attach");
+                // Its ports are explored again after it attaches.
+                for _ in 0..500 {
+                    m.wait_settled(hub1, &s);
+                    if find_named(m, &s, hub1, "hms1").is_some() {
+                        break;
+                    }
+                    crate::time::sleep_ns(&s, 20_000_000);
+                }
+                m.wait_idle(&s);
+                assert!(find_named(m, &s, hub1, "hms1").is_some(), "the mouse back");
+                assert_eq!(m.children(hub1, &s).len(), below);
+                m.snapshot(&s).len()
+            };
+            assert_eq!(restart(), restart());
+        }
+        let _ = m.take_events();
+    }
+}
+
+ktest! {
     fn providers_serve_lines_by_name() {
         use bus::{DetachReason, Ident, NodeState, TestIdent};
         let s = cx();
