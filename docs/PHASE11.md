@@ -182,7 +182,7 @@ Found and **fixed** (`p11`):
   the runs above). A large request needs contiguous pages, and one over 16 MiB always fails.
   `take_dirty` listed all of a file's dirty pages at 16 bytes each, so more than 4 GiB dirty in
   one file panicked at its next write-back, however much memory was free: a 4,300 MiB mapped
-  write with about 15.6 GiB free gave `memory allocation of 17612800 bytes failed`, from
+  write in a 16 GiB guest, about 15.6 GiB free before it, gave `memory allocation of 17612800 bytes failed`, from
   `start_sync` under `sync(2)`. The other, 4 MiB for UFS's list of in-core inodes, needed memory
   too short or too fragmented. UFS's `sync` also held every file through the whole pass, so
   none of their clean pages could be reclaimed meanwhile. Now a file's dirty pages are taken
@@ -191,10 +191,10 @@ Found and **fixed** (`p11`):
   only that piece; and the buffer cache keeps its working sets in trees and collects finished
   writes every 256. Taking pieces alone was wrong: a second `sync` of a file took the next piece
   while the first filled holes, they allocated in turns, and a later rewrite of 1,000 MiB took
-  14,663 and 17,111 writes, not 8,006 (found in the guest before the commit). So a `sync` walking
+  14,663 and 17,111 writes, against 8,004 to 8,006 after one `sync` on that kernel (found in the guest before the commit). So a `sync` walking
   a file keeps what it has not reached, and later write-backs pass over it. They do not wait:
   out of space, the first itself comes back into write-back (`flush_frees`). After: 8,021 and
-  8,022 writes, as with one `sync`; and the 4,300 MiB write with two overlapping `sync`s passes,
+  8,022 writes, with one `sync` or two on that kernel; and the 4,300 MiB write with two overlapping `sync`s passes,
   every page right as stock FreeBSD reads it, and `fsck_ffs -n` clean. Held by
   `sys/vm/src/object/tests.rs` (request sizes, through `tools/allocwatch`, and overlapping
   walks) and tests in `sys/bufcache` and `lib/base/intmap`. With it, the same three commands pass
