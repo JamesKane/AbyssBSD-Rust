@@ -97,6 +97,7 @@ fn daemon(s: &Sleepable) {
         let free = free_count();
         if !t.paging_needed(free) {
             target_met = true;
+            finish_pass();
             continue;
         }
         let shortage = t.shortage(free);
@@ -105,10 +106,18 @@ fn daemon(s: &Sleepable) {
             last_lowmem = Some(now);
             super::heap_trim();
         }
-        let r = vm::object::reclaim_clean_counted(usize::try_from(shortage).unwrap_or(usize::MAX));
+        let want = usize::try_from(shortage).unwrap_or(usize::MAX);
+        let r = vm::object::reclaim_clean_counted(want);
         PDPAGES.fetch_add(r.scanned as u64, Ordering::Relaxed);
         DFREE.fetch_add(r.freed as u64, Ordering::Relaxed);
-        target_met = r.freed as u64 >= shortage;
+        let mut freed = r.freed;
+        if freed < want {
+            let mapped = reclaim_mapped(s, want - freed);
+            PDPAGES.fetch_add(mapped as u64, Ordering::Relaxed);
+            DFREE.fetch_add(mapped as u64, Ordering::Relaxed);
+            freed += mapped;
+        }
+        target_met = freed as u64 >= shortage;
         if !target_met {
             PDSHORTFALLS.fetch_add(1, Ordering::Relaxed);
             if t.severe(free_count()) {
@@ -117,5 +126,57 @@ fn daemon(s: &Sleepable) {
         }
         // What it freed went to this CPU's page cache first.
         super::drain_page_cache();
+        finish_pass();
     }
+}
+
+/// Passes the daemon has finished (`vm_pageout_pages_needed`'s wakeups
+/// to the threads waiting for it).
+static PASSES: AtomicU64 = AtomicU64::new(0);
+/// Where threads wait for the daemon to finish a pass.
+static DONE: sched::WaitQueue = sched::WaitQueue::new();
+
+fn finish_pass() {
+    PASSES.fetch_add(1, Ordering::SeqCst);
+    DONE.wake_all();
+}
+
+/// Wakes the page daemon and waits for it to finish a pass (`vm_wait`):
+/// for a thread that found no page and holds no lock a sleep may not
+/// hold. Returns whether the pass freed any page; `false` after a few of
+/// those means nothing more can be freed.
+pub(crate) fn wait_for_memory(s: &Sleepable) -> bool {
+    let freed = DFREE.load(Ordering::Relaxed);
+    let pass = PASSES.load(Ordering::SeqCst);
+    wakeup();
+    crate::time::wait_timeout(s, &DONE, || PASSES.load(Ordering::SeqCst) != pass, WAIT_NS);
+    DFREE.load(Ordering::Relaxed) != freed || !needed()
+}
+
+/// The longest a thread waits for one pass.
+const WAIT_NS: u64 = 1_000_000_000;
+
+/// Clean file pages a pass takes from mapped objects at a time.
+const MAPPED_BATCH: usize = 256;
+
+/// Frees up to `want` clean pages of files that processes map, which
+/// [`vm::object::reclaim_clean`] must leave: takes them out of their
+/// objects, removes every mapping of them (`pmap_remove_all`), and frees
+/// them. A process that touches one again faults it back in from the
+/// file. Returns how many it freed.
+fn reclaim_mapped(s: &Sleepable, want: usize) -> usize {
+    let mut freed = 0;
+    while freed < want {
+        let mut batch = alloc::vec::Vec::with_capacity(MAPPED_BATCH);
+        vm::object::take_mapped_clean(MAPPED_BATCH.min(want - freed), &mut batch);
+        if batch.is_empty() {
+            break;
+        }
+        super::space::AddressSpace::revoke_all(s, &mut batch);
+        freed += batch.len();
+        for page in batch {
+            page.free();
+        }
+    }
+    freed
 }

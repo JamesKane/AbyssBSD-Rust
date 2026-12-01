@@ -343,6 +343,12 @@ impl From<MapError> for SpaceError {
     }
 }
 
+/// Every address space, for the page daemon to find what maps a page
+/// (`pmap_remove_all` without `pv` lists). Dead ones are pruned as the
+/// list grows: a `Weak` keeps its allocation.
+static SPACES: SpinLock<alloc::vec::Vec<alloc::sync::Weak<AddressSpace>>> =
+    SpinLock::new(alloc::vec::Vec::new());
+
 /// A user address space.
 pub(crate) struct AddressSpace {
     map: Mutex<VmMap>,
@@ -648,7 +654,7 @@ impl AddressSpace {
                 pt::Memory::frame(&mut frames, table.root())[i] = e;
             }
         }
-        Ok(Arc::new(Self {
+        let space = Arc::new(Self {
             map: Mutex::new(&MAP_LOCK, map),
             tables: SpinLock::new(table),
             loaded_on: AtomicU64::new(0),
@@ -659,7 +665,91 @@ impl AddressSpace {
             wired: SpinLock::new(Wired::default()),
             wiring: core::sync::atomic::AtomicBool::new(false),
             data: SpinLock::new((0, 0)),
-        }))
+        });
+        let mut all = SPACES.lock();
+        if all.len() >= 64 && all.len().is_power_of_two() {
+            all.retain(|w| w.strong_count() > 0);
+        }
+        all.push(Arc::downgrade(&space));
+        drop(all);
+        Ok(space)
+    }
+
+    /// Removes every mapping of `victims`' pages from every address space
+    /// and flushes, so that the pages can be freed: they are out of their
+    /// objects already, so no fault finds them again. Waits for each map's
+    /// lock in turn, so only a thread holding none may call it (the page
+    /// daemon). Wiring does not hold a file's page here: `mlock` of a file
+    /// is accounting only (see [`Wired`]) until it faults pages in.
+    pub(crate) fn revoke_all(s: &Sleepable, victims: &mut [vm::object::Evicted]) {
+        victims.sort_unstable_by_key(|v| (Arc::as_ptr(&v.object) as usize, v.index));
+        let spaces: alloc::vec::Vec<Arc<Self>> = SPACES
+            .lock()
+            .iter()
+            .filter_map(alloc::sync::Weak::upgrade)
+            .collect();
+        for space in spaces {
+            space.revoke(s, victims);
+        }
+    }
+
+    /// [`Self::revoke_all`] for this space: the entries whose object chain
+    /// reaches a victim's object, and the pages of them it maps.
+    fn revoke(&self, s: &Sleepable, victims: &[vm::object::Evicted]) {
+        let mut gone: alloc::vec::Vec<VirtAddr> = alloc::vec::Vec::new();
+        {
+            let map = self.map.lock(s);
+            let mut tables = self.tables.lock();
+            for e in map.entries() {
+                let Some(top) = e.object() else {
+                    continue;
+                };
+                let range = e.range();
+                let first = e.offset();
+                let pages = (range.end.get() - range.start.get()) / PAGE_SIZE;
+                let mut object = Arc::clone(top);
+                // Where the chain's object `object` has its index 0 in the
+                // entry's own: an index there is the top's plus this.
+                let mut below: u64 = 0;
+                loop {
+                    let key = Arc::as_ptr(&object) as usize;
+                    let lo = victims.partition_point(|v| (Arc::as_ptr(&v.object) as usize) < key);
+                    for v in victims[lo..]
+                        .iter()
+                        .take_while(|v| Arc::as_ptr(&v.object) as usize == key)
+                    {
+                        let Some(top_index) = v.index.checked_sub(below) else {
+                            continue;
+                        };
+                        if top_index < first || top_index >= first + pages {
+                            continue;
+                        }
+                        let va = VirtAddr::new(range.start.get() + (top_index - first) * PAGE_SIZE);
+                        if tables
+                            .translate(&mut Frames, va)
+                            .is_some_and(|t| t.pa == v.pfn.addr())
+                        {
+                            tables.clear(&mut Frames, va, PAGE_SIZE, |_, _| {});
+                            gone.push(va);
+                        }
+                    }
+                    match object.backing() {
+                        Some((next, offset)) => {
+                            below += offset;
+                            object = next;
+                        }
+                        None => break,
+                    }
+                }
+            }
+            drop(tables);
+            // Flushed with the map locked, as `unmap` does: nothing can
+            // map the page again meanwhile, and the page is not freed
+            // until every space has flushed.
+            for chunk in gone.chunks(64) {
+                self.flush_pages(chunk);
+            }
+        }
     }
 
     /// Removes the stale translations for `[va, va + len)` everywhere.
@@ -1124,6 +1214,28 @@ impl AddressSpace {
         va: VirtAddr,
         access: Access,
     ) -> Result<(), FaultError> {
+        // With no page free, the fault waits for the page daemon (FreeBSD's
+        // `vm_waitpfault`), holding no lock, and tries again; it fails only
+        // when the daemon has nothing more to free.
+        let mut idle = 0;
+        loop {
+            match self.fault_once(s, va, access) {
+                Err(FaultError::OutOfMemory) => {
+                    if super::pageout::wait_for_memory(s) {
+                        idle = 0;
+                    } else {
+                        idle += 1;
+                        if idle >= 3 {
+                            return Err(FaultError::OutOfMemory);
+                        }
+                    }
+                }
+                r => return r,
+            }
+        }
+    }
+
+    fn fault_once(&self, s: &Sleepable, va: VirtAddr, access: Access) -> Result<(), FaultError> {
         let (map, r) = self.resolve(s, va, access)?;
         // Not after a write: the neighbors would be mapped read-only, and
         // a process writing a run of copy-on-write pages would then take a

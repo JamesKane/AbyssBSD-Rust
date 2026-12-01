@@ -92,3 +92,24 @@ mostly anonymous pages of `rustc` and the linker, which the daemon cannot take.
    `sbin/swapon`, `sys/vm`; `fsck_ffs` clean.
 
 Each step ends with its tests and a guest run. Steps 1 and 2 change no interface a user can see.
+
+## 5. Progress
+
+- **Step 1 (2026-12-01): referenced bit.** `pt::PageTable::age` reads and clears it for a range of
+  mappings; both formats (x86 accessed bit, Arm access flag) and the SMMU's implement it.
+  Not yet used. Arm's flag is cleared by software only if the hardware updates it (`TCR_EL1.HA`,
+  not enabled) or the access-flag fault sets it again: step 3 enables whichever the CPU has.
+- **Step 2 (2026-12-01): the daemon takes mapped clean file pages.** There is no `pv` list;
+  `vm::object::take_mapped_clean` takes pages out of file objects that an entry or shadow holds
+  (never a written page, a page of an object a transfer is using, or one a writable shared
+  mapping maps), and `AddressSpace::revoke_all` finds the mappings by walking every space's
+  entries down their object chains (a global weak list of spaces) and clears them, flushing
+  before the frames are freed. A fault that finds no page now waits for the daemon, holding no
+  lock (`vm_waitpfault`), and fails only after three passes that free nothing. Taking the page
+  out of its object before the mappings go means a fault cannot map it again in between.
+  Not honoured yet: `mlock` of a file mapping (wiring is accounting until step 4 makes it fault
+  pages in). Measured in a 864 MiB guest: a 2 GiB sparse file read twice through a shared mapping
+  (`tests/user/maprd.c FILE 2048 2 sparse`) ended in `SIGBUS` at once before (`v_dfree` 1,000);
+  it passes now in 2.4 s, every page right (`v_dfree` 853,244). Finding for step 3: *writing*
+  that file (no `sparse`) failed with `ENOMEM` on both kernels, since dirty pages are not
+  written back to make room: the laundry is what fixes it.

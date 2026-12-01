@@ -382,3 +382,45 @@ fn a_walk_is_under_way_until_its_writes_are_done() {
     walk.join().unwrap().unwrap();
     assert!(!o.walking_before(1));
 }
+
+/// The clean pages of a file that a map entry holds can be taken out for
+/// the page daemon; written ones, and a file nothing maps, cannot.
+#[test]
+fn clean_pages_of_a_mapped_file_can_be_taken() {
+    let pager = Recorder::new(8, 1, None);
+    let o = dirty(Frames::leak(false), &pager, 0, 8);
+    // Four are written back, four stay dirty.
+    o.sync(0, 4).unwrap();
+    assert_eq!(o.dirty_pages(), 4);
+    let mine = |out: &[super::Evicted]| {
+        out.iter()
+            .filter(|e| Arc::ptr_eq(&e.object, &o))
+            .map(|e| e.index)
+            .collect::<std::vec::Vec<_>>()
+    };
+    // The page daemon's own reference, as `take_mapped_clean`'s upgrade.
+    let daemon = Arc::clone(&o);
+    // Nothing maps it: not its case.
+    let mut out = std::vec::Vec::new();
+    daemon.take_clean_mapped(64, &mut out);
+    assert!(mine(&out).is_empty());
+    // A map entry holds it too.
+    let entry = Arc::clone(&o);
+    let mut out = std::vec::Vec::new();
+    daemon.take_clean_mapped(2, &mut out);
+    assert_eq!(mine(&out), [0, 1]);
+    // The next pass goes on from there, and never takes a written page.
+    let mut more = std::vec::Vec::new();
+    daemon.take_clean_mapped(64, &mut more);
+    assert_eq!(mine(&more), [2, 3]);
+    assert_eq!(o.dirty_pages(), 4);
+    assert!(o.resident_page(0).is_none() && o.resident_page(5).is_some());
+    // A transfer under way keeps its pages.
+    o.sync(4, 8).unwrap();
+    let io = o.io();
+    let mut none = std::vec::Vec::new();
+    daemon.take_clean_mapped(64, &mut none);
+    assert!(none.is_empty());
+    drop(io);
+    drop(entry);
+}

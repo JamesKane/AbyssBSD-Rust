@@ -293,6 +293,59 @@ pub fn reclaim_clean_counted(want: usize) -> Reclaimed {
     r
 }
 
+/// A clean page of a file that [`take_mapped_clean`] took out of its
+/// object while page tables may still map it: the caller removes those
+/// mappings, flushes, and then frees it ([`Evicted::free`]).
+#[derive(Debug)]
+pub struct Evicted {
+    /// The object it was in.
+    pub object: Arc<Object>,
+    /// Its index there.
+    pub index: PageIndex,
+    /// The frame.
+    pub pfn: Pfn,
+}
+
+impl Evicted {
+    /// Gives the frame back. Only once no page table maps it.
+    pub fn free(self) {
+        self.object.pages_ops.free(self.pfn);
+    }
+}
+
+/// Takes up to `want` clean pages out of the file objects that a map entry
+/// or shadow reaches (those [`reclaim_clean`] must leave), into `out`:
+/// not the pages of an object a transfer is using, nor a written one.
+/// The pages are out of their objects, so a fault finds none and reads
+/// the file again; what maps them now is the caller's to remove (the
+/// page daemon, with the maps' locks; see `kernel/src/mm/pageout.rs`).
+/// Never waits for an object's lock.
+pub fn take_mapped_clean(want: usize, out: &mut Vec<Evicted>) {
+    {
+        let Some(mut list) = PAGED.try_lock() else {
+            return;
+        };
+        list.retain(|w| w.strong_count() > 0);
+    }
+    let start = out.len();
+    let mut i = 0;
+    while out.len() - start < want {
+        let o = {
+            let Some(list) = PAGED.try_lock() else {
+                break;
+            };
+            let Some(w) = list.get(i) else {
+                break;
+            };
+            w.upgrade()
+        };
+        i += 1;
+        if let Some(o) = o {
+            o.take_clean_mapped(want - (out.len() - start), out);
+        }
+    }
+}
+
 /// How many pages [`Object::drop_clean`] takes out under the lock at a
 /// time.
 const DROP_BATCH: usize = 64;
@@ -331,6 +384,9 @@ pub struct Object {
     /// Bytes of shared mappings that may be made writable
     /// (`writemappings`), which a write seal must wait out.
     writemappings: AtomicU64,
+    /// Where [`take_mapped_clean`] looks next in this object, so that
+    /// passes take from all of it in turn.
+    evict_from: AtomicU64,
     /// Pages a mapping may reach (`object->size` of a sized anonymous
     /// object, as POSIX shared memory's); past them a fault is `SIGBUS`.
     limit: AtomicU64,
@@ -982,6 +1038,7 @@ impl Object {
             one_mapping: AtomicBool::new(true),
             writemappings: AtomicU64::new(0),
             limit: AtomicU64::new(u64::MAX),
+            evict_from: AtomicU64::new(0),
             pager: None,
             owned: AtomicBool::new(false),
             io: AtomicUsize::new(0),
@@ -1161,6 +1218,7 @@ impl Object {
             one_mapping: AtomicBool::new(true),
             writemappings: AtomicU64::new(0),
             limit: AtomicU64::new(u64::MAX),
+            evict_from: AtomicU64::new(0),
             pager: None,
             owned: AtomicBool::new(false),
             io: AtomicUsize::new(0),
@@ -1187,6 +1245,7 @@ impl Object {
             one_mapping: AtomicBool::new(false),
             writemappings: AtomicU64::new(0),
             limit: AtomicU64::new(u64::MAX),
+            evict_from: AtomicU64::new(0),
             pager: Some(pager),
             owned: AtomicBool::new(true),
             io: AtomicUsize::new(0),
@@ -1279,6 +1338,46 @@ impl Object {
             }
         }
         r
+    }
+
+    /// [`take_mapped_clean`] for this object, if it is mapped.
+    fn take_clean_mapped(self: &Arc<Self>, want: usize, out: &mut Vec<Evicted>) {
+        let Some(mut inner) = self.inner.try_lock() else {
+            return;
+        };
+        // The caller's reference and the file system's: more means a map
+        // entry or a shadow holds it, which is this case; no more is
+        // `drop_clean`'s.
+        let expected = 1 + usize::from(self.owned.load(Ordering::SeqCst));
+        if Arc::strong_count(self) <= expected || self.io.load(Ordering::SeqCst) != 0 {
+            return;
+        }
+        let from = self.evict_from.load(Ordering::Relaxed);
+        let mut picked = Vec::new();
+        // From where the last pass stopped to the end, then from the start.
+        for range in [from..PageIndex::MAX, 0..from] {
+            for (i, p) in inner.pages.range(range) {
+                if picked.len() == want {
+                    break;
+                }
+                if !p.dirty && !p.mapped_writable {
+                    picked.push(i);
+                }
+            }
+        }
+        if let Some(&last) = picked.last() {
+            self.evict_from
+                .store(last.saturating_add(1), Ordering::Relaxed);
+        }
+        for i in picked {
+            if let Some(page) = inner.pages.remove(&i) {
+                out.push(Evicted {
+                    object: Arc::clone(self),
+                    index: i,
+                    pfn: page.pfn,
+                });
+            }
+        }
     }
 
     /// Bytes of shared mappings that are or may become writable.
