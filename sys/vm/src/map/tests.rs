@@ -585,22 +585,16 @@ fn shared_file_mappings_share_writes_and_track_dirt() {
     let mut a = Proc::new(pages);
     let mut b = Proc::new(pages);
     a.map
-        .insert(Entry::shared(
-            range(0, 4),
-            Prot::RW,
-            Prot::ALL,
-            Arc::clone(&object),
-            0,
-        ))
+        .insert(
+            Entry::shared(range(0, 4), Prot::RW, Prot::ALL, Arc::clone(&object), 0)
+                .counting_writes(),
+        )
         .unwrap();
     b.map
-        .insert(Entry::shared(
-            range(8, 4),
-            Prot::RW,
-            Prot::ALL,
-            Arc::clone(&object),
-            0,
-        ))
+        .insert(
+            Entry::shared(range(8, 4), Prot::RW, Prot::ALL, Arc::clone(&object), 0)
+                .counting_writes(),
+        )
         .unwrap();
     // A read maps a clean page without write; the write then faults again.
     assert_eq!(a.read(1), Ok(1001));

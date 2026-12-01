@@ -146,6 +146,12 @@ pub fn resolve(map: &mut VmMap, va: VirtAddr, access: Access) -> Result<Outcome,
         // A shared mapping of a written-back object: writable once dirty.
         Found::Top(pfn) if object.tracks_dirty() => {
             if write {
+                // Its pages are held dirty until the counted mappings go:
+                // an uncounted one would be let go while it still wrote.
+                debug_assert!(
+                    entry.counts_writes(),
+                    "a writable shared mapping of a file that is not counted"
+                );
                 object.mark_mapped_writable(index);
                 (pfn, entry.prot)
             } else {
