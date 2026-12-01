@@ -634,7 +634,8 @@ pipeline definition stays thin.
   with QEMU exiting with no report. A normal boot hit it twice in a day, at virtio's first reset,
   which then read an undecoding function's status 1,000,000 times (8 million reads a boot). Drivers
   now turn decoding on before they touch a BAR, and a boot makes about 111 such reads. That
-  narrows the window; it does not close it. How often it happens now is not measured.
+  narrows the window; it does not close it. How often it happens now is not measured; it has
+  happened since, in an ECAM read (`nvme`'s attach turning memory decoding on). Rerun the case.
 - A QEMU boot case that times out is paused and its log ends with every CPU's registers and its
   frame-pointer chain (`xtask: CPU#n at PC, returns to ...`), read through the monitor. Subtract
   the `slide` the loader logged and symbolize them with `llvm-addr2line -f -i -e` on the kernel
