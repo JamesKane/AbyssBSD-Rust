@@ -140,6 +140,18 @@ impl Format for Smmu {
     fn is_canonical(va: VirtAddr) -> bool {
         va.get() >> INPUT_BITS == 0
     }
+
+    fn referenced(entry: u64) -> bool {
+        entry & ACCESS_FLAG != 0
+    }
+
+    fn with_referenced(entry: u64, on: bool) -> u64 {
+        if on {
+            entry | ACCESS_FLAG
+        } else {
+            entry & !ACCESS_FLAG
+        }
+    }
 }
 
 /// The shareability a leaf carries (SH, bits 9:8): 0b11 inner, 0b10 outer.

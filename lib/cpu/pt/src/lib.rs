@@ -175,6 +175,12 @@ pub trait Format {
     fn attrs(entry: u64, level: Level) -> Attrs;
     /// Whether `va` is a well-formed address for this architecture.
     fn is_canonical(va: VirtAddr) -> bool;
+    /// Whether the hardware, or a fault the kernel took, marked the leaf
+    /// as used since it was last cleared (x86's accessed bit, Arm's access
+    /// flag). A new leaf is made referenced.
+    fn referenced(entry: u64) -> bool;
+    /// The leaf with its referenced bit set to `on`.
+    fn with_referenced(entry: u64, on: bool) -> u64;
 }
 
 /// Frames that page tables live in.
@@ -531,6 +537,25 @@ impl<F: Format> PageTable<F> {
         });
     }
 
+    /// Reads and clears the referenced bit of each 4 KiB mapping in
+    /// `[va, va + len)` (`pmap_ts_referenced`): `f` gets the address, the
+    /// page's physical address, and whether it was referenced since the
+    /// last time. Nothing is flushed: as FreeBSD does on x86, a TLB entry
+    /// that still holds the old bit hides the next access until it is
+    /// evicted, which ageing tolerates.
+    pub fn age(
+        &mut self,
+        mem: &mut impl Memory,
+        va: VirtAddr,
+        len: u64,
+        mut f: impl FnMut(VirtAddr, PhysAddr, bool),
+    ) {
+        self.each_leaf(mem, va, len, |v, e| {
+            f(v, F::address(e, Level(1)), F::referenced(e));
+            F::with_referenced(e, false)
+        });
+    }
+
     /// Rewrites the attributes of the 4 KiB mappings in `[va, va + len)`
     /// with `f`, calling `changed` for each mapping that changed. The
     /// caller flushes the TLB.
@@ -782,6 +807,25 @@ mod tests {
             (t.pa, t.attrs.write, t.attrs.user),
             (PhysAddr::new(0x40_0000), false, true)
         );
+
+        // Ageing reads and clears the referenced bit, and leaves the rest.
+        let mut seen = Vec::new();
+        pt.age(&mut mem, va, 0x10_0000, |v, pa, r| {
+            seen.push((v.get(), pa.get(), r))
+        });
+        assert_eq!(seen.len(), 4);
+        assert!(
+            seen.iter().all(|&(_, _, r)| r),
+            "a new mapping is referenced"
+        );
+        let mut again = Vec::new();
+        pt.age(&mut mem, va, 0x10_0000, |_, _, r| again.push(r));
+        assert_eq!(again, [false; 4]);
+        let t = pt.translate(&mut mem, va).unwrap();
+        assert_eq!((t.pa, t.attrs.user), (PhysAddr::new(0x40_0000), true));
+        // The hardware sets it again on an access.
+        let e = pt.translate(&mut mem, va + 0x1000).unwrap();
+        assert!(e.attrs.user);
 
         // Protect reports only what changed.
         let mut changed = Vec::new();

@@ -93,4 +93,16 @@ impl Format for X86_64 {
     fn is_canonical(va: VirtAddr) -> bool {
         crate::is_canonical_48(va)
     }
+
+    fn referenced(entry: u64) -> bool {
+        entry & ACCESSED != 0
+    }
+
+    fn with_referenced(entry: u64, on: bool) -> u64 {
+        if on {
+            entry | ACCESSED
+        } else {
+            entry & !ACCESSED
+        }
+    }
 }

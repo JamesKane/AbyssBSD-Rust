@@ -114,4 +114,16 @@ impl Format for Aarch64 {
         let top = va.get() >> 48;
         top == 0 || top == 0xffff
     }
+
+    fn referenced(entry: u64) -> bool {
+        entry & ACCESS_FLAG != 0
+    }
+
+    fn with_referenced(entry: u64, on: bool) -> u64 {
+        if on {
+            entry | ACCESS_FLAG
+        } else {
+            entry & !ACCESS_FLAG
+        }
+    }
 }
