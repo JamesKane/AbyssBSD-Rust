@@ -1,0 +1,94 @@
+# Swap and memory pressure (P11.3): audit and plan
+
+Status: audit written 2026-12-01, before any code. Reference: `sys/vm/vm_pageout.c`,
+`vm_pagequeue.h`, `swap_pager.c`, `vm_swapout.c`, `vm_fault.c` (`vm_waitpfault`), `vm_meter.c`,
+and `sys/kern/subr_vmem`-free paths (`vm_wait`, `vm_page_alloc` flags). Plan: [PHASE11.md](PHASE11.md) P11.3.
+
+## 1. What FreeBSD does
+
+- **Queues.** Each domain keeps active, inactive and laundry queues (plus unswappable and wired).
+  A page enters inactive when the active scan finds it unreferenced (`pmap_ts_referenced`), and
+  the inactive scan frees clean unreferenced pages, moves dirty ones to laundry, and promotes
+  referenced ones. The daemon runs one inactive pass towards `v_free_target`, and a second thread
+  (the laundry thread) writes the dirty queue out, paced by a shortfall and a background rate.
+- **Reverse mapping.** Every mapped page has `pv` entries; `pmap_remove_all`/`pmap_ts_referenced`
+  find and clear every mapping of a page without knowing its address spaces. That is what lets the
+  daemon take one page of a shared object away from every process at once.
+- **Swap pager.** An object of type default or swap holds its swapped pages in a radix tree of
+  `swblk` (32 slots each); a `vm_page`'s dirty data is written by `swp_pager_putpages` in clusters,
+  and `vm_fault` reads it back with the page-in cluster. Swap space is a blist per device;
+  `swapon` adds a device and `swapoff` pages everything back in. Reservations
+  (`swap_reserve`, `vm.overcommit`, `RLIMIT_SWAP`) are separate from allocation.
+- **Waiting.** `vm_page_alloc` failing makes `vm_wait` sleep for the daemon; `M_WAITOK` sleeps.
+  `vm_fault` waits (`vm_waitpfault`) and retries; it does not fail. When free memory and swap
+  are both gone, the daemon's OOM pass (`vm_pageout_oom`) kills the largest process.
+
+## 2. What AbyssBSD has
+
+| Piece | Here | Gap |
+|---|---|---|
+| Thresholds, allocation classes, wakeup | `sys/vm/src/pageout.rs`, as FreeBSD's formulas | none |
+| Page daemon | `kernel/src/mm/pageout.rs`: frees clean pages of pager (file) objects that nothing maps, oldest objects first, via `reclaim_clean` | Takes no anonymous page, no mapped page, no dirty page; no queues, no ageing |
+| Laundry | none; the syncer and writers write files back (`vfs::pagecache`, `Object::sync`) | Dirty file pages that must be written to free memory wait for the syncer's cadence |
+| Reverse mapping | **none.** A page table maps pfns of the objects that the space's entries reach; nothing records which spaces map an object, or a page. `Object` has a `backing` pointer and no list of its shadows | The central gap: the daemon cannot take a mapped page away |
+| Reference bits | not read | `pmap_ts_referenced` has no counterpart; hal exposes no accessed-bit operation |
+| Swap pager | none. `md` and `tmpfs` hold their data in kernel memory (compat-deviations: "no swap") | all of it |
+| Waiting for memory | none: the allocating thread reclaims clean file pages itself and fails (`ENOMEM`, `SIGBUS` with `BUS_OOMERR`, heap panic) when nothing is left | `vm_fault` fails where FreeBSD waits; the heap panics where `M_WAITOK` sleeps |
+| OOM | none | |
+| sysctls | `vm.swap_info`, `vm.swap_reserved` exist as empty or constant values (`kernel/src/vmmeter.rs`) | |
+| `RLIMIT_SWAP`, `swapon(2)`, `swapoff(2)`, `swapctl` | not enforced / absent | |
+
+A measured case: the P11.1 build never ran out of memory in a 16 GiB guest. In a 4 GiB guest the
+same build is expected to end in `SIGBUS` or an allocation failure, since its working set is
+mostly anonymous pages of `rustc` and the linker, which the daemon cannot take.
+
+## 3. The design decisions
+
+1. **Reverse mapping, at object level.** FreeBSD's per-page `pv` lists cost memory and ours has no
+   such structure to extend. Pages here belong to exactly one object, and a space maps a page only
+   through a map entry whose object chain reaches that object. So each object records the spaces
+   that hold it in an entry directly (a counted `Weak` list, maintained where entries gain or lose
+   an object: `map`, `fork`, shadowing, `unmap`, `collapse`), and each backing object records the
+   shadows over it (FreeBSD's `shadow_head`). Taking a page away walks the object and the shadows
+   that do not hold their own copy of that index, and for each space removes the page-table
+   entries in the entry's range (with a TLB shootdown by `loaded_cpus`). This needs the spaces' map
+   locks with `try_lock`, as the reclaimers already must not wait for a lock.
+2. **Referenced bits.** x86's accessed bit and arm64's access flag (`AF`, with hardware update
+   where FEAT_HAFDBS exists, else a fault) must be readable and clearable per mapping. hal gets
+   `test_and_clear_referenced`. Without it the daemon cannot tell hot from cold: it would take
+   the oldest page, which is wrong for a build's compiler.
+3. **Queues.** An active and an inactive queue per domain of page descriptors (an index into the
+   object's page map plus the object), a laundry queue behind them; the first scan moves
+   unreferenced active pages to inactive, the inactive scan frees clean ones and queues dirty
+   ones. Size is the object's page count, so the queue entries are a few words per page: watch
+   memory use (the P11.1 request audit applies: no allocation that grows with memory under a
+   lock).
+4. **Swap pager as a `Pager`.** Anonymous objects become swap-backed on their first pageout, as
+   FreeBSD's default pager converts to swap. It implements the existing `Pager` trait (`fill`,
+   `write_back`, `write_back_run`), so the object code that fills a page on fault, and the dirty
+   tracking already there, are reused. Swap blocks live in a per-object radix map of slot
+   numbers; the device side is a bitmap allocator over the `freebsd-swap` partitions, written
+   through the storage layer's `strategy`.
+5. **Faults wait.** `FaultError::OutOfMemory` today ends in `SIGBUS`. With a laundry the fault
+   waits for the daemon (a wait queue woken as pages free), retrying, and the signal is for
+   "nothing can be freed and no swap" only, which is the OOM kill's case.
+6. **Dump partitions.** A dump partition is also of type `freebsd-swap` (DUMP.md, ADR-0030;
+   designed, not built). `swapon` of a device the dump has claimed must refuse; and the machines'
+   disk rule holds: swap only on a partition of AbyssBSD's own disk, chosen by serial number. Who
+   builds the dump code is not recorded in the tree: **ask before adding the device interface.**
+
+## 4. Order
+
+1. hal: referenced-bit operations (x86_64, aarch64) with host-checkable page-table tests.
+2. Object-level reverse mapping, and the daemon taking clean mapped file pages with it (the
+   first behaviour change: no `SIGBUS` for want of clean unmapped pages). Tests in `sys/vm`.
+3. Queues and ageing; the laundry thread writing dirty file pages (replaces waiting for the
+   syncer under pressure).
+4. Swap space and the swap pager; anonymous pages swapped out and read back; pattern test.
+5. `swapon`/`swapoff`/`swapctl`, `vm.swap_info`, `swapinfo(8)`, `RLIMIT_SWAP`, reservations.
+6. Fault and heap waits; the OOM kill (`vm_pageout_oom` as written).
+7. `tmpfs` and `md` swap-backed.
+8. Exit: P11.1's build in a guest too small for it in RAM (if stock completes it); kyua
+   `sbin/swapon`, `sys/vm`; `fsck_ffs` clean.
+
+Each step ends with its tests and a guest run. Steps 1 and 2 change no interface a user can see.
