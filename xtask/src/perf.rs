@@ -938,6 +938,10 @@ pub(crate) fn cmd_ubench(mut args: Args) -> Result<()> {
         return Err("ubench --bhyve needs bhyve: run it on the build server".into());
     }
     for arch in arches {
+        let vmm = if bhyve { Vmm::Bhyve } else { Vmm::Qemu };
+        if crate::qemu::skip_test("ubench", vmm, arch) {
+            continue;
+        }
         let dir = util::root().join("build").join(arch.to_string());
         fs::create_dir_all(&dir)?;
         let bin = dir.join("ubench");

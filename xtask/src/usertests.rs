@@ -38,6 +38,10 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         return Err("freebsd-usertests needs the build server (mdconfig, the full base)".into());
     }
     for arch in arches {
+        // aarch64 has only QEMU (`run` picks bhyve for amd64).
+        if arch == Arch::Aarch64 && crate::qemu::skip_test("freebsd-usertests", Vmm::Qemu, arch) {
+            continue;
+        }
         run(arch, only.as_deref(), usb)?;
     }
     Ok(())

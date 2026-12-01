@@ -231,7 +231,10 @@ pub(crate) fn cmd_freebsd_multiuser(mut args: Args) -> Result<()> {
     for arch in arches {
         let (image, work) = crate::perf::freebsd_multiuser_image(arch)?;
         for vmm in [Vmm::Bhyve, Vmm::Qemu] {
-            if only.is_some_and(|o| o != vmm) || !vmm.available(arch) {
+            if only.is_some_and(|o| o != vmm)
+                || crate::qemu::skip_test("freebsd-multiuser ({arch})", vmm, arch)
+                || !vmm.available(arch)
+            {
                 continue;
             }
             let name = format!("freebsd-multiuser ({arch}, {vmm:?})");

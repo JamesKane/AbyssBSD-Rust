@@ -267,6 +267,24 @@ inside `tests/`.
 
 ## 4. Test pyramid
 
+**aarch64 has no tests in QEMU for now** (the user's decision, 2026-12-01), because of QEMU's
+device access race (§6, "QEMU 10.1 and 10.2"). It applies to every host and every QEMU version,
+the build server's 11.1.2 included, until QEMU's fix is taken. Every command that would test an
+aarch64 guest under QEMU says that it skipped, and succeeds: all the boot tier's `aarch64*`
+cases, `--tier stress`, `crash-test`, `pjdfstest`, `graphics`, `ubench`, and the aarch64 halves
+of `freebsd-multiuser`, `freebsd-net`, `freebsd-usertests` and `freebsd-diff`. Where this
+document says a test runs on both arches in QEMU, only amd64's runs. aarch64 keeps:
+
+- clippy for its loader and kernel (`check`);
+- a build of its loader and kernels, plain and `ktest`, in a boot tier run without `--case`
+  (clippy links nothing);
+- the host unit tests;
+- `cargo xtask run --arch aarch64`, which is not a test.
+
+**No automated test runs aarch64 code on an aarch64 machine meanwhile**, so a defect in it can
+pass every tier. To turn the tests back on, remove the aarch64 arm of `tests_off` in
+`xtask/src/qemu.rs`, this note, and the notes that point here.
+
 | Tier | What | Where | When |
 |---|---|---|---|
 | **Unit** | Pure crates (`lib/`, and those beside drivers): parsers, AML, collections, on-disk formats, TCP state machine, allocator algorithms | Host `cargo test`, plus Miri for `unsafe` crates | Every commit |
@@ -595,7 +613,8 @@ required):
 1. CI runs at milestone exits, not on every push: a full run takes about half an hour (the
    boot tier's cases side by side), too long to gate each change. Pushing a tag `exit/<milestone>` (`exit/u6`, `exit/p6`) to the server's bare
    repo (`~/abyss/repo.git`) triggers `tools/ci/post-receive`, which runs
-   `cargo xtask test --tier all` (unit tests, then boot tests on both arches in QEMU and bhyve)
+   `cargo xtask test --tier all` (unit tests, then boot tests in QEMU and bhyve; aarch64's are
+   off, §4)
    on the tagged commit in a persistent work tree, `~/abyss/ci-work`. Runs are serialized, and
    each one writes `~/abyss/ci/<time>-<milestone>-<rev>.log` ending in `PASS` or `FAIL`. A push
    to `main` only updates the repository. Between exits, a change runs the tests that cover it:
@@ -656,6 +675,8 @@ pipeline definition stays thin.
     address space mismatch); no report of this race was found. The forced test below ran 20 times
     on the build server's 11.1.2 (a FreeBSD host, where 10.2's rate was never measured): no
     external abort and no QEMU assertion in any run.
+  - **The tests it hits are off** (§4). "Rerun the case" is for a run made with them turned
+    back on.
   - In a forced test (a kernel changing the map continuously), 2 of 6 runs stopped on the
     `iotlb_to_section` assertion with a TCG thread per CPU, and it did not occur in 6 runs with
     `-accel tcg,thread=single`: too few to say that prevents it. The tiers do not use it.
@@ -668,7 +689,9 @@ pipeline definition stays thin.
   work), each just as `pcib1` and the function behind it were attaching; the case then passed 3
   times running. A register write of the controller's setup sent to another device, as above, would
   explain it without any QEMU check firing, but nothing shows that, and a defect in `nvme` is not
-  ruled out. QEMU's `pci_nvme_err_*` trace events should say why it set the status.
+  ruled out. QEMU's `pci_nvme_err_*` trace events should say why it set the status. It and the
+  lock test's failure were seen only under aarch64 in QEMU, so looking into either means turning
+  those tests on in a local tree.
 - A QEMU boot case that times out is paused and its log ends with every CPU's registers and its
   frame-pointer chain (`xtask: CPU#n at PC, returns to ...`), read through the monitor. Subtract
   the `slide` the loader logged and symbolize them with `llvm-addr2line -f -i -e` on the kernel

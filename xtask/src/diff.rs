@@ -241,6 +241,10 @@ pub(crate) fn cmd_freebsd_diff(mut args: Args) -> Result<()> {
         None => scenarios()?,
     };
     for arch in arches {
+        // aarch64 has only QEMU (amd64's runs are bhyve's).
+        if arch == Arch::Aarch64 && crate::qemu::skip_test("freebsd-diff", Vmm::Qemu, arch) {
+            continue;
+        }
         let (image, work) = crate::perf::freebsd_multiuser_image(arch)?;
         let dir = work.join(format!("diff-{arch}"));
         fs::create_dir_all(&dir)?;
