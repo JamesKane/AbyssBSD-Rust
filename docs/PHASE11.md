@@ -216,8 +216,8 @@ Found and **fixed** (`p11`):
   `pagecheck.c`.
 
 **Stock FreeBSD 15.1 as the oracle** (the same guest shape, 8 CPUs, 16 GiB, 32 GiB root with a
-1 GiB swap partition, the same tree, `rustup-init` and 1.99.0, `doas` for the crash tests; run
-2026-12-01 against `p11` at `f2b9450e` on AbyssBSD):
+1 GiB swap partition, the same tree, `rustup-init` and 1.99.0, `doas` for the crash tests; stock run
+2026-12-01):
 
 | Step | Stock 15.1 | AbyssBSD |
 |---|---|---|
@@ -228,8 +228,8 @@ Found and **fixed** (`p11`):
 | Free memory after `check`; page daemon shortfalls | 810 MiB; 17 | 936 MiB; 2 |
 | Build tree after | 16 GiB | 16 GiB |
 
-(AbyssBSD's times and counts are from its last full run, before the `fsync` change, which does
-not touch these paths.) Both pass, neither logs a problem, and AbyssBSD writes about 10% more
+(AbyssBSD's figures are from its last full run, on the write-back fix, before the `fsync` change
+and the merge of main; they are not rerun.) Both pass, neither logs a problem, and AbyssBSD writes about 10% more
 to the disk. Neither needed swap. P11.1's exit is met on amd64.
 
 Open:
