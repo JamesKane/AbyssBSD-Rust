@@ -201,24 +201,42 @@ Found and **fixed** (`p11`):
   again in one boot, in the same times (unit tier 286 groups), with nothing logged, `clean=1`
   and a clean `fsck_ffs -n`.
 
+- **`fsync` returned before the data was on the disk when it overlapped a `sync`, and a crash
+  then lost it** (since the write-back began, so in the Phase 10 kernel; reproduced 2026-12-01 on
+  both kernels): a 1,000 MiB file written through a mapping, a `sync` started, `fsync` called
+  0.3 s later. It returned at once, with 115 to 120 MB of 2.0 GiB on the disk (alone, it takes
+  5.4 s and waits for all of it). With the machine stopped as `fsync` returned, 931 to 948 MiB
+  of the file read back as zeros on stock FreeBSD (0 alone). FreeBSD's `fsync` waits for the
+  vnode lock, so it cannot return first. Now `fsync` and `msync` (`Object::sync_waiting`) write
+  what they can, then wait for every older walk to end; `sync(2)`, the throttle and write-back
+  out of space do not wait (a walk that runs out of space comes back into write-back, so waiting
+  there would wait for itself). The same test: `fsync` took 4.7 s, with 2,048,652 of 2,048,664
+  KiB on the disk, and the machine stopped as it returned lost 0 of 1,000 MiB. Host test
+  `a_walk_is_under_way_until_its_writes_are_done`; the guest reproducer is `fsyncrace.c` with
+  `pagecheck.c`.
+
+**Stock FreeBSD 15.1 as the oracle** (the same guest shape, 8 CPUs, 16 GiB, 32 GiB root with a
+1 GiB swap partition, the same tree, `rustup-init` and 1.99.0, `doas` for the crash tests; run
+2026-12-01 against `p11` at `f2b9450e` on AbyssBSD):
+
+| Step | Stock 15.1 | AbyssBSD |
+|---|---|---|
+| `build --arch all` | 2 min 57 s, 16 min 49 s user | 2 min 52 s, 16 min 5 s user |
+| `test --tier unit` | 2 min 31 s, 286 groups ok | 2 min 31 s, 286 groups ok |
+| `check` | 2 min 8 s | 2 min 2 s |
+| Written to the disk, all three | 22.9 GB | 25.1 GB |
+| Free memory after `check`; page daemon shortfalls | 810 MiB; 17 | 936 MiB; 2 |
+| Build tree after | 16 GiB | 16 GiB |
+
+(AbyssBSD's times and counts are from its last full run, before the `fsync` change, which does
+not touch these paths.) Both pass, neither logs a problem, and AbyssBSD writes about 10% more
+to the disk. Neither needed swap. P11.1's exit is met on amd64.
+
 Open:
 - **A `sync` that overlaps another does not wait for what the other has yet to write** (as
   before, when the first took the whole list). It logs `soft dependencies left` naming what is
   being written: three rounds of two overlapping `sync`s logged 2, 1 and 1 on the kernel before
-  this fix and on the one after. **`fsync` returns before the data is on the disk when it
-  overlaps a `sync`, and a crash then loses it** (reproduced 2026-12-01 on both kernels, so not
-  new): a 1,000 MiB file written through a mapping, a `sync` started, `fsync` called 0.3 s
-  later. It returned at once, with 115 to 120 MB of 2.0 GiB on the disk (alone, it takes 5.4 s
-  and waits for all of it). With the machine stopped as `fsync` returned, 931 to 948 MiB of
-  the file read back as zeros on stock FreeBSD (0 alone). FreeBSD's `fsync` waits for the vnode
-  lock, so it cannot return first. **Fixed:** `fsync` and `msync`
-  (`Object::sync_waiting`) write what they can, then wait for every older walk to end, as
-  `fsync` waits for the vnode lock; `sync(2)`, the throttle and write-back out of space do not
-  wait (a walk that runs out of space comes back into write-back, so waiting there would wait
-  for itself). On the fixed kernel the same test: `fsync` took 4.7 s, with 2,048,652 of
-  2,048,664 KiB on the disk, and the machine stopped as it returned lost 0 of 1,000 MiB.
-  Host test: `a_walk_is_under_way_until_its_writes_are_done`; the guest reproducer is
-  `fsyncrace.c` with `pagecheck.c`.
+  this fix and on the one after.
 - From reading the code: a page written again while a write-back writes it can be taken by a
   second one, and the first's older copy can land last (it copies before the pager locks the
   inode). Not reproduced.
