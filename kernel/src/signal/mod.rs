@@ -1619,6 +1619,18 @@ pub(crate) fn set_mask(t: &UserThread, mask: Sigset) -> Sigset {
 /// single-threads to exit, and `ERESTART` to exec, so this one gets to
 /// the boundary. `None` means sleep on: what interrupted it was blocked,
 /// ignored, or a stop (done here, in place).
+/// Whether the running thread's process has `SIGKILL` pending: a sleep that
+/// nothing else interrupts (one for memory) ends for it.
+pub(crate) fn killed_pending() -> bool {
+    UserThread::current().is_some_and(|t| {
+        t.process()
+            .signals
+            .lock()
+            .pending()
+            .has(abi::signal::SIGKILL)
+    })
+}
+
 pub(crate) fn interruption(s: &Sleepable) -> Option<Errno> {
     interrupted_by(s).0
 }

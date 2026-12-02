@@ -116,6 +116,7 @@ fn daemon(s: &Sleepable) {
     );
     let mut target_met = true;
     let mut aged_last = false;
+    let mut stuck = 0;
     let mut last_lowmem: Option<u64> = None;
     loop {
         // Cleared before the limits are looked at, so a waker that
@@ -180,6 +181,18 @@ fn daemon(s: &Sleepable) {
         // Pages aged this pass are freed by the next: no pause between.
         target_met = freed as u64 >= shortage || aged > 0;
         aged_last = aged > 0 && (freed as u64) < shortage;
+        // Nothing freed or aged, no swap left, and still short: the
+        // machine is out of memory (`vm_pageout_oom`'s test), after a few
+        // such passes in a row.
+        if freed == 0 && aged == 0 && t.severe(free_count()) && !swap_has_room() {
+            stuck += 1;
+            if stuck >= OOM_PASSES {
+                stuck = 0;
+                oom_kill();
+            }
+        } else {
+            stuck = 0;
+        }
         if (freed as u64) < shortage {
             PDSHORTFALLS.fetch_add(1, Ordering::Relaxed);
             if t.severe(free_count()) {
@@ -376,4 +389,59 @@ fn reclaim_anon(s: &Sleepable, want: usize) -> (usize, usize) {
         }
     }
     (freed, looked)
+}
+
+/// Passes in a row that find no memory and no swap before a process is
+/// killed.
+const OOM_PASSES: u32 = 4;
+
+/// Whether some swap device has a free slot.
+fn swap_has_room() -> bool {
+    let (total, used) = crate::swap::totals();
+    used < total
+}
+
+/// Kills the process using the most memory (`vm_pageout_oom`): resident
+/// pages and, as it has no way to count what it has on swap, only those. Not
+/// init, not a zombie, not a process with nothing mapped.
+fn oom_kill() {
+    use abi::signal::{SIGKILL, Siginfo, code::SI_KERNEL};
+    let range = addr::VirtAddr::new(0)..addr::VirtAddr::new(1 << 47);
+    let mut worst: Option<(u64, alloc::sync::Arc<crate::proc::Process>)> = None;
+    for p in crate::proc::all() {
+        if p.pid() <= crate::proc::INIT || p.is_zombie() {
+            continue;
+        }
+        let pages = p.space().resident(range.clone());
+        if pages > 0 && worst.as_ref().is_none_or(|(w, _)| pages > *w) {
+            worst = Some((pages, p));
+        }
+    }
+    let Some((pages, p)) = worst else {
+        return;
+    };
+    // The same victim again, while its death is on its way, is the same kill.
+    static LAST_PID: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
+    static LAST_AT: AtomicU64 = AtomicU64::new(0);
+    let now = crate::time::now_ns();
+    if LAST_PID.load(Ordering::Relaxed) == p.pid()
+        && now.saturating_sub(LAST_AT.load(Ordering::Relaxed)) < 3_000_000_000
+    {
+        return;
+    }
+    LAST_PID.store(p.pid(), Ordering::Relaxed);
+    LAST_AT.store(now, Ordering::Relaxed);
+    kprintln!(
+        "pid {} ({}), jid 0, uid {}: out of swap space; killed ({} pages resident)",
+        p.pid(),
+        p.with_comm(|c| alloc::string::String::from_utf8_lossy(c).into_owned()),
+        p.cred().ruid,
+        pages
+    );
+    let info = Siginfo {
+        si_signo: SIGKILL.cast_signed(),
+        si_code: SI_KERNEL,
+        ..Siginfo::default()
+    };
+    let _ = crate::signal::post(&p, info);
 }

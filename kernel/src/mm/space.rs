@@ -1243,11 +1243,18 @@ impl AddressSpace {
                 Err(e) => return Err(e),
             };
             debug_assert!(wait);
+            // A process the daemon has killed for want of memory is not to
+            // wait for what its own death gives back.
+            if crate::signal::killed_pending() {
+                return Err(FaultError::OutOfMemory);
+            }
             if super::pageout::wait_for_memory(s) {
                 idle = 0;
             } else {
                 idle += 1;
-                if idle >= 3 {
+                // Long enough for the daemon to decide the machine is out of
+                // memory and kill something, whose pages come back.
+                if idle >= 20 {
                     return Err(FaultError::OutOfMemory);
                 }
             }
@@ -1307,7 +1314,7 @@ impl AddressSpace {
                         idle = 0;
                     } else {
                         idle += 1;
-                        if idle >= 3 {
+                        if idle >= 20 {
                             return Err(FaultError::OutOfMemory);
                         }
                     }
