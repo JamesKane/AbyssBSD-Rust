@@ -312,8 +312,8 @@ Open:
   **The exit is met on x86_64 bhyve:** in a 2 GiB guest with a 4 GiB swap disk, `build --arch all` (3 min 16 s),
   the unit tier (3 min 48 s, 286 groups) and `check` (2 min 13 s) pass; stock 15.1 takes 8 min 40 s for the three.
   SWAP.md §5 and §6 record what the runs found (file data lost by a big write, a killed process waiting forever,
-  writers giving up early, a page left marked as paging, large heap blocks needing pages in a row). To do before
-  P11.3 closes: the boot tier and kyua `sys/vm`, `sbin/swapon` on this tree; Arm (only built, never run: its
+  writers giving up early, a page left marked as paging, large heap blocks needing pages in a row). The boot cases `x86_64` (ktest), `x86_64-lowmem`, `x86_64-shell` and `x86_64-bhyve-shell` pass on it. To do before
+  P11.3 closes: kyua `sys/vm`, `sbin/swapon` on this tree; Arm (only built, never run: its
   boot tests are off); a repeat run for flakiness. Not done: `RLIMIT_SWAP`, `md(4)` swap, swapping of shared memory,
   protection from the kill, Arm's referenced bit.
 
