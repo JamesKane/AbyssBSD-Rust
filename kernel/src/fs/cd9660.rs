@@ -325,9 +325,9 @@ impl Node for IsoNode {
 }
 
 impl vfs::RegularNode for IsoNode {
-    fn read(&self, _s: &Sleepable, offset: u64, uio: &mut dyn Uio) -> Result<usize, Errno> {
+    fn read(&self, s: &Sleepable, offset: u64, uio: &mut dyn Uio) -> Result<usize, Errno> {
         let object = self.object.as_ref().ok_or(Errno::EINVAL)?;
-        vfs::pagecache::read(object, self.ip.size, offset, uio)
+        vfs::pagecache::read(s, object, self.ip.size, offset, uio)
     }
 
     fn write(&mut self, _s: &Sleepable, _offset: u64, _uio: &mut dyn Uio) -> Result<usize, Errno> {

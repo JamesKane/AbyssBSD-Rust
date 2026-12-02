@@ -155,7 +155,7 @@ impl Shm {
         uio: &mut dyn Uio,
     ) -> Result<usize, Errno> {
         let size = self.st.lock(s).size;
-        vfs::pagecache::read(&self.object, size, offset, uio)
+        vfs::pagecache::read(s, &self.object, size, offset, uio)
     }
 
     /// Writes at `offset` (at the end if `append`), up to the end unless

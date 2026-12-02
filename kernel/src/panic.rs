@@ -45,6 +45,7 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     out!("cpuid = {}\n", hal::cpu_id().0);
     report_stop(stopped);
     backtrace(arch::backtrace::here());
+    crate::mm::zone_report();
     if !EXPECT_PANIC_RESET.load(Ordering::Relaxed) {
         out!("{}\n", ktest::FAIL_MARKER);
     }
@@ -130,6 +131,7 @@ fn nmi_report(report: &arch::TrapReport) {
     // CPUs idle is a lost wakeup or a lock cycle).
     if hal::cpu_id().0 == 0 {
         crate::mm::pageout::debug_state();
+        crate::mm::zone_report();
         for p in crate::proc::all() {
             p.each_thread(|ut| {
                 if let Some(t) = ut.sched() {

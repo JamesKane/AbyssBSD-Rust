@@ -450,11 +450,11 @@ fn usage(fs: &Shared, new: u64, old: u64) {
 }
 
 impl RegularNode for TmpNode {
-    fn read(&self, _s: &Sleepable, offset: u64, uio: &mut dyn Uio) -> Result<usize, Errno> {
+    fn read(&self, s: &Sleepable, offset: u64, uio: &mut dyn Uio) -> Result<usize, Errno> {
         let Data::Regular(object, size) = &self.data else {
             return Err(Errno::EINVAL);
         };
-        pagecache::read(object, *size, offset, uio)
+        pagecache::read(s, object, *size, offset, uio)
     }
 
     fn write(&mut self, s: &Sleepable, offset: u64, uio: &mut dyn Uio) -> Result<usize, Errno> {

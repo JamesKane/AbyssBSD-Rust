@@ -259,6 +259,27 @@ pub(crate) fn alloc_pages_for(order: Order, class: AllocClass) -> Option<PhysAdd
     })
 }
 
+/// What a panic or an NMI says of the two zones: free pages, and free
+/// blocks by order (where the allocator is not held).
+pub(crate) fn zone_report() {
+    let Some(phys) = PHYS.try_lock() else {
+        kprintln!("zones: allocator busy");
+        return;
+    };
+    let Some(a) = phys.as_ref() else {
+        return;
+    };
+    for (name, zone) in [("user", USER_ZONE), ("kernel", KERNEL_ZONE)] {
+        let st = a.domain_stats(zone);
+        kprintln!(
+            "zone {name}: {} of {} pages free, blocks by order {:?}",
+            st.free,
+            st.managed,
+            a.free_blocks(zone)
+        );
+    }
+}
+
 /// A block of `order` from the buddy allocator itself, for `class`.
 fn alloc_locked(order: Order, class: AllocClass) -> Option<PhysAddr> {
     let mut phys = PHYS.lock();

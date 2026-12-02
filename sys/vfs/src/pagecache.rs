@@ -173,12 +173,40 @@ pub fn room<T>(
     make_room(s, object, None, index, alloc)
 }
 
+/// `object.fill(index)`, waiting for the page daemon as a fault does when
+/// there is no page for it (FreeBSD's `vm_page_grab` with `VM_ALLOC_WAITOK`).
+fn fill_waiting(s: &Sleepable, object: &Object, index: PageIndex) -> Result<vm::Pfn, Errno> {
+    let mut idle = 0;
+    loop {
+        match object.fill(index) {
+            Ok(pfn) => return Ok(pfn),
+            Err(LookupError::OutOfMemory) => {
+                if wait_for_memory(s) {
+                    idle = 0;
+                } else {
+                    idle += 1;
+                    if idle >= WAITS {
+                        return Err(Errno::ENOMEM);
+                    }
+                }
+            }
+            Err(e) => return Err(errno(e)),
+        }
+    }
+}
+
 /// Zeros for holes.
 static ZEROS: [u8; PAGE_BYTES] = [0; PAGE_BYTES];
 
 /// Reads from `offset` into `uio`, up to the file's `size`; returns the
 /// bytes read (0 at or past the end).
-pub fn read(object: &Object, size: u64, offset: u64, uio: &mut dyn Uio) -> Result<usize, Errno> {
+pub fn read(
+    s: &Sleepable,
+    object: &Object,
+    size: u64,
+    offset: u64,
+    uio: &mut dyn Uio,
+) -> Result<usize, Errno> {
     let _io = object.io();
     let mut done = 0;
     let mut at = offset;
@@ -192,7 +220,7 @@ pub fn read(object: &Object, size: u64, offset: u64, uio: &mut dyn Uio) -> Resul
             Some(p) => Some(p),
             // A hole in an object with no pager: zeros, made by nobody.
             None if !object.has_pager() => None,
-            None => Some(object.fill(index).map_err(errno)?),
+            None => Some(fill_waiting(s, object, index)?),
         };
         let moved = match page {
             Some(pfn) => {
@@ -358,7 +386,11 @@ pub fn write_fresh(
         };
         let mut failed = None;
         let pfn = make_room(s, object, Some(&mut dirty), index, || match page(object) {
-            Ok(pfn) => Some(pfn),
+            Ok(pfn) => {
+                // An earlier try that found no memory is no failure now.
+                failed = None;
+                Some(pfn)
+            }
             Err(e) => {
                 failed = Some(e);
                 // Only a page that was not to be had is worth another try.

@@ -233,3 +233,29 @@ Each step ends with its tests and a guest run. Steps 1 and 2 change no interface
   10 s to 3 min 23 s every time since fix 1, `check` in 2 min 8 s (stock 2 min 2 s), the unit tier
   in 3 min 44 s (alone, passes), and the unit tier **still fails or hangs in some full runs**
   (see `docs/handoff` in memory `p11-3-handoff`, and the last paragraph of PHASE11.md P11.3).
+
+## 6. Second audit: what waits, and what is allocated, under write load (2026-12-02)
+
+The 2 GiB runs kept turning up one failure after another (SWAP.md §5), so this compares the
+whole path with FreeBSD's instead of mending the next symptom. FreeBSD references: `kern_malloc.c`,
+`vm_kern.c`, `vm_page.c`, `vfs_bio.c`, `vm_pageout.c`. Read against `kernel/src/mm`, `sys/vfs/src/pagecache.rs`,
+`sys/vm/src/object.rs`, `sys/storage/src/disk.rs`.
+
+| | FreeBSD | AbyssBSD now | Verdict |
+|---|---|---|---|
+| A thread that finds no page | `vm_wait_doms` sleeps with **no timeout and no give-up** on `vm_min_domains`, until the free count is above the minimum again; `M_WAITOK` and `VM_ALLOC_WAITOK` never fail. The only exit is the out-of-memory kill (`vm_pageout_oom`) | Each caller has its own bounded loop (20 passes, 3 passes, none at all): `ENOMEM` and a panic are the way out. Found: `pread` (`fill` out of memory returned at once: now `fill_waiting`), the UFS new-block pages, `exec`, the partial-page branch of `write_fresh` (a retry that succeeded still failed: `failed` kept the first error) | **Wrong.** One wait, as FreeBSD's: sleep on the free count, no counter; the OOM kill is the exit. Replace the per-caller counters |
+| Throttling a writer | `bwillwrite` sleeps while `buf_dirty_count_severe` (dirty buffers over `hidirtybuffers`), woken by `buf_daemon`; no give-up | Sync at the end of a call over a dirty limit; a hold-back under `v_free_min` (`tight`) | Same idea, weaker: should sleep on the dirty count, woken by write completion |
+| Large allocations | `malloc` zones to 64 KiB (`KMEM_ZMAX`), larger through `kmem_malloc`: single pages mapped into kernel virtual memory (`vm_kern.c` `kmem_malloc_domain`), **no physically contiguous block** | Every allocation over 4096 bytes is one buddy block of pages in a row; failure panics (`handle_alloc_error`) | **Different, and the cause of the panics** (48 KiB to 508 KiB requests failing with free memory). Fix: a `kmem` arena (see below) |
+| I/O data | Done on the pages themselves (`vm_page`s in a `buf`, `vfs_bio` maps them) | Mostly lent (`start_sync`, `fill_fresh`), but `Disk::write_parts`, `start_read_parts`, `finish_reads`, and the cluster fallback of `page_or_fill` copy into a heap `Vec` of the run's size | Use the lent paths; shrink the run when a buffer is not to be had (the fallback asks for a *bigger* buffer than the pages it could not get) |
+| Reclaim | Inactive queue, laundry thread, page clustering; the daemon scans by queue order | Per-object scans (clean pages), then mapped pages by two looks, laundry by object | Fine for now; see the aging notes (§5) |
+
+What this says to build, in order:
+1. One wait for memory (`vm_wait`'s): every sleepable allocation of a page waits on one queue until free memory is
+   above the first mark; no idle counters. Callers that hold locks the daemon needs keep a bounded wait (as
+   `M_NOWAIT` callers do), and report failure, never panic.
+2. The data-sized heap buffers of the I/O paths go, or become fallible.
+3. A `kmem` arena for heap blocks above the largest class, only if (1) and (2) leave the zone report
+   (`zone user/kernel: ... blocks by order` in a panic or NMI dump) showing free pages with no blocks of the order wanted.
+   Before it: trace how an `IoBuf::Owned(Vec<u8>)` pointer becomes a device address (virtio-blk, nvme) — a heap
+   that is not in the direct map breaks any driver that does arithmetic on it — and make `dealloc` of a mapped
+   block deferred (no shootdown with interrupts off, no `Vec` push while the kernel map is locked).

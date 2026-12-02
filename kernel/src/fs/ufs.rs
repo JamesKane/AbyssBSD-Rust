@@ -1841,7 +1841,7 @@ impl vfs::RegularNode for UfsNode {
     fn read(&self, s: &Sleepable, offset: u64, uio: &mut dyn Uio) -> Result<usize, Errno> {
         let object = self.object.as_ref().ok_or(Errno::EINVAL)?;
         let size = self.cell.lock(s).ip.size;
-        vfs::pagecache::read(object, size, offset, uio)
+        vfs::pagecache::read(s, object, size, offset, uio)
     }
 
     fn write(&mut self, s: &Sleepable, offset: u64, uio: &mut dyn Uio) -> Result<usize, Errno> {

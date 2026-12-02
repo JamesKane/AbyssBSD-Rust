@@ -821,7 +821,7 @@ impl vfs::RegularNode for MsdosNode {
     fn read(&self, s: &Sleepable, offset: u64, uio: &mut dyn Uio) -> Result<usize, Errno> {
         let object = self.object.as_ref().ok_or(Errno::EINVAL)?;
         let size = u64::from(self.cell.state.lock(s).entry.size);
-        vfs::pagecache::read(object, size, offset, uio)
+        vfs::pagecache::read(s, object, size, offset, uio)
     }
 
     fn write(&mut self, s: &Sleepable, offset: u64, uio: &mut dyn Uio) -> Result<usize, Errno> {

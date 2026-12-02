@@ -315,6 +315,7 @@ fn send(
                             // Pages with no fixed place: a copy.
                             let mut b = alloc::vec![0; len];
                             vfs::pagecache::read(
+                                s,
                                 &src.object,
                                 size,
                                 at,
@@ -338,6 +339,7 @@ fn send(
                 b.resize(b.len() + n, 0);
                 let at = b.len() - n;
                 let got = vfs::pagecache::read(
+                    s,
                     &src.object,
                     size,
                     off,
