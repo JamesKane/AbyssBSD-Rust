@@ -184,3 +184,20 @@ Each step ends with its tests and a guest run. Steps 1 and 2 change no interface
   the same hash, 460 MB of swap used while it was there, none after `rm`. **Not done:** `md(4)`
   swap disks (`mdconfig -t swap`) stay in kernel memory; POSIX and System V shared memory are not
   swapped (they stay opt-in until each is checked for kernel pointers into its pages).
+- **The exit test (2026-12-02), not met yet.** Stock FreeBSD 15.1 builds the tree (`build --arch
+  all`, the unit tier, `check`) in a 2 GiB guest with a 4 GiB swap disk, all three passing in 8 min
+  40 s and using 14 MB of swap, so it is the page cache and the daemon's work, not swap, that
+  the tree needs there. The same run on AbyssBSD has found, one at a time (each fixed): the daemon
+  allocating a 128 KiB write buffer with no memory (now made once at start); the swap write
+  copying a block of its own (one page at a time when free memory is under `v_free_min`); the
+  heap retrying forever when free pages were many but scattered (only a pass that frees pages
+  counts as progress now); and a page-table lock held through a whole address space's scan
+  (taken per page). It also showed that **heap blocks of pages in a row fail once pages for objects
+  have been freed at random** (a 64 KiB request with 566 MB free): memory is now split in two
+  zones, as domains of the buddy allocator: an eighth of RAM (at least 32 MiB) for the
+  kernel's blocks, where object pages do not go, and the rest for object pages. **Open, and first
+  next:** with those, `build --arch all` in the 2 GiB guest ends with object files (`.rcgu.o`) the
+  linker calls `unknown file type`, and the unit tier's linker fails too: file data is wrong
+  somewhere between rustc writing it and the linker reading it, with swap on. Whether it is
+  the file-page eviction, the writer freeing its own pages, the laundry, or swap, is not
+  yet known: the bisect (the same build with no swap) was lost to a dropped connection.

@@ -89,8 +89,10 @@ pub(crate) fn wait_for_heap() -> bool {
     }
     // SAFETY: a thread with interrupts and preemption enabled may sleep.
     let s = unsafe { Sleepable::assume() };
+    // A block of pages in a row is what the heap wants, and pages free but
+    // scattered do not make one: only a pass that frees pages is progress.
     for _ in 0..3 {
-        if wait_for_memory(&s) {
+        if pass(&s) {
             return true;
         }
     }
@@ -116,6 +118,9 @@ fn daemon(s: &Sleepable) {
     );
     let mut target_met = true;
     let mut aged_last = false;
+    // The write buffer for swapping, made now, while memory is to be had:
+    // the daemon is what makes it when it is not.
+    let mut swap_buf = alloc::vec![0u8; SWAP_RUN * 4096];
     let mut stuck = 0;
     let mut last_lowmem: Option<u64> = None;
     loop {
@@ -172,7 +177,7 @@ fn daemon(s: &Sleepable) {
         }
         if freed < want {
             // Anonymous memory goes to the swap devices, if there are any.
-            let (out, looked) = reclaim_anon(s, want - freed);
+            let (out, looked) = reclaim_anon(s, want - freed, &mut swap_buf);
             PDPAGES.fetch_add(looked as u64, Ordering::Relaxed);
             DFREE.fetch_add(out as u64, Ordering::Relaxed);
             freed += out;
@@ -221,11 +226,16 @@ fn finish_pass() {
 /// hold. Returns whether the pass freed any page; `false` after a few of
 /// those means nothing more can be freed.
 pub(crate) fn wait_for_memory(s: &Sleepable) -> bool {
+    pass(s) || !needed()
+}
+
+/// Wakes the daemon and waits for one pass; whether it freed any page.
+fn pass(s: &Sleepable) -> bool {
     let freed = DFREE.load(Ordering::Relaxed);
     let pass = PASSES.load(Ordering::SeqCst);
     wakeup();
     crate::time::wait_timeout(s, &DONE, || PASSES.load(Ordering::SeqCst) != pass, WAIT_NS);
-    DFREE.load(Ordering::Relaxed) != freed || !needed()
+    DFREE.load(Ordering::Relaxed) != freed
 }
 
 /// The longest a thread waits for one pass.
@@ -293,7 +303,7 @@ fn reclaim_mapped(s: &Sleepable, want: usize) -> (usize, usize) {
 }
 
 /// Pages written to swap in one transfer.
-const SWAP_RUN: usize = 32;
+const SWAP_RUN: usize = 16;
 
 /// Batches of aged pages a pass looks at, and of fresh pages it ages.
 const AGED_BATCHES: usize = 64;
@@ -305,7 +315,7 @@ const FRESH_BATCHES: usize = 128;
 /// used ones stay; pages not yet aged have their referenced bits cleared
 /// now. Returns how many it freed and how many it looked at. Nothing with
 /// no swap device with a free slot.
-fn reclaim_anon(s: &Sleepable, want: usize) -> (usize, usize) {
+fn reclaim_anon(s: &Sleepable, want: usize, bytes: &mut [u8]) -> (usize, usize) {
     use super::space::AddressSpace;
     use vm::object::Pick;
     if crate::swap::devices() == 0 {
@@ -333,8 +343,15 @@ fn reclaim_anon(s: &Sleepable, want: usize) -> (usize, usize) {
         AddressSpace::revoke_all(s, &cold);
         // In runs, each written in one transfer to slots in a row
         // (`swp_pager_putpages` clusters the same way).
-        let mut bytes = alloc::vec![0u8; SWAP_RUN * 4096];
-        for run in cold.chunks(SWAP_RUN) {
+        // Short of memory, one page at a time: the disk layer copies a
+        // transfer into a block of its own, which a heap with no memory to
+        // spare cannot give in one piece.
+        let run_len = if super::thresholds().below_min(super::free_count()) {
+            1
+        } else {
+            SWAP_RUN
+        };
+        for run in cold.chunks(run_len) {
             let (slot, n) = match vm::object::swap_slot_run(run.len()) {
                 Some(slot) => (slot, run.len()),
                 None => match vm::object::swap_slot() {

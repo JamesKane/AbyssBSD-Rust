@@ -215,7 +215,7 @@ pub(crate) fn free_count() -> u64 {
 
 /// Records `a`'s free pages in [`FREE`]; the caller holds [`PHYS`].
 fn publish(a: &PhysAllocator<'_>) {
-    FREE.store(a.stats().free, Ordering::Relaxed);
+    FREE.store(a.domain_stats(USER_ZONE).free, Ordering::Relaxed);
 }
 
 /// Allocates a block of `order` from the buddy allocator for the kernel
@@ -244,11 +244,11 @@ pub(crate) fn alloc_pages_for(order: Order, class: AllocClass) -> Option<PhysAdd
             // `vm_page_zone_import`'s: below the reserve the cache stays
             // empty, and the kernel takes its pages one at a time.
             let t = thresholds();
-            m.refill_above(a, DomainId(0), t.floor(AllocClass::Normal));
+            m.refill_above(a, USER_ZONE, t.floor(AllocClass::Normal));
             if m.is_empty() {
                 let page = t
-                    .allows(a.stats().free, class, 1)
-                    .then(|| a.alloc(Order::ZERO, DomainId(0)))
+                    .allows(a.domain_stats(USER_ZONE).free, class, 1)
+                    .then(|| a.alloc_only(Order::ZERO, USER_ZONE))
                     .flatten();
                 publish(a);
                 return page.map(Pfn::addr);
@@ -263,10 +263,16 @@ pub(crate) fn alloc_pages_for(order: Order, class: AllocClass) -> Option<PhysAdd
 fn alloc_locked(order: Order, class: AllocClass) -> Option<PhysAddr> {
     let mut phys = PHYS.lock();
     let a = phys.as_mut()?;
-    if !thresholds().allows(a.stats().free, class, order.pages()) {
-        return None;
-    }
-    let page = a.alloc(order, DomainId(0));
+    // The kernel's blocks come from the kernel zone, where nothing else
+    // splits them (a heap block needs its pages in a row); pages for
+    // objects come from the user zone alone, below the reserve for the class.
+    let user_ok = thresholds().allows(a.domain_stats(USER_ZONE).free, class, order.pages());
+    let page = if class == AllocClass::Normal {
+        user_ok.then(|| a.alloc_only(order, USER_ZONE)).flatten()
+    } else {
+        a.alloc_only(order, KERNEL_ZONE)
+            .or_else(|| user_ok.then(|| a.alloc_only(order, USER_ZONE)).flatten())
+    };
     publish(a);
     page.map(Pfn::addr)
 }
@@ -281,10 +287,16 @@ pub(crate) fn alloc_single_pages_block(order: Order) -> Option<PhysAddr> {
     }
     let mut phys = PHYS.lock();
     let a = phys.as_mut()?;
-    if !thresholds().allows(a.stats().free, AllocClass::Normal, order.pages()) {
+    if !thresholds().allows(
+        a.domain_stats(USER_ZONE).free,
+        AllocClass::Normal,
+        order.pages(),
+    ) {
         return None;
     }
-    let page = a.alloc_block_as_pages(order, DomainId(0));
+    let page = a
+        .alloc_only(order, USER_ZONE)
+        .map(|pfn| a.make_single_pages(pfn, order));
     publish(a);
     page.map(Pfn::addr)
 }
@@ -513,6 +525,14 @@ pub(crate) fn init(info: &BootInfo) -> Tables {
     }
 }
 
+/// The domain of pages for objects (`vm_phys` domains, here zones): most of
+/// RAM, where single pages come from and go to.
+const USER_ZONE: DomainId = DomainId(0);
+/// The domain of the kernel's blocks of pages in a row, which nothing takes
+/// single pages from, so that they stay whole: an eighth of RAM (at least
+/// 32 MiB), at the low end of the first range that holds it.
+const KERNEL_ZONE: DomainId = DomainId(1);
+
 /// Builds the buddy allocator over all RAM above [`LOW_RESERVE`] and hands
 /// it every free frame the boot allocator has not used.
 fn init_phys(map: &[MemoryRegion]) {
@@ -538,6 +558,27 @@ fn init_phys(map: &[MemoryRegion]) {
             domain: DomainId(0),
         };
         n += 1;
+    }
+    // The kernel zone, cut from the low end of the first range with room
+    // for it and as much again.
+    let total: u64 = segs[..n].iter().map(Segment::pages).sum();
+    let zone = (total / 8).clamp(8192, total / 4).next_multiple_of(4096);
+    if let Some(i) = segs[..n].iter().position(|s| s.pages() >= 2 * zone)
+        && n < segs.len()
+    {
+        segs.copy_within(i..n, i + 1);
+        n += 1;
+        let whole = segs[i];
+        segs[i] = Segment {
+            start: whole.start,
+            end: whole.start.add(zone),
+            domain: KERNEL_ZONE,
+        };
+        segs[i + 1] = Segment {
+            start: whole.start.add(zone),
+            end: whole.end,
+            domain: USER_ZONE,
+        };
     }
     let segs = &segs[..n];
     let entries = phys::pages_needed(segs);
@@ -581,7 +622,8 @@ fn init_phys(map: &[MemoryRegion]) {
         (stats.free * 4096) >> 20,
         array_pages * 4
     );
-    let _ = THRESHOLDS.set(Thresholds::new(stats.managed, stats.free));
+    let user = alloc.domain_stats(USER_ZONE);
+    let _ = THRESHOLDS.set(Thresholds::new(user.managed, user.free));
     publish(&alloc);
     *PHYS.lock() = Some(alloc);
 }

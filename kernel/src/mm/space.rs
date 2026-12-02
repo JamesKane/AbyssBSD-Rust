@@ -698,7 +698,7 @@ impl AddressSpace {
     /// `victims` is in [`Self::order_victims`]'s order.
     pub(crate) fn revoke_all(s: &Sleepable, victims: &[vm::object::Evicted]) {
         for space in Self::live_spaces() {
-            space.each_mapping(s, victims, |tables, va, v| {
+            space.each_mapping(s, victims, |tables, va, _, v| {
                 if tables
                     .translate(&mut Frames, va)
                     .is_some_and(|t| t.pa == v.pfn.addr())
@@ -723,11 +723,8 @@ impl AddressSpace {
     pub(crate) fn age_all(s: &Sleepable, victims: &[vm::object::Evicted]) -> alloc::vec::Vec<bool> {
         let mut hot = alloc::vec![false; victims.len()];
         for space in Self::live_spaces() {
-            space.each_mapping(s, victims, |tables, va, v| {
-                let i = victims
-                    .iter()
-                    .position(|w| core::ptr::eq(w, v))
-                    .unwrap_or(0);
+            space.each_mapping(s, victims, |tables, va, i, v| {
+                let _ = v;
                 // A wired page stays (`mlock`): taken as in use.
                 if space.wiring.load(Ordering::Relaxed)
                     && space
@@ -763,11 +760,10 @@ impl AddressSpace {
         &self,
         s: &Sleepable,
         victims: &[vm::object::Evicted],
-        mut f: impl FnMut(&mut PageTable<Format>, VirtAddr, &vm::object::Evicted) -> bool,
+        mut f: impl FnMut(&mut PageTable<Format>, VirtAddr, usize, &vm::object::Evicted) -> bool,
     ) {
         let mut gone: alloc::vec::Vec<VirtAddr> = alloc::vec::Vec::new();
         let map = self.map.lock(s);
-        let mut tables = self.tables.lock();
         for e in map.entries() {
             let Some(top) = e.object() else {
                 continue;
@@ -782,9 +778,11 @@ impl AddressSpace {
             loop {
                 let key = Arc::as_ptr(&object) as usize;
                 let lo = victims.partition_point(|v| (Arc::as_ptr(&v.object) as usize) < key);
-                for v in victims[lo..]
+                for (i, v) in victims
                     .iter()
-                    .take_while(|v| Arc::as_ptr(&v.object) as usize == key)
+                    .enumerate()
+                    .skip(lo)
+                    .take_while(|(_, v)| Arc::as_ptr(&v.object) as usize == key)
                 {
                     let Some(top_index) = v.index.checked_sub(below) else {
                         continue;
@@ -793,7 +791,9 @@ impl AddressSpace {
                         continue;
                     }
                     let va = VirtAddr::new(range.start.get() + (top_index - first) * PAGE_SIZE);
-                    if f(&mut tables, va, v) {
+                    // The tables' lock only for this page: other CPUs take it
+                    // to switch to this space.
+                    if f(&mut self.tables.lock(), va, i, v) {
                         gone.push(va);
                     }
                 }
@@ -806,7 +806,6 @@ impl AddressSpace {
                 }
             }
         }
-        drop(tables);
         // Flushed with the map locked, as `unmap` does.
         for chunk in gone.chunks(64) {
             self.flush_pages(chunk);

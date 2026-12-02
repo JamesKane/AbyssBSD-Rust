@@ -351,13 +351,21 @@ impl<'a> PhysAllocator<'a> {
     /// owner takes apart as it likes. Returns the first frame.
     pub fn alloc_block_as_pages(&mut self, order: Order, domain: DomainId) -> Option<Pfn> {
         let pfn = self.alloc(order, domain)?;
-        let s = self.segment_of(pfn)?;
-        let base = self.index_in(s, pfn);
-        for k in 0..usize::try_from(order.pages()).unwrap_or(0) {
-            self.pages[base + k].state = PageState::Allocated;
-            self.pages[base + k].order = 0;
+        Some(self.make_single_pages(pfn, order))
+    }
+
+    /// Makes the allocated block of `order` at `pfn` single allocated pages
+    /// (each freed alone, at order 0), as
+    /// [`PhysAllocator::alloc_block_as_pages`] does.
+    pub fn make_single_pages(&mut self, pfn: Pfn, order: Order) -> Pfn {
+        if let Some(s) = self.segment_of(pfn) {
+            let base = self.index_in(s, pfn);
+            for k in 0..usize::try_from(order.pages()).unwrap_or(0) {
+                self.pages[base + k].state = PageState::Allocated;
+                self.pages[base + k].order = 0;
+            }
         }
-        Some(pfn)
+        pfn
     }
 
     /// Allocates a block of `order` lying wholly below frame `limit` (for
@@ -365,7 +373,8 @@ impl<'a> PhysAllocator<'a> {
     /// [`PhysAllocator::alloc`]: it searches the free lists.
     pub fn alloc_below(&mut self, order: Order, limit: Pfn) -> Option<Pfn> {
         let n = self.ndomains.max(1);
-        (0..n).find_map(|d| {
+        // The last domain first: a kernel zone, if there is one.
+        (0..n).rev().find_map(|d| {
             self.alloc_in_where(order, d, |p| p.0.saturating_add(order.pages()) <= limit.0)
         })
     }
@@ -496,6 +505,30 @@ impl<'a> PhysAllocator<'a> {
             i += n;
         }
         Ok(())
+    }
+
+    /// Frame counts of one domain.
+    #[must_use]
+    pub fn domain_stats(&self, domain: DomainId) -> Stats {
+        self.domains
+            .get(domain.index())
+            .map_or(Stats::default(), |d| Stats {
+                managed: d.managed_pages,
+                free: d.free_pages,
+            })
+    }
+
+    /// [`PhysAllocator::alloc`] from `domain` alone, with no fallback.
+    pub fn alloc_only(&mut self, order: Order, domain: DomainId) -> Option<Pfn> {
+        self.alloc_in(order, domain.index())
+    }
+
+    /// [`PhysAllocator::alloc_run`] from `domain` alone.
+    pub fn alloc_run_only(&mut self, domain: DomainId, want: usize) -> Option<(Pfn, usize)> {
+        if want == 0 {
+            return None;
+        }
+        self.alloc_run_in(domain.index(), want)
     }
 
     /// Frame counts over all domains.
@@ -652,13 +685,13 @@ impl PageMagazine {
         domain: DomainId,
         floor: u64,
     ) -> usize {
-        let room = a.stats().free.saturating_sub(floor);
+        let room = a.domain_stats(domain).free.saturating_sub(floor);
         let want = Self::BATCH
             .min(Self::CAPACITY - self.len)
             .min(usize::try_from(room).unwrap_or(usize::MAX));
         let mut got = 0;
         while got < want {
-            let Some((first, n)) = a.alloc_run(domain, want - got) else {
+            let Some((first, n)) = a.alloc_run_only(domain, want - got) else {
                 break;
             };
             for k in 0..n {

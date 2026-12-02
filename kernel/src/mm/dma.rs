@@ -33,7 +33,7 @@ unsafe impl DmaMemory for KernelDma {
         let mut phys = PHYS.lock();
         let phys = phys.as_mut()?;
         let pfn = if below >= top_of_ram_locked(phys) {
-            phys.alloc(order, vm::phys::DomainId(0))
+            phys.alloc(order, vm::phys::DomainId(1))
         } else {
             phys.alloc_below(order, Pfn::containing(PhysAddr::new(below)))
         };
