@@ -517,6 +517,18 @@ impl super::SwapSpace for Memory {
     }
 }
 
+/// Installs `mem` as the swap space for one test. The swap space is one for
+/// the whole program, so the tests that use it run one at a time: the guard
+/// is held to the test's end. (Two at once sent slots to each other's space.)
+fn swap_space_for_test(mem: &'static Memory) -> std::sync::MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    super::set_swap_space(mem);
+    guard
+}
+
 /// Swaps out what `pick_anon` lists for `o`, as the page daemon does.
 fn swap_out(mem: &'static Memory, o: &Arc<Object>) -> usize {
     use super::{Pick, swap_out_done};
@@ -540,7 +552,7 @@ fn swap_out(mem: &'static Memory, o: &Arc<Object>) -> usize {
 #[test]
 fn anonymous_pages_swap_out_and_come_back() {
     let mem = Memory::leak();
-    super::set_swap_space(mem);
+    let _one = swap_space_for_test(mem);
     let o = Object::process_anonymous(mem);
     for i in 0..4 {
         let pfn = o.page_for_write(i).unwrap();
@@ -578,7 +590,7 @@ fn anonymous_pages_swap_out_and_come_back() {
 #[test]
 fn a_swapped_copy_hides_the_page_below() {
     let mem = Memory::leak();
-    super::set_swap_space(mem);
+    let _one = swap_space_for_test(mem);
     let below = Object::process_anonymous(mem);
     below.page_for_write(0).unwrap();
     let shadow = Object::shadow(Arc::clone(&below), 0);
