@@ -1009,12 +1009,19 @@ fn mount_opts(s: &Sleepable, opts: &[MountOption], flags: u64) -> SysResult {
                 abi::mount::MNT_SOFTDEP
             } else {
                 0
+            } | if fs.journaled() {
+                abi::mount::MNT_SUJ
+            } else {
+                0
             };
             vfs::Mount::new(
                 vfs::MountInfo {
                     type_name: "ufs",
                     flags: abi::mount::MNT_LOCAL
-                        | (flags & !(abi::mount::MNT_SOFTDEP | abi::mount::MNT_ACLS))
+                        | (flags
+                            & !(abi::mount::MNT_SOFTDEP
+                                | abi::mount::MNT_SUJ
+                                | abi::mount::MNT_ACLS))
                         | softdep
                         | acls,
                     from: from.strip_suffix(b"\0").unwrap_or(from).to_vec(),
@@ -1216,9 +1223,10 @@ fn cd9660_opts(opts: &[MountOption]) -> cd9660::Options {
 /// read-only or read-write (FreeBSD's `vfs_domount_update`), after
 /// reading its metadata from the disk again first with `MNT_RELOAD`,
 /// which only a read-only mount takes (fsck repaired it under the mount).
-/// Soft updates show (`MNT_SOFTDEP`) only while a UFS mount is read-write.
+/// Soft updates show (`MNT_SOFTDEP`), and their journal (`MNT_SUJ`), only
+/// while a UFS mount is read-write.
 fn update(s: &Sleepable, v: &Arc<vfs::Vnode>, fstype: &[u8], flags: u64, force: bool) -> SysResult {
-    use abi::mount::{MNT_RDONLY, MNT_RELOAD, MNT_SOFTDEP};
+    use abi::mount::{MNT_RDONLY, MNT_RELOAD, MNT_SOFTDEP, MNT_SUJ};
     if !v.is_mount_root() {
         return Err(Errno::EINVAL);
     }
@@ -1234,8 +1242,9 @@ fn update(s: &Sleepable, v: &Arc<vfs::Vnode>, fstype: &[u8], flags: u64, force: 
     }
     m.update(s, MNT_RDONLY | abi::mount::MNT_UPDATEMASK, flags, force)?;
     if let Some(fs) = m.fs().as_any().downcast_ref::<crate::fs::ufs::UfsFs>() {
-        let softdep = if fs.soft_updates() { MNT_SOFTDEP } else { 0 };
-        m.update(s, MNT_SOFTDEP, softdep, false)?;
+        let softdep = if fs.soft_updates() { MNT_SOFTDEP } else { 0 }
+            | if fs.journaled() { MNT_SUJ } else { 0 };
+        m.update(s, MNT_SOFTDEP | MNT_SUJ, softdep, false)?;
     }
     Ok(0)
 }

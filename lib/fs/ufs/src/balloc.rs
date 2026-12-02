@@ -67,7 +67,16 @@ impl<B: BlockIo> Ufs<B> {
     pub fn write_inode(&self, cx: &B::Cx, ino: u32, ip: &Inode, mode: Mode) -> Result<(), Error> {
         let sb = &self.sb;
         let (block, within) = sb.inode_location(ino);
-        let bytes = ip.encode(sb);
+        let bytes = match self.journal_stamp(ino) {
+            // The journal's file, whoever writes it, says which mount's
+            // records it holds.
+            Some(modrev) => {
+                let mut ip = ip.clone();
+                ip.raw[crate::journal::MODREV].copy_from_slice(&modrev.to_le_bytes());
+                ip.encode(sb)
+            }
+            None => ip.encode(sb),
+        };
         self.io
             .modify(cx, block, idx(sb.bsize), Fill::Read, mode, &mut |b| {
                 b[within..within + crate::inode::SIZE].copy_from_slice(&bytes);
@@ -146,18 +155,20 @@ impl<B: BlockIo> Ufs<B> {
 
     /// A new indirect block, zeroed (on the disk now, before anything
     /// points to it; with soft updates, the pointers to it wait).
+    #[allow(clippy::too_many_arguments)]
     fn new_indirect(
         &self,
         cx: &B::Cx,
         sum: &mut Summary,
         ino: u32,
         ip: &mut Inode,
+        lbn: i64,
         pref: u64,
         reserve: Reserve,
     ) -> Result<u64, Error> {
         let sb = &self.sb;
         let bsize = u64::from(sb.bsize);
-        let nb = self.alloc(cx, sum, ino, pref, bsize, reserve)?;
+        let nb = self.alloc(cx, sum, ino, lbn, pref, bsize, reserve)?;
         ip.blocks += bsize / DEV_BSIZE;
         let at = nb * u64::from(sb.fsize);
         self.io.modify(
@@ -174,6 +185,19 @@ impl<B: BlockIo> Ufs<B> {
             },
         )?;
         Ok(nb)
+    }
+
+    /// The first file block the indirect blocks of `level` (0 single)
+    /// map.
+    pub(crate) fn indir_first(&self, level: usize) -> u64 {
+        let nindir = u64::from(self.sb.nindir);
+        let mut first = NDADDR;
+        let mut span = nindir;
+        for _ in 0..level {
+            first += span;
+            span = span.saturating_mul(nindir);
+        }
+        first
     }
 
     /// Zeroes `len` bytes of new space at byte `at` on the disk.
@@ -261,6 +285,7 @@ impl<B: BlockIo> Ufs<B> {
         mut new_space: Option<&mut NewSpace>,
     ) -> Result<u64, Error> {
         let sb = &self.sb;
+        let _op = self.op(cx);
         // The caller's memory takes over grown and moved fragments.
         let carried = new_space.is_some() && !metadata;
         let bsize = u64::from(sb.bsize);
@@ -283,7 +308,17 @@ impl<B: BlockIo> Ufs<B> {
                 let pref = self.blkpref(sum, ino, ip, nb, int64(nb), prev_db(ip, nb));
                 let old = ip.db[idx64(nb)];
                 let (new, free_old) = self.realloccg(
-                    cx, sum, ino, old, pref, osize, bsize, reserve, metadata, carried,
+                    cx,
+                    sum,
+                    ino,
+                    int64(nb),
+                    old,
+                    pref,
+                    osize,
+                    bsize,
+                    reserve,
+                    metadata,
+                    carried,
                 )?;
                 if let Some(v) = new_space.as_deref_mut().filter(|_| carried) {
                     v.moved.push(Moved {
@@ -316,7 +351,17 @@ impl<B: BlockIo> Ufs<B> {
                 }
                 let pref = self.blkpref(sum, ino, ip, lbn, int64(lbn), prev_db(ip, lbn));
                 let (new, free_old) = self.realloccg(
-                    cx, sum, ino, nb, pref, osize, nsize, reserve, metadata, carried,
+                    cx,
+                    sum,
+                    ino,
+                    int64(lbn),
+                    nb,
+                    pref,
+                    osize,
+                    nsize,
+                    reserve,
+                    metadata,
+                    carried,
                 )?;
                 if let Some(v) = new_space.as_deref_mut().filter(|_| carried) {
                     v.moved.push(Moved {
@@ -340,7 +385,7 @@ impl<B: BlockIo> Ufs<B> {
                 bsize
             };
             let pref = self.blkpref(sum, ino, ip, lbn, int64(lbn), prev_db(ip, lbn));
-            let new = self.alloc(cx, sum, ino, pref, nsize, reserve)?;
+            let new = self.alloc(cx, sum, ino, int64(lbn), pref, nsize, reserve)?;
             ip.blocks += nsize / DEV_BSIZE;
             ip.db[i] = new;
             self.place_direct(cx, ino, i, new, (0, 0), None);
@@ -389,15 +434,24 @@ impl<B: BlockIo> Ufs<B> {
         let (level, idx) = self.indir_path(lbn)?;
         let mut pref = 0;
         let mut blk = ip.ib[level];
+        // As the journal numbers indirect blocks (FreeBSD's
+        // `ufs_getlbns`): minus the first block one maps, minus its
+        // height over the data.
+        let nindir = u64::from(sb.nindir);
+        let mut first = self.indir_first(level);
+        let mut span = nindir.pow(count32(level));
         if blk == 0 {
             let p = self.blkpref(sum, ino, ip, lbn, -(ix64(level)) - 1, 0);
-            blk = self.new_indirect(cx, sum, ino, ip, p, reserve)?;
+            let at = -int64(first) - ix64(level);
+            blk = self.new_indirect(cx, sum, ino, ip, at, p, reserve)?;
             pref = blk + u64::from(sb.frag);
             ip.ib[level] = blk;
             self.place_direct(cx, ino, NDIRECT + level, blk, (0, 0), None);
             fresh.push((blk, Pointer::Root(level)));
         }
         for (depth, &at) in idx.iter().enumerate().take(level) {
+            first += len64(at) * span;
+            span /= nindir;
             let next = self.ind_get(cx, blk, at)?;
             if next != 0 {
                 blk = next;
@@ -406,7 +460,8 @@ impl<B: BlockIo> Ufs<B> {
             if pref == 0 {
                 pref = self.blkpref(sum, ino, ip, lbn, ix64(depth) - ix64(level) - 1, 0);
             }
-            let nb = self.new_indirect(cx, sum, ino, ip, pref, reserve)?;
+            let height = ix64(level) - ix64(depth) - 1;
+            let nb = self.new_indirect(cx, sum, ino, ip, -int64(first) - height, pref, reserve)?;
             pref = nb + u64::from(sb.frag);
             self.ind_set(cx, blk, idx[depth], nb)?;
             fresh.push((nb, Pointer::Entry(blk, idx[depth])));
@@ -425,7 +480,7 @@ impl<B: BlockIo> Ufs<B> {
             };
             pref = self.blkpref(sum, ino, ip, lbn, ix64(slot), prev);
         }
-        let new = self.alloc(cx, sum, ino, pref, bsize, reserve)?;
+        let new = self.alloc(cx, sum, ino, int64(lbn), pref, bsize, reserve)?;
         ip.blocks += bsize / DEV_BSIZE;
         if clear && !metadata {
             self.zero_data(cx, new * fsize, bsize)?;
@@ -562,6 +617,7 @@ impl<B: BlockIo> Ufs<B> {
         if length > sb.maxfilesize {
             return Err(Error::TooBig);
         }
+        let _op = self.op(cx);
         if length == ip.size {
             return Ok(());
         }
@@ -736,6 +792,9 @@ impl<B: BlockIo> Ufs<B> {
         let mut frees = Vec::new();
         let mut moved = Vec::new();
         let mut kept = Vec::new();
+        // For the journal: each block that goes, as which block of the
+        // file (fragment, count of fragments).
+        let mut gone: Vec<(i64, u64, u64)> = Vec::new();
         // The level the end lies under (if an indirect one): those below
         // it are kept whole (FreeBSD's `goto done`).
         let cut_level = (0..NIADDR).rev().find(|&l| lastiblock[l] >= 0);
@@ -748,9 +807,23 @@ impl<B: BlockIo> Ufs<B> {
                 continue;
             }
             let last = lastiblock[level];
+            let first = self.indir_first(level);
             self.collect_indir(
-                cx, ino, bn, level, last, metadata, &mut frees, &mut moved, &mut kept,
+                cx,
+                ino,
+                (bn, first),
+                level,
+                last,
+                metadata,
+                &mut frees,
+                &mut moved,
+                &mut kept,
+                &mut gone,
             )?;
+            // A root kept is recorded as well: until its indirect block
+            // is on the disk without its tail, the inode goes out without
+            // the root (below), and all under it is then nobody's.
+            gone.push((-int64(first) - ix64(level), bn, u64::from(sb.frag)));
             if lastiblock[level] < 0 {
                 frees.push((bn, bsize));
                 let slot = Slot::Inode {
@@ -775,6 +848,7 @@ impl<B: BlockIo> Ufs<B> {
             }
             let space = u64::from(sb.block_size(ip.size, len64(i)));
             frees.push((bn, space));
+            gone.push((ix64(i), bn, u64::from(sb.numfrags(space))));
             self.soft(cx, |d| {
                 moved.extend(d.cancel_slot(Slot::Inode { ino, index: i }));
                 if metadata {
@@ -788,9 +862,29 @@ impl<B: BlockIo> Ufs<B> {
         }
         if let Some(tail) = tail_free {
             frees.push(tail);
+            // The whole of the block it was the end of, as it was: the
+            // reader frees what the inode's size on the disk leaves out.
+            let lbn = idx64((length - 1) / bsize);
+            let start = ip.db[lbn];
+            let frags = tail.0.saturating_sub(start) + tail.1 / fsize;
+            gone.push((ix64(lbn), start, frags));
         }
         let released: u64 = frees.iter().map(|(_, n)| n / DEV_BSIZE).sum();
         frees.extend(moved);
+        // In the journal before the inode, or any indirect block, can go
+        // out without them (FreeBSD's `softdep_journal_freeblocks`).
+        self.journal(cx, |j| {
+            for &(lbn, blkno, frags) in &gone {
+                j.block(crate::journal::BlkRec {
+                    op: crate::journal::JOP_FREEBLK,
+                    ino,
+                    blkno,
+                    lbn,
+                    frags: u16::try_from(frags).unwrap_or(0),
+                    oldfrags: 0,
+                });
+            }
+        });
         if length == 0 && !metadata {
             // Nothing is kept: the inode goes into its block without the
             // pointers, which settles when what they reached goes.
@@ -907,19 +1001,21 @@ impl<B: BlockIo> Ufs<B> {
     /// all of it), forgetting the pointers and the freed indirect blocks
     /// (fragments moved away from by those pointers go into `moved`), and
     /// into `kept` the indirect blocks that keep some (with the first
-    /// entry they lose).
+    /// entry they lose). `first` is the first file block it maps; `gone`
+    /// gets what the journal names of the blocks freed.
     #[allow(clippy::too_many_arguments)]
     fn collect_indir(
         &self,
         cx: &B::Cx,
         ino: u32,
-        bn: u64,
+        (bn, first): (u64, u64),
         level: usize,
         lastbn: i64,
         metadata: bool,
         frees: &mut Vec<(u64, u64)>,
         moved: &mut Vec<(u64, u64)>,
         kept: &mut Vec<(u64, usize)>,
+        gone: &mut Vec<(i64, u64, u64)>,
     ) -> Result<(), Error> {
         let sb = &self.sb;
         let bsize = u64::from(sb.bsize);
@@ -933,6 +1029,15 @@ impl<B: BlockIo> Ufs<B> {
                 *e = u64::from_le_bytes(*c);
             }
         })?;
+        // The journal names what goes from a block that stays, entry by
+        // entry; a block that goes whole is named by whoever pointed at
+        // it, and `fsck_ffs` follows it (`blk_free_lbn`), so a file's
+        // records stay few however large it is (FreeBSD's
+        // `softdep_journal_freeblocks` and `setup_trunc_indir`). What the
+        // block on the disk does not show yet has records of its own,
+        // from when it was allocated: a checkpoint retires those only
+        // with every block written.
+        let record = lastbn >= 0;
         // `last` is -1 or more.
         let first_free = usize::try_from(last + 1).unwrap_or(0);
         if last >= 0 {
@@ -945,8 +1050,26 @@ impl<B: BlockIo> Ufs<B> {
             if nb >= sb.size {
                 return Err(Error::Corrupt("block address"));
             }
+            // `factor` is positive.
+            let under = first + len64(i) * factor.cast_unsigned();
             if level > 0 {
-                self.collect_indir(cx, ino, nb, level - 1, -1, metadata, frees, moved, kept)?;
+                self.collect_indir(
+                    cx,
+                    ino,
+                    (nb, under),
+                    level - 1,
+                    -1,
+                    metadata,
+                    frees,
+                    moved,
+                    kept,
+                    gone,
+                )?;
+                if record {
+                    gone.push((-int64(under) - ix64(level - 1), nb, u64::from(sb.frag)));
+                }
+            } else if record {
+                gone.push((int64(under), nb, u64::from(sb.frag)));
             }
             frees.push((nb, bsize));
             let at = bn * fsize;
@@ -963,8 +1086,20 @@ impl<B: BlockIo> Ufs<B> {
         if level > 0 && last >= 0 {
             let nb = entries[usize::try_from(last).unwrap_or(0)];
             if nb != 0 {
+                let under = first + last.cast_unsigned() * factor.cast_unsigned();
                 let last = lastbn % factor;
-                self.collect_indir(cx, ino, nb, level - 1, last, metadata, frees, moved, kept)?;
+                self.collect_indir(
+                    cx,
+                    ino,
+                    (nb, under),
+                    level - 1,
+                    last,
+                    metadata,
+                    frees,
+                    moved,
+                    kept,
+                    gone,
+                )?;
             }
         }
         Ok(())

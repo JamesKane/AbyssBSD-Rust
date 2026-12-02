@@ -85,7 +85,7 @@ commands:
   fs-image    --fs ufs2|msdos --out IMG [--from DIR] [--size S] [--softdep]
                                                          make a file-system image with FreeBSD's tools (server only)
   fs-check    --fs ufs2|msdos IMG                        fsck an image read-only; fails unless clean (server only)
-  crash-test  [--rounds N] [--arch A] [--seed S] [--debug]  kill QEMU mid-workload on a soft-updates disk; fsck_ffs -p must repair
+  crash-test  [--rounds N] [--arch A] [--seed S] [--journal] [--debug]  kill QEMU mid-workload on a soft-updates disk (--journal: journaled); fsck_ffs -p must repair
   ufs-verify  [--keep]                                   lib/fs/ufs against makefs and newfs images of base.txz (server only)
   check                                                  fmt, clippy (host and targets), policy
   policy                                                 dependency and license-header rules

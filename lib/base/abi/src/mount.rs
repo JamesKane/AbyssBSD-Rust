@@ -135,6 +135,8 @@ pub const MNT_IGNORE: u64 = 0x0080_0000;
 pub const MNT_ASYNC: u64 = 0x0000_0040;
 pub const MNT_SUIDDIR: u64 = 0x0010_0000;
 pub const MNT_SOFTDEP: u64 = 0x0020_0000;
+/// Using journaled soft updates.
+pub const MNT_SUJ: u64 = 0x0000_0001_0000_0000;
 pub const MNT_NOATIME: u64 = 0x1000_0000;
 pub const MNT_NOCLUSTERR: u64 = 0x4000_0000;
 pub const MNT_NOCLUSTERW: u64 = 0x8000_0000;
@@ -222,6 +224,7 @@ pub(crate) const CONSTANTS: &[ConstValue] = &[
     c("MNT_ASYNC", MNT_ASYNC as i64),
     c("MNT_SUIDDIR", MNT_SUIDDIR as i64),
     c("MNT_SOFTDEP", MNT_SOFTDEP as i64),
+    c("MNT_SUJ", MNT_SUJ as i64),
     c("MNT_NOATIME", MNT_NOATIME as i64),
     c("MNT_NOCLUSTERR", MNT_NOCLUSTERR as i64),
     c("MNT_NOCLUSTERW", MNT_NOCLUSTERW as i64),

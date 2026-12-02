@@ -445,6 +445,10 @@ pub(crate) fn workload<B: BlockIo<Cx = ()>>(
     // What the image starts with (newfs makes an empty `.snap`).
     let root = fs.inode(&(), ROOT_INO).unwrap();
     for (name, ino) in fs.names(&(), &root).unwrap() {
+        // The journal's file is not the workload's.
+        if name == crate::journal::SUJ_FILE {
+            continue;
+        }
         assert_eq!(
             fs.inode(&(), ino).unwrap().kind(),
             Kind::Directory,
@@ -691,8 +695,12 @@ pub(crate) fn check_model(fs: &Ufs<&[u8]>, m: &Model, ino: u32) {
     assert_eq!(ip.nlink, m.links(ino), "links of {ino}");
     match &m.nodes[&ino] {
         MNode::Dir(want) => {
-            let got: std::collections::BTreeMap<Vec<u8>, u32> =
-                fs.names(&(), &ip).unwrap().into_iter().collect();
+            let got: std::collections::BTreeMap<Vec<u8>, u32> = fs
+                .names(&(), &ip)
+                .unwrap()
+                .into_iter()
+                .filter(|(n, _)| ino != ROOT_INO || n != crate::journal::SUJ_FILE)
+                .collect();
             assert_eq!(&got, want, "entries of {ino}");
             let dotdot = fs.lookup(&(), &ip, b"..").unwrap().unwrap();
             assert_eq!(dotdot, m.parent[&ino], ".. of {ino}");

@@ -2,6 +2,7 @@
 //! Directory blocks (`struct direct`): entries packed in 512-byte chunks
 //! that none crosses, each with its inode, record length, type, and name.
 
+use crate::journal::{JOP_ADDREF, JOP_REMREF};
 use crate::softdep::{Gone, Id, Removal};
 use crate::{Error, count32};
 
@@ -94,6 +95,14 @@ struct Slot {
     prev: Option<usize>,
 }
 
+/// For the journal: an inode's links before an entry naming it is made or
+/// removed (those in effect, FreeBSD's `i_effnlink`), and its mode.
+#[derive(Clone, Copy, Debug)]
+pub struct Links {
+    pub nlink: u16,
+    pub mode: u16,
+}
+
 /// The largest free slot of the chunk whose bytes are `chunk` (sound: just
 /// changed): the most bytes a new entry there could take.
 fn most_free(chunk: &[u8]) -> usize {
@@ -126,6 +135,20 @@ fn put_entry(b: &mut [u8], at: usize, ino: u32, reclen: usize, kind: u8, name: &
     b[at + HEADER..at + HEADER + name.len()].copy_from_slice(name);
     let end = at + dirsiz(name.len());
     b[at + HEADER + name.len()..end].fill(0);
+}
+
+/// Makes every chunk of `b` from byte `from` on an empty one. A directory
+/// grows into them with no allocation, so nothing would order the block's
+/// write before the size in the inode: they are valid from the start
+/// instead (FreeBSD's `ufs_direnter`: "ensure that the entire newly
+/// allocated block is a valid directory so that future growth within the
+/// block does not have to ensure that the block is written before the
+/// inode").
+fn empty_chunks(b: &mut [u8], from: usize) {
+    for at in (from..b.len()).step_by(DIRBLKSIZ) {
+        b[at..at + HEADER].fill(0);
+        b[at + 4..at + 6].copy_from_slice(&reclen16(DIRBLKSIZ).to_le_bytes());
+    }
 }
 
 /// The `DT_*` type of a file of `mode`.
@@ -300,7 +323,8 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
     /// of an entry if one is big enough, else in a new chunk at the end.
     /// The block is written now (with soft updates, delayed, the entry
     /// waiting as `entry` says); the caller writes the directory's inode
-    /// (its size may grow) and the new inode first.
+    /// (its size may grow) and the new inode first. `links` is for the
+    /// journal's record of the entry.
     #[allow(clippy::too_many_arguments)]
     pub fn dir_enter(
         &self,
@@ -313,17 +337,29 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
         kind: u8,
         reserve: crate::Reserve,
         entry: Option<Id>,
+        links: Option<Links>,
     ) -> Result<(), Error> {
         check_name(name)?;
         let need = dirsiz(name.len());
         let mut exists = false;
+        let journaled = self.journaled();
         let fits = |s: &Slot| {
             let free = if s.ino == 0 {
                 s.reclen
             } else {
                 s.reclen - dirsiz(s.namlen)
             };
+            // An empty slot whose entry is still on the disk, held there
+            // for a rename ([`crate::softdep::Deps::hold_removal`]), is
+            // not free yet.
             free >= need
+                && !(journaled
+                    && s.ino == 0
+                    && self
+                        .soft(cx, |d| {
+                            d.entry_pending(s.addr * u64::from(self.sb.fsize), count32(s.at))
+                        })
+                        .unwrap_or(false))
         };
         let slot = match &dir.dirhash {
             // Indexed: the name is known not to be there, and the free map
@@ -333,7 +369,12 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
                     return Err(Error::Exists);
                 }
                 match h.chunk_with(need) {
-                    Some(c) => self.scan_chunk(cx, dir, c, |s, _| fits(s))?,
+                    // The chunk's room may be a slot held for a rename:
+                    // then any other will do.
+                    Some(c) => match self.scan_chunk(cx, dir, c, |s, _| fits(s))? {
+                        None if journaled => self.scan(cx, dir, |s, _| fits(s))?,
+                        found => found,
+                    },
                     None => None,
                 }
             }
@@ -355,6 +396,12 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
             let at = s.addr * fsize;
             let lbn = s.offset / bsize;
             let mut free = 0;
+            let offset = if s.ino == 0 {
+                s.offset
+            } else {
+                s.offset + crate::len64(dirsiz(s.namlen))
+            };
+            self.journal_ref(cx, JOP_ADDREF, ino, dir_ino, offset, links);
             self.io
                 .modify(cx, at, s.bsz, crate::Fill::Read, self.ordered(), &mut |b| {
                     let off = if s.ino == 0 {
@@ -401,6 +448,7 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
         }
         // A new chunk at the end.
         let offset = dir.size;
+        let before = dir.blocks;
         let addr = sum.with_sum(|sum| {
             self.balloc(
                 cx,
@@ -415,14 +463,35 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
             )
         })?;
         dir.size = offset + crate::len64(DIRBLKSIZ);
+        self.journal_ref(cx, JOP_ADDREF, ino, dir_ino, offset, links);
         let lbn = offset / bsize;
         let bsz = crate::idx(sb.block_size(dir.size, lbn));
         let within = crate::idx64(offset % bsize);
         let at = addr * fsize;
+        // A chunk in space the directory had already is an empty one on
+        // the disk if this code or FreeBSD's kernel allocated the space
+        // ([`empty_chunks`]). `newfs` leaves zeroes after the first chunk
+        // of the directories it makes: then the block is written before
+        // the inode can go out with the new size (with the entry rolled
+        // back, as ever).
+        let fresh = dir.blocks != before;
+        let mut valid = fresh;
+        if !fresh {
+            self.io.read(cx, at, bsz, &mut |b| {
+                valid = b[within..within + 4] == [0; 4]
+                    && b[within + 4..within + 6] == reclen16(DIRBLKSIZ).to_le_bytes();
+            })?;
+        }
+        let mode = if valid {
+            self.ordered()
+        } else {
+            crate::Mode::Sync
+        };
         self.io
-            .modify(cx, at, bsz, crate::Fill::Read, self.ordered(), &mut |b| {
+            .modify(cx, at, bsz, crate::Fill::Read, mode, &mut |b| {
                 b[within..within + DIRBLKSIZ].fill(0);
                 put_entry(b, within, ino, DIRBLKSIZ, kind, name);
+                empty_chunks(b, within + DIRBLKSIZ);
                 self.soft(cx, |d| {
                     // The block's new space is its contents.
                     d.contents(addr, at);
@@ -447,12 +516,43 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
         Ok(())
     }
 
+    /// With a journal and `links` given, records that the entry at
+    /// `diroff` of directory `parent` names `ino` (`op` is
+    /// [`JOP_ADDREF`]) or no longer does ([`JOP_REMREF`]): before the
+    /// entry's block changes.
+    pub(crate) fn journal_ref(
+        &self,
+        cx: &B::Cx,
+        op: u32,
+        ino: u32,
+        parent: u32,
+        diroff: u64,
+        links: Option<Links>,
+    ) {
+        let Some(l) = links else {
+            return;
+        };
+        self.journal(cx, |j| {
+            j.reference(crate::journal::RefRec {
+                op,
+                ino,
+                parent,
+                nlink: l.nlink,
+                mode: l.mode,
+                diroff,
+            });
+        });
+    }
+
     /// Removes entry `name` from directory `dir_ino` (FreeBSD's
     /// `ufs_dirremove`): the first entry of a chunk is marked free, any
     /// other joins the one before it. The block is written now; with soft
     /// updates, delayed, the links the entry held (`rmdir`: of a directory
     /// removed from this one) dropping once it is out. Returns the inode
     /// the entry named, and with soft updates what the removal waits for.
+    /// `links` is for the journal's record of the removal; `hold` is the
+    /// new name of a rename, which the old one waits for on the disk.
+    #[allow(clippy::too_many_arguments)]
     pub fn dir_remove(
         &self,
         cx: &B::Cx,
@@ -460,8 +560,11 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
         dir: &mut crate::Inode,
         name: &[u8],
         rmdir: bool,
+        links: Option<Links>,
+        hold: Option<Id>,
     ) -> Result<(u32, Removal), Error> {
         let s = self.find_entry(cx, dir, name)?.ok_or(Error::NotFound)?;
+        self.journal_ref(cx, JOP_REMREF, s.ino, dir_ino, s.offset, links);
         let fsize = u64::from(self.sb.fsize);
         let at = s.addr * fsize;
         let lbn = s.offset / u64::from(self.sb.bsize);
@@ -470,6 +573,22 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
         let mut freed = 0;
         self.io
             .modify(cx, at, s.bsz, crate::Fill::Read, self.ordered(), &mut |b| {
+                // A rename's old name stays on the disk until the new one
+                // is there: its entry is emptied where it is, and that
+                // change held back.
+                let kind = b[s.at + 6];
+                let held = hold.and_then(|until| {
+                    self.soft(cx, |d| {
+                        d.hold_removal(dir_ino, lbn, at, count32(s.at), (s.ino, kind), until)
+                    })
+                    .flatten()
+                });
+                if let Some(r) = held {
+                    b[s.at..s.at + 4].fill(0);
+                    freed = s.reclen;
+                    removal = r;
+                    return;
+                }
                 match s.prev {
                     None => {
                         b[s.at..s.at + 4].fill(0);
@@ -523,8 +642,13 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
         entry: Option<Id>,
         gone: Gone,
         also: &Removal,
+        links: Option<(Links, Links)>,
     ) -> Result<u32, Error> {
         let s = self.find_entry(cx, dir, name)?.ok_or(Error::NotFound)?;
+        if let Some((new, old)) = links {
+            self.journal_ref(cx, JOP_ADDREF, ino, dir_ino, s.offset, Some(new));
+            self.journal_ref(cx, JOP_REMREF, s.ino, dir_ino, s.offset, Some(old));
+        }
         let fsize = u64::from(self.sb.fsize);
         let at = s.addr * fsize;
         let lbn = s.offset / u64::from(self.sb.bsize);
@@ -577,6 +701,7 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
             .modify(cx, at, bsz, crate::Fill::Zero, self.ordered(), &mut |b| {
                 put_entry(b, 0, ino, dirsiz(1), 4, b".");
                 put_entry(b, dirsiz(1), parent, DIRBLKSIZ - dirsiz(1), 4, b"..");
+                empty_chunks(b, DIRBLKSIZ);
                 self.soft(cx, |d| d.contents(addr, at));
             })?;
         Ok(addr)

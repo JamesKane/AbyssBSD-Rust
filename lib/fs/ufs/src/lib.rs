@@ -28,6 +28,7 @@ pub mod dir;
 pub mod dirhash;
 pub mod extattr;
 mod inode;
+pub mod journal;
 pub mod ops;
 pub mod sb;
 pub mod softdep;
@@ -299,6 +300,25 @@ pub struct Ufs<B> {
     sector: u32,
     /// Writing with soft updates, through the device's tracker.
     soft: bool,
+    /// The tracker keeps a journal now ([`Self::start_journal`]).
+    journaled: core::sync::atomic::AtomicBool,
+    /// The journal's inode (0: none known), and the mount time its
+    /// `di_modrev` carries on the disk while the journal is good.
+    journal_ino: core::sync::atomic::AtomicU32,
+    journal_modrev: core::sync::atomic::AtomicU64,
+}
+
+/// An operation that may make journal records, under way: checkpoints of
+/// the journal wait for it to end (when this is dropped).
+pub(crate) struct Op<'a, B: BlockIo> {
+    fs: &'a Ufs<B>,
+    cx: &'a B::Cx,
+}
+
+impl<B: BlockIo> Drop for Op<'_, B> {
+    fn drop(&mut self) {
+        self.fs.journal(self.cx, journal::Journal::op_end);
+    }
 }
 
 impl<B: BlockIo> Ufs<B> {
@@ -311,6 +331,9 @@ impl<B: BlockIo> Ufs<B> {
             sb,
             sector,
             soft: false,
+            journaled: core::sync::atomic::AtomicBool::new(false),
+            journal_ino: core::sync::atomic::AtomicU32::new(0),
+            journal_modrev: core::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -346,6 +369,40 @@ impl<B: BlockIo> Ufs<B> {
     #[must_use]
     pub fn soft_updates(&self) -> bool {
         self.soft
+    }
+
+    /// Runs `f` with the journal, if there is one; a journal that is out
+    /// of room after it is set aside here, where no buffer is held
+    /// ([`Self::set_journal_aside`]).
+    pub(crate) fn journal(&self, cx: &B::Cx, f: impl FnOnce(&mut journal::Journal)) {
+        if !self.journaled.load(core::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let doomed = self.soft(cx, |d| {
+            d.journal().is_some_and(|j| {
+                f(j);
+                j.doomed()
+            })
+        });
+        if doomed == Some(true) {
+            let _ = self.set_journal_aside(cx);
+        }
+    }
+
+    /// Begins an operation that may make journal records: held until all
+    /// it changes is in buffers, the tracker, or the caller's inodes.
+    pub(crate) fn op<'a>(&'a self, cx: &'a B::Cx) -> Option<Op<'a, B>> {
+        if !self.journaled.load(core::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        self.journal(cx, journal::Journal::op_begin);
+        Some(Op { fs: self, cx })
+    }
+
+    /// Whether writes are journaled now.
+    #[must_use]
+    pub fn journaled(&self) -> bool {
+        self.journaled.load(core::sync::atomic::Ordering::Relaxed)
     }
 
     /// Runs `f` with the tracker, with soft updates on.

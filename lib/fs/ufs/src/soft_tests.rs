@@ -110,6 +110,11 @@ impl Sim {
             self.dirty.borrow_mut().remove(&offset);
             return;
         };
+        // No record covers the superblock (and it goes out to set a full
+        // journal aside).
+        if offset != crate::sb::SBLOCK {
+            self.journal_out();
+        }
         let copy = self.deps.borrow_mut().write_start(offset, &held);
         let rolled = copy.is_some();
         let out = copy.unwrap_or(held);
@@ -122,6 +127,53 @@ impl Sim {
                 rolled,
             },
         );
+    }
+
+    /// The journal's records not yet on the disk go there, now: before
+    /// any buffer, or file data, does (the kernel writes them and waits).
+    fn journal_out(&self) {
+        let segments = self
+            .deps
+            .borrow_mut()
+            .journal()
+            .map(crate::journal::Journal::take)
+            .unwrap_or_default();
+        for (at, bytes) in segments {
+            trace("journal", at, bytes.len() as u64);
+            let o = at as usize;
+            self.disk.borrow_mut()[o..o + bytes.len()].copy_from_slice(&bytes);
+        }
+        // Records that found no room: the kernel's write would wait here
+        // for the journal to be set aside, which the operation that
+        // filled it does before it writes anything.
+        assert!(
+            !self
+                .deps
+                .borrow_mut()
+                .journal()
+                .is_some_and(|j| j.has_pending()),
+            "a write with journal records that found no room"
+        );
+    }
+
+    /// With everything on the disk (no buffer dirty or going out, nothing
+    /// waiting, no work left), the journal gives up what it holds: a
+    /// checkpoint, as the kernel takes when it finds the same.
+    pub(crate) fn checkpoint(&self) {
+        if !self.dirty.borrow().is_empty() || !self.flying.borrow().is_empty() {
+            return;
+        }
+        let mut deps = self.deps.borrow_mut();
+        if let Some(mark) = deps.journal_mark()
+            && let Some(j) = deps.journal()
+        {
+            j.retire(mark);
+        }
+    }
+
+    /// Whether there is a journal still (it was not set aside).
+    pub(crate) fn journal_whole(&self) -> bool {
+        self.deps.borrow_mut().journal().is_some()
     }
 
     /// How often the buffer at `offset` has changed.
@@ -178,6 +230,7 @@ impl Sim {
             q.drain(..n).collect()
         };
         for (offset, data) in out {
+            self.journal_out();
             trace("data out", offset, data.len() as u64);
             let o = offset as usize;
             self.disk.borrow_mut()[o..o + data.len()].copy_from_slice(&data);
@@ -210,6 +263,7 @@ impl Sim {
                 self.write_buf(*at);
             }
         }
+        self.checkpoint();
     }
 
     /// Every write under way lands.
@@ -378,6 +432,7 @@ pub(crate) fn settle(fs: &Ufs<Sim>, sum: &mut Summary) {
         }
         do_work(fs, sum);
         if io.idle() {
+            io.checkpoint();
             return;
         }
     }
@@ -706,6 +761,12 @@ pub(crate) fn fsck_preens(path: &std::path::Path) -> Result<BTreeSet<String>, St
 /// One `fsck_ffs -p` of image `path`, as a memory disk (preening wants a
 /// disk); returns what it printed.
 fn preen(path: &std::path::Path) -> Result<String, String> {
+    preen_with(path, true)
+}
+
+/// As [`preen`]; without `force`, a file system with a journal is
+/// repaired from it (`-f` makes `fsck_ffs` pass the journal over).
+fn preen_with(path: &std::path::Path, force: bool) -> Result<String, String> {
     let md = Command::new("doas")
         .args(["-n", "mdconfig", "-a", "-t", "vnode", "-f"])
         .arg(path)
@@ -716,10 +777,13 @@ fn preen(path: &std::path::Path) -> Result<String, String> {
         md.status.success() && unit.starts_with("md"),
         "mdconfig: {md:?}"
     );
-    let out = Command::new("doas")
-        .args(["-n", "fsck_ffs", "-p", "-f", &std::format!("/dev/{unit}")])
-        .output()
-        .unwrap();
+    let dev = std::format!("/dev/{unit}");
+    let mut args = std::vec!["-n", "fsck_ffs", "-p"];
+    if force {
+        args.push("-f");
+    }
+    args.push(&dev);
+    let out = Command::new("doas").args(&args).output().unwrap();
     let _ = Command::new("doas")
         .args(["-n", "mdconfig", "-d", "-u", &unit])
         .status();
@@ -730,6 +794,105 @@ fn preen(path: &std::path::Path) -> Result<String, String> {
     } else {
         Err(std::format!("fsck_ffs -p:\n{text}"))
     }
+}
+
+/// `fsck_ffs -p` repairs crash image `path` from its journal, and `-f -n`
+/// then finds nothing. With `whole` false the journal was set aside for
+/// want of room: `fsck_ffs` must not look at it, and repairs as without
+/// one.
+pub(crate) fn fsck_replays(path: &std::path::Path, whole: bool) -> Result<(), String> {
+    let text = preen_with(path, false)?;
+    let skipped = text.contains("Skipping journal") || text.contains("SU+J INCONSISTENCY");
+    if whole && skipped {
+        return Err(std::format!("the journal was not used:\n{text}"));
+    }
+    if !whole {
+        // Set aside: the superblock says there is none.
+        if text.contains("SU+J") {
+            return Err(std::format!("a journal set aside was looked at:\n{text}"));
+        }
+        return fsck_preens(path).map(|_| ());
+    }
+    let after = Command::new("fsck_ffs")
+        .args(["-f", "-n"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let listing = String::from_utf8_lossy(&after.stdout).into_owned();
+    // What a replay leaves for a full check to find, by design (FreeBSD's
+    // kernel leaves the same): the summary totals, which the replay
+    // brings up to date only for the groups it changes (the summary area
+    // is written at each sync, the groups as they change); and a file's
+    // size past its last block when that block hangs under an indirect
+    // block whose pointer was not on the disk yet (`ino_adjblks` trusts
+    // the size unless an indirect block is there; pass 1 only warns).
+    // And a directory with two names: a rename caught with its new name
+    // on the disk and the old one not yet gone, which the replay counts
+    // as two links and leaves (it removes no entry of a live inode;
+    // `pass2.c` lists the cases a rename leaves and removes one name).
+    // And the block count of a file with a hole filled under an indirect
+    // block whose pointer was not on the disk: the replay frees the
+    // block, and `ino_adjblks` recounts only files within their direct
+    // blocks (past them it truncates to the size, which here stands).
+    // (its `..` then disagrees with the name `fsck_ffs` would remove).
+    let two_names = listing.contains("IS AN EXTRANEOUS HARD LINK TO DIRECTORY");
+    // And blocks past the size in the inode, under an indirect block that
+    // reached the disk before the inode did with the new size: the replay
+    // finds each where its record says and keeps it (`blk_isat`), and the
+    // size stands; pass 1 would cut them off, so pass 5 finds them in the
+    // maps and not in its own. (That line is any difference of the maps:
+    // the dangerous one, a block in use and free in the maps, the full
+    // preen below refuses.)
+    let cut = listing.contains("PARTIALLY TRUNCATED INODE I=");
+    let beyond = |asked: &str| {
+        asked.starts_with("PARTIALLY TRUNCATED INODE I=")
+            || (cut && asked == "BLK(S) MISSING IN BIT MAPS")
+    };
+    let lag = |asked: &str| {
+        asked.contains("IS AN EXTRANEOUS HARD LINK TO DIRECTORY")
+            || (two_names && asked.starts_with("CURRENTLY POINTS TO I="))
+            || asked.starts_with("INCORRECT BLOCK COUNT I=")
+            || asked == "FREE BLK COUNT(S) WRONG IN SUPERBLK"
+            || asked == "SUMMARY INFORMATION BAD"
+            || (asked.starts_with("INODE ") && asked.contains("BEYOND END OF ALLOCATED FILE"))
+            || beyond(asked)
+    };
+    let mut asked = "";
+    for l in listing.lines() {
+        if l.ends_with("? no") && !l.starts_with("CONTINUE") && !lag(asked) {
+            return Err(std::format!(
+                "after the journal's replay:\n{text}\na full check finds:\n{listing}"
+            ));
+        }
+        if !l.trim().is_empty() {
+            asked = l;
+        }
+    }
+    // And none of what is left is more than soft updates leave: the full
+    // check, preening, repairs it alone.
+    preen_with(path, true)
+        .map(|_| ())
+        .map_err(|e| std::format!("after the journal's replay:\n{text}\n{e}"))
+}
+
+/// A file system made with journaled soft updates (`newfs -U -j`), opened
+/// as a mount does: the journal started with the mount time, the summary
+/// loaded, the superblock marked dirty. The journal uses only its first
+/// `blocks` blocks, if given (to go round, and to overflow, soon).
+fn journal_fs(img: &std::path::Path, blocks: Option<usize>) -> (Ufs<Sim>, Summary) {
+    let mut fs = Ufs::open(&(), Sim::new(std::fs::read(img).unwrap()), 512).unwrap();
+    assert!(fs.superblock().flags & crate::sb::FS_SUJ != 0, "no journal");
+    assert!(fs.use_soft_updates(&()));
+    let mut sb = fs.superblock().clone();
+    let mtime = sb.mtime().max(1_760_000_000) + 1;
+    sb.set_mounted_on(b"/mnt", mtime);
+    fs.start_journal(&(), mtime, true).unwrap();
+    if let Some(n) = blocks {
+        fs.io().deps.borrow_mut().journal().unwrap().limit(n);
+    }
+    let mut sum = fs.load_summary_as(&(), &sb).unwrap();
+    fs.write_summary(&(), &mut sum, false, mtime).unwrap();
+    (fs, sum)
 }
 
 /// A file system made with soft updates on (`newfs -U`), opened as a
@@ -745,11 +908,99 @@ fn soft_fs(img: &std::path::Path) -> (Ufs<Sim>, Summary) {
 
 #[test]
 fn crashes_at_random_points_leave_what_fsck_preens() {
+    crash_runs(None);
+}
+
+/// As above with a journal: `fsck_ffs -p` repairs each crash image from
+/// the journal alone, and a full check then finds nothing.
+#[test]
+fn crashes_with_a_journal_are_repaired_from_it() {
+    crash_runs(Some(None));
+}
+
+/// As above with a journal of one block, which goes round many times,
+/// with a checkpoint each time it is half full.
+#[test]
+fn crashes_with_a_small_journal_are_repaired() {
+    crash_runs(Some(Some(1)));
+}
+
+/// A journal that runs out of room (no checkpoint is taken here) is set
+/// aside before anything it could not record goes out: the superblock on
+/// the disk loses `FS_SUJ`, `fsck_ffs -p` then checks all of a crash image
+/// without a look at the journal, and the file system carries on with
+/// soft updates alone.
+#[test]
+fn a_journal_out_of_room_is_set_aside() {
     if !have_makefs() {
         std::eprintln!("no newfs (not FreeBSD): skipped");
         return;
     }
-    let work = scratch("soft");
+    let work = scratch("suj-aside");
+    let img = work.join("aside.img");
+    let ok = Command::new("truncate")
+        .args(["-s", "24m"])
+        .arg(&img)
+        .status()
+        .unwrap()
+        .success()
+        && Command::new("newfs")
+            .args(["-j", "-b", "4096", "-f", "512"])
+            .arg(&img)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+    assert!(ok, "newfs");
+    let (fs, mut sum) = journal_fs(&img, Some(1));
+    let mut rng = Rng(77);
+    let mut made = 0;
+    while fs.journaled() {
+        assert!(made < 500, "the journal never filled");
+        let name = std::format!("f{made}");
+        let (ino, mut ip) = make(&fs, &mut sum, name.as_bytes());
+        fill(&fs, &mut sum, ino, &mut ip, 3 * 4096);
+        fs.io().write_some(&mut rng);
+        made += 1;
+    }
+    assert!(!fs.io().journal_whole());
+    let image = fs.io().disk.borrow().clone();
+    let on_disk = Superblock::find(&(), &image[..], 512).unwrap();
+    assert_eq!(on_disk.flags & crate::sb::FS_SUJ, 0, "FS_SUJ on the disk");
+    check_crash(&image).unwrap();
+    let crash = work.join("crash.img");
+    std::fs::write(&crash, &image).unwrap();
+    fsck_replays(&crash, false).unwrap();
+    // On it goes, and ends clean, the flag still off.
+    for n in 0..20 {
+        let name = std::format!("g{n}");
+        let (ino, mut ip) = make(&fs, &mut sum, name.as_bytes());
+        fill(&fs, &mut sum, ino, &mut ip, 4096);
+    }
+    settle(&fs, &mut sum);
+    fs.write_summary(&(), &mut sum, true, 1_760_000_100)
+        .unwrap();
+    let bytes = fs.io().disk.borrow().clone();
+    let end = Superblock::find(&(), &bytes[..], 512).unwrap();
+    assert_eq!(end.flags & crate::sb::FS_SUJ, 0);
+    std::fs::write(&img, &bytes).unwrap();
+    fsck_clean(&img);
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// Random workloads with crashes at random points, each crash image
+/// repaired by `fsck_ffs`: with `journal`, from the journal (of that many
+/// blocks, if given).
+fn crash_runs(journal: Option<Option<usize>>) {
+    if !have_makefs() {
+        std::eprintln!("no newfs (not FreeBSD): skipped");
+        return;
+    }
+    let work = scratch(match journal {
+        None => "soft",
+        Some(None) => "suj",
+        Some(Some(_)) => "suj-small",
+    });
     let cases = [
         (32768u32, 4096u32, "64m", 21u64, 2500usize),
         (4096, 512, "24m", 23, 2500),
@@ -780,7 +1031,7 @@ fn crashes_at_random_points_leave_what_fsck_preens() {
             .success()
             && Command::new("newfs")
                 .args([
-                    "-U",
+                    if journal.is_some() { "-j" } else { "-U" },
                     "-b",
                     &std::format!("{bsize}"),
                     "-f",
@@ -792,13 +1043,21 @@ fn crashes_at_random_points_leave_what_fsck_preens() {
                 .unwrap()
                 .success();
         assert!(ok, "newfs");
-        let (fs, mut sum) = soft_fs(&img);
+        let (fs, mut sum) = match journal {
+            Some(blocks) => journal_fs(&img, blocks),
+            None => soft_fs(&img),
+        };
         let mut rng = Rng(seed * 7919);
         let crash_img = work.join("crash.img");
         let mut step = 0;
         let model = workload(&fs, &mut sum, seed, n, &mut |fs, sum, _| {
             step += 1;
             let io = fs.io();
+            // The kernel holds new operations back for a checkpoint when
+            // the journal is half full.
+            if fs.journal_wants_checkpoint(&()) {
+                settle(fs, sum);
+            }
             if rng.below(2) == 0 {
                 io.write_some(&mut rng);
             }
@@ -808,10 +1067,22 @@ fn crashes_at_random_points_leave_what_fsck_preens() {
             if rng.below(every) == 0 {
                 let image = io.disk.borrow().clone();
                 if let Err(e) = check_crash(&image) {
+                    let keep = std::env::temp_dir().join("abyss-soft-fail.img");
+                    std::fs::write(&keep, &image).unwrap();
                     panic!("seed {seed}: crash after step {step} ({bsize}/{fsize}):\n{e}");
                 }
                 std::fs::write(&crash_img, &image).unwrap();
-                match fsck_preens(&crash_img) {
+                let checked = match journal {
+                    Some(_) => {
+                        let whole = io.journal_whole();
+                        if !whole {
+                            *found.entry("journal set aside".into()).or_default() += 1;
+                        }
+                        fsck_replays(&crash_img, whole).map(|()| BTreeSet::new())
+                    }
+                    None => fsck_preens(&crash_img),
+                };
+                match checked {
                     Ok(kinds) => {
                         for k in kinds {
                             *found.entry(k).or_default() += 1;
@@ -1259,16 +1530,16 @@ fn fragments_moved_before_their_data_is_written_settle() {
     let (b1, b2, b3) = (sb.cgdmin(0) + 64, sb.cgdmin(0) + 128, sb.cgdmin(0) + 192);
     let mut d = Deps::new(&sb);
     // Two fragments; moved to three; grown in place to four; moved to five.
-    d.new_block(b1, 0, 2 * f, cg_at, ino);
+    d.new_block(b1, 0, 2 * f, cg_at, ino, 0);
     d.place(b1, slot, 0, 0, None);
     d.inode_copied(ino);
-    d.new_block(b2, 0, 3 * f, cg_at, ino);
+    d.new_block(b2, 0, 3 * f, cg_at, ino, 0);
     d.place(b2, slot, b1, 2 * f, Some((b1, 2 * f)));
     d.inode_copied(ino);
-    d.new_block(b2, 3 * f, 4 * f, cg_at, ino);
+    d.new_block(b2, 3 * f, 4 * f, cg_at, ino, 0);
     d.place(b2, slot, b2, 3 * f, None);
     d.inode_copied(ino);
-    d.new_block(b3, 0, 5 * f, cg_at, ino);
+    d.new_block(b3, 0, 5 * f, cg_at, ino, 0);
     d.place(b3, slot, b2, 4 * f, Some((b2, 4 * f)));
     d.inode_copied(ino);
     d.data_written(b3 * f, 5 * f);
@@ -1980,7 +2251,7 @@ fn an_inode_is_forgotten_only_with_nothing_of_it_left() {
     let none = softdep::Removal::default();
     let born = || {
         let mut d = Deps::new(&sb);
-        d.new_inode(ino, cg_at);
+        d.new_inode(ino, cg_at, ROOT_INO, 0o100_644);
         d
     };
     // Its block, the inode in it with a mode.
@@ -2059,7 +2330,7 @@ fn an_inode_is_forgotten_only_with_nothing_of_it_left() {
 
     // A pointer pending.
     let mut d = born();
-    d.new_block(bno, 0, f, cg_at, ino);
+    d.new_block(bno, 0, f, cg_at, ino, 0);
     d.place(bno, slot, 0, 0, None);
     assert!(!d.free_unwritten(ino), "a pointer");
     d.cancel_slot(slot);
@@ -2293,7 +2564,7 @@ fn an_indirect_block_freed_under_its_write_leaves_no_mark() {
     d.forget_buffer(at, ino);
     d.write_done(at, true);
     // The block is data now, under another indirect block.
-    d.new_block(bno, 0, bsize, cg_at, ino);
+    d.new_block(bno, 0, bsize, cg_at, ino, 0);
     d.indirect(other_at);
     d.place(
         bno,

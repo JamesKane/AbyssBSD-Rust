@@ -176,7 +176,7 @@ File systems (on the build server; VFS.md §14):
 cargo xtask --remote fs-image --fs ufs2|msdos --out IMG [--from DIR] [--size S] [--softdep]
 cargo xtask --remote fs-check --fs ufs2|msdos IMG   # fsck read-only; fails unless clean
 cargo xtask --remote ufs-verify [--keep]            # lib/fs/ufs against FreeBSD's images of base.txz
-cargo xtask crash-test [--rounds N] [--arch A] [--seed S]   # soft updates against killed VMs
+cargo xtask crash-test [--rounds N] [--arch A] [--seed S] [--journal]   # soft updates against killed VMs
 cargo xtask --remote pjdfstest [--groups chmod,open] [--debug group/NN.t|command]
 cargo xtask --remote pjdfstest --baseline           # FreeBSD's results, on the server itself
 ```
@@ -198,6 +198,13 @@ at a random moment. FreeBSD's `fsck_ffs -p` (on the server, through an `md` devi
 repair the image alone, run again until `fsck_ffs -f -n` finds nothing; the rounds list what it
 repaired. Every other round boots on the crashed image as it is, so the kernel mounts an unclean
 file system with soft updates, as FreeBSD does.
+
+With `--journal` the disk is `newfs -j`'s, and the first boot is on one that stock FreeBSD crashed on
+(made on the server: a workload on a mounted memory disk, its backing file copied from a ZFS
+snapshot). `fsck_ffs -p` must then replay the journal ("SU+J Recovering"), files the workload
+`fsync`ed must be whole, and `fsck_ffs -f -n` may find only what a replay leaves on stock's own
+journals too; a full preen must repair that alone. Every other round, the guest replays the journal
+itself with its `fsck_ffs -p` before the next workload.
 
 `lib/fs/ufs`'s soft-updates tests replay random workloads through a cache that writes buffers back
 in random order, and crash at random points. On FreeBSD (`cargo xtask --remote test --tier

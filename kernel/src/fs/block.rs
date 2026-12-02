@@ -17,6 +17,9 @@ use vm::object::IoBuf;
 /// A UFS mount's soft-updates tracker: taken with buffers held, after
 /// them.
 static SOFTDEP: LockClass = LockClass::new("softdep", 390);
+/// A UFS mount's journal being written: held with buffers held, across
+/// the write of its segments.
+static JOURNAL: LockClass = LockClass::new("ufs journal", 385);
 
 /// The soft-updates tracker of a mount, which its buffer cache asks before
 /// and after each write.
@@ -31,6 +34,12 @@ pub(crate) struct SoftDeps {
     /// limit's check on every operation to read with no lock
     /// (`softdep_excess_items` reads its counts so).
     most: core::sync::atomic::AtomicUsize,
+    /// A journal is kept ([`Self::journal_kept`]): writes look for its
+    /// records first.
+    journal: AtomicBool,
+    /// Held across a write of the journal's segments, so that whoever
+    /// comes next finds every record made before on the disk.
+    journal_io: Mutex<()>,
 }
 
 impl SoftDeps {
@@ -40,7 +49,46 @@ impl SoftDeps {
             written: PreemptLock::new(Vec::new()),
             any_written: AtomicBool::new(false),
             most: core::sync::atomic::AtomicUsize::new(0),
+            journal: AtomicBool::new(false),
+            journal_io: Mutex::new(&JOURNAL, ()),
         })
+    }
+
+    /// A journal is kept from now on, or no longer; returns whether one
+    /// was.
+    pub(crate) fn journal_kept(&self, kept: bool) -> bool {
+        self.journal.swap(kept, Ordering::AcqRel)
+    }
+
+    /// Whether a journal is kept, as far as this knows.
+    pub(crate) fn has_journal(&self) -> bool {
+        self.journal.load(Ordering::Acquire)
+    }
+
+    /// Writes the journal's records not yet on `disk`, and waits: before
+    /// a buffer, or file data, goes out (FreeBSD's `softdep_process_journal`
+    /// ahead of each write, `softdep_disk_io_initiation`'s `jwait`). As
+    /// FreeBSD by default (`vfs.ffs.softdep_flushcache`), the device is
+    /// not asked to flush its cache.
+    ///
+    /// Records that find no room stay behind: the operation that filled
+    /// the journal sets it aside before it returns
+    /// (`ufs::Ufs::set_journal_aside`), and what goes out meanwhile
+    /// without its record can at worst leak, as with soft updates alone.
+    pub(crate) fn flush_journal(&self, s: &Sleepable, disk: &storage::Disk) {
+        if !self.journal.load(Ordering::Acquire) {
+            return;
+        }
+        let _io = self.journal_io.lock(s);
+        let segments = self.with(s, |d| match d.journal() {
+            Some(j) if j.has_pending() => j.take(),
+            _ => Vec::new(),
+        });
+        for (at, bytes) in segments {
+            if disk.write(s, at, &bytes).is_err() && !disk.is_gone() {
+                kprintln!("ufs: {}: journal write failed", disk.name());
+            }
+        }
     }
 
     /// Runs `f` with the tracker locked, first telling it of the data
@@ -80,6 +128,7 @@ impl SoftDeps {
 struct UfsHook {
     sb: ufs::Superblock,
     deps: Option<Arc<SoftDeps>>,
+    disk: Arc<storage::Disk>,
 }
 
 impl BufHook for UfsHook {
@@ -97,9 +146,13 @@ impl BufHook for UfsHook {
         if self.sb.group_at(offset).is_some() {
             ufs::cg::update_ckhash(&self.sb, bytes);
         }
-        self.deps
-            .as_ref()
-            .and_then(|d| d.with(s, |d| d.write_start(offset, bytes)))
+        let d = self.deps.as_ref()?;
+        // No record covers the superblock, which also goes out to set a
+        // full journal aside.
+        if offset != ufs::sb::SBLOCK {
+            d.flush_journal(s, &self.disk);
+        }
+        d.with(s, |d| d.write_start(offset, bytes))
     }
 
     fn done(&self, s: &Sleepable, offset: u64, ok: bool) {
@@ -243,6 +296,7 @@ impl DiskIo {
         self.cache.set_hook(Arc::new(UfsHook {
             sb: sb.clone(),
             deps: deps.cloned(),
+            disk: Arc::clone(&self.disk),
         }));
         self.groups_hashed.store(true, Ordering::Release);
     }
@@ -309,6 +363,9 @@ impl DiskIo {
         data: &[u8],
     ) -> Result<(), IoError> {
         let (start, len) = self.span(offset, data.len());
+        if let Some(d) = self.deps() {
+            d.flush_journal(s, &self.disk);
+        }
         if start == offset && len == data.len() {
             self.disk.write(s, offset, data).map_err(|_| IoError)?;
         } else {
@@ -350,6 +407,9 @@ impl DiskIo {
             .map(|(at, data)| (*at, u64::try_from(data.len()).unwrap_or(0)))
             .collect();
         let deps = self.deps().cloned();
+        if let Some(d) = &deps {
+            d.flush_journal(s, &self.disk);
+        }
         let failed = Arc::clone(&self.failed_async);
         // The parts left, whether all went well, and what to run after.
         type Done = alloc::boxed::Box<dyn FnOnce(bool) + Send>;
@@ -405,6 +465,9 @@ impl DiskIo {
                 self.write_data(s, at, data)?;
             }
             return Ok(());
+        }
+        if let Some(d) = self.deps() {
+            d.flush_journal(s, &self.disk);
         }
         self.disk.write_parts(s, parts).map_err(|_| IoError)?;
         if let Some(d) = self.deps() {

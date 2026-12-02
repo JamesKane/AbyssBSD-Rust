@@ -259,6 +259,7 @@ impl<B: BlockIo> Ufs<B> {
         if name.is_empty() || len64(value.len()) > self.ext_limit() {
             return Err(Error::Invalid);
         }
+        let _op = self.op(cx);
         let old = self.read_extattrs(cx, ip)?;
         let mut area = old.clone();
         set(&mut area, namespace, name, value)?;
@@ -282,6 +283,7 @@ impl<B: BlockIo> Ufs<B> {
         name: &[u8],
         now: Timestamp,
     ) -> Result<bool, Error> {
+        let _op = self.op(cx);
         let old = self.read_extattrs(cx, ip)?;
         let mut area = old.clone();
         if !remove(&mut area, namespace, name)? {
@@ -384,8 +386,19 @@ impl<B: BlockIo> Ufs<B> {
             let old = ip.extb[idx64(last)];
             if osize < bsize && size % bsize != 0 && old != 0 {
                 let pref = self.blkpref(sum, ino, ip, last, int64(last), prev(ip, last));
-                let (new, free_old) =
-                    self.realloccg(cx, sum, ino, old, pref, osize, bsize, reserve, true, false)?;
+                let (new, free_old) = self.realloccg(
+                    cx,
+                    sum,
+                    ino,
+                    -1 - int64(last),
+                    old,
+                    pref,
+                    osize,
+                    bsize,
+                    reserve,
+                    true,
+                    false,
+                )?;
                 ip.blocks += (bsize - osize) / DEV_BSIZE;
                 ip.extb[idx64(last)] = new;
                 ip.extsize = u32::try_from((last + 1) * bsize).map_err(|_| Error::TooBig)?;
@@ -404,8 +417,19 @@ impl<B: BlockIo> Ufs<B> {
             if nsize <= osize {
                 return Ok(());
             }
-            let (new, free_old) =
-                self.realloccg(cx, sum, ino, nb, pref, osize, nsize, reserve, true, false)?;
+            let (new, free_old) = self.realloccg(
+                cx,
+                sum,
+                ino,
+                -1 - int64(lbn),
+                nb,
+                pref,
+                osize,
+                nsize,
+                reserve,
+                true,
+                false,
+            )?;
             ip.blocks += (nsize - osize) / DEV_BSIZE;
             ip.extb[idx64(lbn)] = new;
             place(new, lbn, (nb, osize), free_old);
@@ -416,7 +440,7 @@ impl<B: BlockIo> Ufs<B> {
         } else {
             bsize
         };
-        let new = self.alloc(cx, sum, ino, pref, nsize, reserve)?;
+        let new = self.alloc(cx, sum, ino, -1 - int64(lbn), pref, nsize, reserve)?;
         ip.blocks += nsize / DEV_BSIZE;
         ip.extb[idx64(lbn)] = new;
         place(new, lbn, (0, 0), None);
@@ -467,8 +491,25 @@ impl<B: BlockIo> Ufs<B> {
         if ip.extsize == 0 && ip.extb == [0; NXADDR] {
             return Ok(());
         }
+        let _op = self.op(cx);
         let size = u64::from(ip.extsize);
         let bsize = u64::from(sb.bsize);
+        // In the journal first, as area blocks -1 and -2.
+        self.journal(cx, |j| {
+            for (i, &bn) in ip.extb.iter().enumerate() {
+                if bn != 0 && len64(i) * bsize < size {
+                    let frags = sb.numfrags(u64::from(sb.block_size(size, len64(i))));
+                    j.block(crate::journal::BlkRec {
+                        op: crate::journal::JOP_FREEBLK,
+                        ino,
+                        blkno: bn,
+                        lbn: -1 - int64(len64(i)),
+                        frags: u16::try_from(frags).unwrap_or(0),
+                        oldfrags: 0,
+                    });
+                }
+            }
+        });
         // Pointers past the size are not the file's (fsck counts only
         // those within it): they are cleared, not freed.
         let mut frees: Vec<(u64, u64)> = ip

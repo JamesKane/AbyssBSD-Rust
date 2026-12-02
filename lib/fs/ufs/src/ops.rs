@@ -20,8 +20,9 @@
 
 use alloc::vec::Vec;
 
-use crate::dir::{DIRBLKSIZ, dtype_of};
+use crate::dir::{DIRBLKSIZ, Links, dtype_of};
 use crate::inode::{Inode, Kind, Timestamp};
+use crate::journal::{DOT_OFFSET, DOTDOT_OFFSET, JOP_ADDREF, JOP_REMREF};
 use crate::softdep::{Deps, Gone, Id, Removal, Work};
 use crate::{BlockIo, Error, Mode, Reserve, Summary, Sums, Ufs, idx64, len64};
 
@@ -108,6 +109,7 @@ impl<B: BlockIo> Ufs<B> {
         if is_dir && dir.nlink >= LINK_MAX {
             return Err(Error::TooManyLinks);
         }
+        let _op = self.op(cx);
         let mode = kind.ifmt() | (who.perm & 0o7777);
         let size = dir.size;
         let ino = sum.with_sum(|sum| self.valloc(cx, sum, dir_ino, dir, mode, who.random))?;
@@ -133,6 +135,7 @@ impl<B: BlockIo> Ufs<B> {
             dtype_of(mode),
             who.reserve,
             entry,
+            Some(Links { nlink: 0, mode }),
         );
         if let Err(e) = entered {
             // Undo: the new inode goes, and so does the parent's link.
@@ -245,6 +248,15 @@ impl<B: BlockIo> Ufs<B> {
                 ip.nlink = 2;
                 ip.effnlink = 2;
                 ip.dirdepth = dir.dirdepth + 1;
+                // Its `.`, and the link its `..` gives the parent
+                // (FreeBSD's `softdep_setup_mkdir`).
+                let dot = Links { nlink: 1, mode };
+                self.journal_ref(cx, JOP_ADDREF, ino, ino, DOT_OFFSET, Some(dot));
+                let dotdot = Links {
+                    nlink: dir.effnlink,
+                    mode: dir.mode,
+                };
+                self.journal_ref(cx, JOP_ADDREF, dir_ino, ino, DOTDOT_OFFSET, Some(dotdot));
                 // The parent's link first, then the new directory's block.
                 self.write_inode(cx, ino, &ip, self.ordered())?;
                 dir.link_up();
@@ -344,6 +356,11 @@ impl<B: BlockIo> Ufs<B> {
         if ip.nlink >= LINK_MAX {
             return Err(Error::TooManyLinks);
         }
+        let _op = self.op(cx);
+        let links = Links {
+            nlink: ip.effnlink,
+            mode: ip.mode,
+        };
         ip.link_up();
         ip.ctime = now;
         let entry = self.new_entry_after_copy(cx, ino);
@@ -358,7 +375,19 @@ impl<B: BlockIo> Ufs<B> {
             return Err(e);
         }
         let kind = dtype_of(ip.mode);
-        if let Err(e) = self.dir_enter(cx, sum, dir_ino, dir, name, ino, kind, reserve, entry) {
+        let entered = self.dir_enter(
+            cx,
+            sum,
+            dir_ino,
+            dir,
+            name,
+            ino,
+            kind,
+            reserve,
+            entry,
+            Some(links),
+        );
+        if let Err(e) = entered {
             undo(ip);
             return Err(e);
         }
@@ -373,6 +402,16 @@ impl<B: BlockIo> Ufs<B> {
     fn wait_parent_link(&self, cx: &B::Cx, entry: Option<Id>, dir: u32) {
         if let Some(id) = entry {
             self.soft(cx, |d| d.wait_copy(id, dir));
+        }
+    }
+
+    /// With a journal, the change of a moved directory's `..` (`dotdot`)
+    /// waits for the directory's new name (`entry`) to be on the disk, as
+    /// the removal of its old name does: a crash before that finds the
+    /// directory where it was, `..` and all.
+    fn wait_new_name(&self, cx: &B::Cx, dotdot: Option<Id>, entry: Option<Id>) {
+        if let (true, Some(id), Some(on)) = (self.journaled(), dotdot, entry) {
+            self.soft(cx, |d| d.wait_entry(id, on));
         }
     }
 
@@ -406,7 +445,12 @@ impl<B: BlockIo> Ufs<B> {
         ip: &mut Inode,
         now: Timestamp,
     ) -> Result<(), Error> {
-        let (_, removal) = self.dir_remove(cx, dir_ino, dir, name, false)?;
+        let _op = self.op(cx);
+        let links = Links {
+            nlink: ip.effnlink,
+            mode: ip.mode,
+        };
+        let (_, removal) = self.dir_remove(cx, dir_ino, dir, name, false, Some(links), None)?;
         // The directory's new times are the caller's to write later.
         dir.mtime = now;
         dir.ctime = now;
@@ -442,7 +486,15 @@ impl<B: BlockIo> Ufs<B> {
         if !self.dir_empty(cx, ip)? {
             return Err(Error::NotEmpty);
         }
-        self.dir_remove(cx, dir_ino, dir, name, true)?;
+        let _op = self.op(cx);
+        // The entry, the directory's `.`, and the parent's link from its
+        // `..` (FreeBSD's `softdep_setup_rmdir`).
+        let links = Links {
+            nlink: ip.effnlink,
+            mode: ip.mode,
+        };
+        self.dir_remove(cx, dir_ino, dir, name, true, Some(links), None)?;
+        self.journal_gone_dir(cx, ino, ip, dir_ino, dir);
         dir.effnlink = dir.effnlink.saturating_sub(1);
         dir.mtime = now;
         dir.ctime = now;
@@ -460,6 +512,22 @@ impl<B: BlockIo> Ufs<B> {
         self.write_inode(cx, ino, ip, Mode::Sync)
     }
 
+    /// For the journal: directory `ino` (`ip`), whose entry in `parent`
+    /// has just been recorded as removed, loses its `.`, and `parent`
+    /// (`pip`, before its count drops) the link its `..` held.
+    fn journal_gone_dir(&self, cx: &B::Cx, ino: u32, ip: &Inode, parent: u32, pip: &Inode) {
+        let dot = Links {
+            nlink: ip.effnlink.saturating_sub(1),
+            mode: ip.mode,
+        };
+        self.journal_ref(cx, JOP_REMREF, ino, ino, DOT_OFFSET, Some(dot));
+        let dotdot = Links {
+            nlink: pip.effnlink,
+            mode: pip.mode,
+        };
+        self.journal_ref(cx, JOP_REMREF, parent, ino, DOTDOT_OFFSET, Some(dotdot));
+    }
+
     /// Frees inode `ino`, which no entry names and nothing uses: its
     /// blocks and its extended attribute area, then the inode itself
     /// (FreeBSD's `ufs_inactive`, truncating with `IO_EXT | IO_NORMAL`).
@@ -475,6 +543,7 @@ impl<B: BlockIo> Ufs<B> {
         ip: &mut Inode,
         reserve: Reserve,
     ) -> Result<(), Error> {
+        let _op = self.op(cx);
         if let Some(mode) = self.release_inode(cx, sum, ino, ip, reserve)? {
             self.freefile(cx, sum, ino, mode)?;
         }
@@ -495,6 +564,7 @@ impl<B: BlockIo> Ufs<B> {
         ip: &mut Inode,
         reserve: Reserve,
     ) -> Result<Option<u16>, Error> {
+        let _op = self.op(cx);
         self.let_go(cx, sum, ino, ip, reserve, true)
     }
 
@@ -625,6 +695,11 @@ impl<B: BlockIo> Ufs<B> {
             return Err(Error::TooManyLinks);
         }
         let ordered = self.ordered();
+        let _op = self.op(cx);
+        let links = Links {
+            nlink: ip.effnlink,
+            mode: ip.mode,
+        };
         // Linked twice for a while.
         ip.link_up();
         ip.ctime = now;
@@ -671,8 +746,10 @@ impl<B: BlockIo> Ufs<B> {
                         Gone::Link
                     };
                     if is_dir && moved && self.soft {
+                        self.journal_parent(cx, JOP_ADDREF, tdir_ino, tdir, ino);
                         tdir.link_up();
                         dotdot = self.new_entry_after_copy(cx, tdir_ino);
+                        self.wait_new_name(cx, dotdot, entry);
                         self.wait_parent_link(cx, entry, tdir_ino);
                         self.write_inode(cx, tdir_ino, tdir, ordered)?;
                     }
@@ -686,10 +763,20 @@ impl<B: BlockIo> Ufs<B> {
                         entry,
                         gone,
                         &Removal::default(),
+                        Some((
+                            links,
+                            Links {
+                                nlink: tip.effnlink,
+                                mode: tip.mode,
+                            },
+                        )),
                     );
                     if let Err(e) = rewritten {
                         undo(self, ip);
                         return Err(e);
+                    }
+                    if tdir_target {
+                        self.journal_gone_dir(cx, tino, tip, tdir_ino, tdir);
                     }
                     tip.ctime = now;
                     if tdir_target {
@@ -723,14 +810,26 @@ impl<B: BlockIo> Ufs<B> {
                             undo(self, ip);
                             return Err(Error::TooManyLinks);
                         }
+                        self.journal_parent(cx, JOP_ADDREF, tdir_ino, tdir, ino);
                         tdir.link_up();
                         dotdot = self.new_entry_after_copy(cx, tdir_ino);
+                        self.wait_new_name(cx, dotdot, entry);
                         self.wait_parent_link(cx, entry, tdir_ino);
                         self.write_inode(cx, tdir_ino, tdir, ordered)?;
                     }
-                    if let Err(e) =
-                        self.dir_enter(cx, sum, tdir_ino, tdir, to_name, ino, kind, reserve, entry)
-                    {
+                    let entered = self.dir_enter(
+                        cx,
+                        sum,
+                        tdir_ino,
+                        tdir,
+                        to_name,
+                        ino,
+                        kind,
+                        reserve,
+                        entry,
+                        Some(links),
+                    );
+                    if let Err(e) = entered {
                         if is_dir && moved {
                             self.cancel_entry(cx, dotdot);
                             tdir.nlink -= 1;
@@ -748,7 +847,22 @@ impl<B: BlockIo> Ufs<B> {
         }
         // The old name goes (in the target directory if it is the same,
         // whose inode is `from_dir`, already written).
-        let (_, removal) = self.dir_remove(cx, from_dir_ino, from_dir, from_name, false)?;
+        let links = Links {
+            nlink: ip.effnlink,
+            mode: ip.mode,
+        };
+        // With a journal the old name stays on the disk until the new one
+        // is there.
+        let hold = if self.journaled() { entry } else { None };
+        let (_, removal) = self.dir_remove(
+            cx,
+            from_dir_ino,
+            from_dir,
+            from_name,
+            false,
+            Some(links),
+            hold,
+        )?;
         ip.effnlink -= 1;
         // With soft updates the count drops later, unless the old entry
         // never reached the disk (FreeBSD's `softdep_setup_remove`).
@@ -762,7 +876,19 @@ impl<B: BlockIo> Ufs<B> {
                 // that nor the old entry is on the disk (fsck would give
                 // the directory back to it).
                 let parent = *tdir_ino;
-                self.dir_rewrite(cx, ino, ip, b"..", parent, 4, dotdot, Gone::Link, &removal)?;
+                self.journal_parent(cx, JOP_REMREF, from_dir_ino, from_dir, ino);
+                self.dir_rewrite(
+                    cx,
+                    ino,
+                    ip,
+                    b"..",
+                    parent,
+                    4,
+                    dotdot,
+                    Gone::Link,
+                    &removal,
+                    None,
+                )?;
             }
             from_dir.effnlink = from_dir.effnlink.saturating_sub(1);
             if !self.soft {
@@ -773,6 +899,17 @@ impl<B: BlockIo> Ufs<B> {
         from_dir.mtime = now;
         from_dir.ctime = now;
         self.write_inode(cx, from_dir_ino, from_dir, ordered)
+    }
+
+    /// For the journal: directory `parent` (`pip`, before its count
+    /// changes) gains (`op` is [`JOP_ADDREF`]) or loses the link the `..`
+    /// of directory `child` gives it.
+    fn journal_parent(&self, cx: &B::Cx, op: u32, parent: u32, pip: &Inode, child: u32) {
+        let links = Links {
+            nlink: pip.effnlink,
+            mode: pip.mode,
+        };
+        self.journal_ref(cx, op, parent, child, DOTDOT_OFFSET, Some(links));
     }
 
     // ---- Soft updates' deferred work ----
@@ -789,6 +926,7 @@ impl<B: BlockIo> Ufs<B> {
         sum: &mut Summary,
         list: &[(u64, u64)],
     ) -> Result<(), Error> {
+        let _op = self.op(cx);
         for &(bno, size) in list {
             self.blkfree(cx, sum, bno, size)?;
         }
@@ -811,6 +949,7 @@ impl<B: BlockIo> Ufs<B> {
         gone: Gone,
         in_use: bool,
     ) -> Result<(), Error> {
+        let _op = self.op(cx);
         let n = gone.links();
         ip.nlink = ip.nlink.saturating_sub(n);
         self.soft(cx, |d| d.nlink_applied(ino, u32::from(n)));
@@ -846,6 +985,7 @@ impl<B: BlockIo> Ufs<B> {
 
     /// Does `work` with the inodes and the summary found through `env`.
     pub fn apply(&self, cx: &B::Cx, work: Work, env: &mut dyn WorkEnv<B>) -> Result<(), Error> {
+        let _op = self.op(cx);
         match work {
             Work::Free(list) => env.with_summary(&mut |sum| self.apply_free(cx, sum, &list)),
             Work::FreeFile { ino, mode } => {

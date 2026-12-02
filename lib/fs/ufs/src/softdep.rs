@@ -41,6 +41,7 @@ use alloc::vec::Vec;
 use intmap::{IntKey, IntMap};
 
 use crate::inode::{self, raw};
+use crate::journal::{BlkRec, JOP_NEWBLK, Journal};
 use crate::sb::{CK_INODE, Superblock};
 use crate::{EXT_SLOT, NDIRECT, NIADDR, NXADDR, idx, len64};
 
@@ -399,6 +400,9 @@ pub struct Deps {
     work: VecDeque<Work>,
     /// Bytes waiting to be freed.
     pending_free: u64,
+    /// With journaled soft updates, the journal: records are made with
+    /// the tracker held, as the changes they cover are.
+    journal: Option<Journal>,
 }
 
 impl Deps {
@@ -427,7 +431,41 @@ impl Deps {
             empty: BTreeSet::new(),
             work: VecDeque::new(),
             pending_free: 0,
+            journal: None,
         }
+    }
+
+    /// Journals from now on (`None`: no longer).
+    pub fn set_journal(&mut self, journal: Option<Journal>) {
+        self.journal = journal;
+    }
+
+    /// The journal, if there is one.
+    pub fn journal(&mut self) -> Option<&mut Journal> {
+        self.journal.as_mut()
+    }
+
+    /// A moment a checkpoint of the journal may be taken at, if this is
+    /// one: nothing waits here, no work is left, and no operation is under
+    /// way ([`Journal::mark`]).
+    #[must_use]
+    pub fn journal_mark(&self) -> Option<crate::journal::Mark> {
+        if !self.is_idle() {
+            return None;
+        }
+        self.journal.as_ref()?.mark()
+    }
+
+    /// Whether the journal is half full, counting the records the work
+    /// owed may make: a truncation to nothing names at most each direct
+    /// block and each indirect root, and an inode freed one more.
+    #[must_use]
+    pub fn journal_wants_checkpoint(&self) -> bool {
+        const EACH: usize = NDIRECT + NIADDR + 1;
+        let owed = (self.counts[3] + self.work.len()) * EACH;
+        self.journal
+            .as_ref()
+            .is_some_and(|j| j.wants_checkpoint(owed))
     }
 
     fn stamp(&mut self) -> Stamp {
@@ -582,7 +620,20 @@ impl Deps {
     /// whose buffer is at `cg_at` (`from` is 0, or the old size of
     /// fragments extended in place). Pointers to it wait for the group
     /// and for its contents (as file data, unless [`Self::contents`]).
-    pub fn new_block(&mut self, bno: u64, from: u64, size: u64, cg_at: u64, owner: u32) {
+    /// With a journal, the allocation is recorded as block `lbn` of the
+    /// file.
+    pub fn new_block(&mut self, bno: u64, from: u64, size: u64, cg_at: u64, owner: u32, lbn: i64) {
+        if let Some(j) = &mut self.journal {
+            let fsize = u64::from(self.sb.fsize);
+            j.block(BlkRec {
+                op: JOP_NEWBLK,
+                ino: owner,
+                blkno: bno,
+                lbn,
+                frags: u16::try_from(size.div_ceil(fsize)).unwrap_or(0),
+                oldfrags: u16::try_from(from.div_ceil(fsize)).unwrap_or(0),
+            });
+        }
         let stamp = self.stamp();
         let id = self.add(
             Kind::Alloc(Alloc {
@@ -644,7 +695,12 @@ impl Deps {
 
     /// Inode `ino` was allocated in the group whose buffer is at `cg_at`:
     /// it goes out zeroed until the group is written.
-    pub fn new_inode(&mut self, ino: u32, cg_at: u64) {
+    /// With a journal, the allocation is recorded (the entry to come, in
+    /// directory `parent`, is recorded when it is made).
+    pub fn new_inode(&mut self, ino: u32, cg_at: u64, parent: u32, mode: u16) {
+        if let Some(j) = &mut self.journal {
+            j.look_at(ino, parent, mode);
+        }
         let stamp = self.stamp();
         let id = self.add(Kind::Born(ino), &[Wait::Buffer { at: cg_at, stamp }]);
         let d = self.inode_dep(ino);
@@ -1049,6 +1105,14 @@ impl Deps {
         )
     }
 
+    /// Entry `id` (the `..` of a directory moved, about to be changed)
+    /// waits for entry `on` (the directory's new name) to be on the disk:
+    /// until then the old name is ([`Self::hold_removal`]), and `..`
+    /// agrees with it.
+    pub fn wait_entry(&mut self, id: Id, on: Id) {
+        self.add_wait(id, Wait::Item(on));
+    }
+
     /// Item `id` waits for inode `ino`'s next copy to be written.
     pub fn wait_copy(&mut self, id: Id, ino: u32) {
         self.add_wait(id, Wait::Copy(ino));
@@ -1238,6 +1302,69 @@ impl Deps {
             waits: removal,
             now,
         }
+    }
+
+    /// Whether the entry at byte `off` of the buffer at `at` has a change
+    /// that is not on the disk yet.
+    #[must_use]
+    pub fn entry_pending(&self, at: u64, off: u32) -> bool {
+        self.entries.contains_key(&(at, off))
+    }
+
+    /// The entry at byte `off` of block `lbn` of directory `dir` (buffer
+    /// at `at`, held), naming `ino` (of directory entry type `kind`), is
+    /// being removed by a rename whose new name is entry `until`: the
+    /// entry stays on the disk until the new name is there, so that a
+    /// crash never finds the file under neither name. The removal is a
+    /// change of the entry to an empty one (which the caller makes, in
+    /// place of joining it to the entry before), rolled back as any
+    /// changed entry ([`Self::place_entry`]) while it waits. The link the
+    /// entry held drops once the change is on the disk. Returns what the
+    /// removal waits for; `None` if there is nothing to hold it for (the
+    /// new name is on the disk already): the caller removes it as any
+    /// other ([`Self::remove_entry`]).
+    ///
+    /// An entry with changes of its own not on the disk yet (a name just
+    /// made, renamed again) keeps them: this one comes after them, and
+    /// each write of the block shows the entry as of the last change that
+    /// may go out ([`Self::write_start`]), so what waits for the earlier
+    /// name to be on the disk (an older name of the same file, held the
+    /// same way) is let go only when one name or the other is there.
+    ///
+    /// FreeBSD orders nothing here: its `dirrem` goes out with the block
+    /// whenever that is written, and a crash between the two writes
+    /// leaves the file linked from nowhere, which a full `fsck_ffs` puts
+    /// in `lost+found` and a journal's replay frees. With a journal that
+    /// is the loss of a file to a rename, hence this.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hold_removal(
+        &mut self,
+        dir: u32,
+        lbn: u64,
+        at: u64,
+        off: u32,
+        (ino, kind): (u32, u8),
+        until: Id,
+    ) -> Option<Removal> {
+        if !self.items.contains_key(&until) {
+            return None;
+        }
+        let id = self.new_entry(0);
+        self.add_wait(id, Wait::Item(until));
+        self.place_entry(
+            id,
+            dir,
+            lbn,
+            at,
+            off,
+            (ino, kind),
+            Gone::Link,
+            &Removal::default(),
+        );
+        Some(Removal {
+            waits: alloc::vec![Wait::Item(id)],
+            now: false,
+        })
     }
 
     /// Forgets the buffer at `at`, of a block of file `owner` that is

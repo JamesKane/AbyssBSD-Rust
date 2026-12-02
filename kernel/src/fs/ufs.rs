@@ -407,8 +407,6 @@ struct Shared {
     flushing: Mutex<()>,
     /// With soft updates, the tracker (idle while read-only).
     deps: Option<Arc<SoftDeps>>,
-    /// The superblock asked for a journal, which this mount turned off.
-    journal_dropped: bool,
     /// The superblock as on the disk since the mount last went read-only
     /// or was reloaded (`MNT_RELOAD`), if it did: what going read-write
     /// checks and writes back, rather than the one mounted.
@@ -500,15 +498,7 @@ impl UfsFs {
         // Soft updates follow the superblock from the start, so a mount
         // made read-write later (`mount -u`) has its tracker.
         let mut deps = None;
-        let journal_dropped = ufs.superblock().flags & ufs::sb::FS_SUJ != 0;
         if ufs.superblock().flags & ufs::sb::FS_DOSOFTDEP != 0 {
-            // No journal here: soft updates alone, and the journal flag
-            // off (written once read-write) so nothing replays a journal
-            // this mount left stale.
-            let flags = ufs.superblock().flags;
-            if flags & ufs::sb::FS_SUJ != 0 {
-                ufs.set_flags(flags & !ufs::sb::FS_SUJ);
-            }
             deps = Some(SoftDeps::new(ufs.superblock()));
         }
         ufs.io().use_ufs(ufs.superblock(), deps.as_ref());
@@ -528,7 +518,6 @@ impl UfsFs {
                 flushing: Mutex::new(&FLUSHING, ()),
                 applying: AtomicBool::new(false),
                 deps,
-                journal_dropped,
                 reloaded: PreemptLock::new(None),
                 failing: AtomicBool::new(false),
             }),
@@ -543,6 +532,12 @@ impl UfsFs {
             fs.shared.make_writable(s, force)?;
         }
         Ok(fs)
+    }
+
+    /// Whether a journal is kept (`MNT_SUJ`): on a read-write mount of a
+    /// file system with journaled soft updates.
+    pub(crate) fn journaled(&self) -> bool {
+        self.soft_updates() && self.shared.ufs.journaled()
     }
 
     /// Whether writes go with soft updates (`MNT_SOFTDEP`): on a
@@ -614,7 +609,14 @@ impl Shared {
     /// soft updates, whose summary may lag), and the file system marked
     /// dirty until unmounted cleanly. An unclean file system is refused
     /// unless `force`d or it has soft updates without a journal or an
-    /// owed fsck (FreeBSD's `ffs_mountfs` and `ffs_reload` rules).
+    /// owed fsck (FreeBSD's `ffs_mountfs` and `ffs_reload` rules): one
+    /// with a journal waits for `fsck_ffs -p` to replay it, which `rc`
+    /// runs before it remounts the root.
+    ///
+    /// With `FS_SUJ` the journal starts here (FreeBSD's `journal_mount`),
+    /// empty: its file is stamped with the mount time the superblock is
+    /// about to carry, and segments of an earlier mount, which carry
+    /// another, are passed over by `fsck_ffs`.
     fn make_writable(&self, s: &Sleepable, force: bool) -> Result<(), Errno> {
         if self.writable() {
             return Ok(());
@@ -623,24 +625,51 @@ impl Shared {
         let reloaded = self.reloaded.lock().clone();
         // As written from here on: with where it is mounted, and when.
         let mut sb = reloaded.as_deref().unwrap_or(ufs.superblock()).clone();
-        sb.set_mounted_on(&self.mounted_on, wall_seconds());
-        let sb = &sb;
+        // Never the time of the mount before: the journal's segments are
+        // told apart by it.
+        let mounted = wall_seconds().max(sb.mtime().saturating_add(1));
+        sb.set_mounted_on(&self.mounted_on, mounted);
         let name = ufs.io().disk.name();
         let soft = self.deps.is_some();
+        let journal = soft && sb.flags & ufs::sb::FS_SUJ != 0;
         // With soft updates an unclean file system holds nothing but
         // leaks: it mounts, and fsck runs in the background (FreeBSD's
         // rule), unless a journal or fsck is owed first.
-        let unclean_ok = soft && !self.journal_dropped && sb.flags & ufs::sb::FS_NEEDSFSCK == 0;
+        let unclean_ok = soft && !journal && sb.flags & ufs::sb::FS_NEEDSFSCK == 0;
         if !sb.clean {
             if !force && !unclean_ok {
-                kprintln!("ufs: {name} was not properly dismounted: read-write mount denied");
+                kprintln!(
+                    "ufs: {name} was not properly dismounted: read-write mount denied{}",
+                    if journal {
+                        "; a forced mount will invalidate the journal's contents"
+                    } else {
+                        ""
+                    }
+                );
                 return Err(Errno::EPERM);
             }
             kprintln!("ufs: WARNING: {name} was not properly dismounted");
         }
-        if self.journal_dropped {
-            kprintln!("ufs: {name}: journaled soft updates not supported; journal disabled");
+        // A journal set aside for want of room by an earlier mount is
+        // taken up again: its file still has the flags `tunefs -j disable`
+        // clears, though the superblock's flag is off. Only on a clean
+        // file system (after a crash without a journal, a full check
+        // comes first).
+        if let Some(deps) = self.deps.as_ref().filter(|_| journal || sb.clean) {
+            match ufs.start_journal(s, mounted, true) {
+                Ok(()) => {
+                    sb.flags |= ufs::sb::FS_SUJ;
+                    let _ = deps.journal_kept(true);
+                }
+                Err(e) => {
+                    if journal {
+                        kprintln!("ufs: {name}: no journal ({e:?}): soft updates alone");
+                    }
+                    sb.flags &= !ufs::sb::FS_SUJ;
+                }
+            }
         }
+        let sb = &sb;
         let mut sum = if soft {
             ufs.summary_from_groups_as(s, sb).map_err(errno)?
         } else {
@@ -667,16 +696,20 @@ impl Shared {
         }
         self.sync_all(s, true)?;
         self.writable.store(false, Ordering::Release);
+        // Nothing is written from here on: the journal starts again,
+        // empty, when the mount goes read-write.
+        if let Some(d) = &self.deps {
+            let _ = d.journal_kept(false);
+            self.ufs.stop_journal(s);
+        }
         // What was just written, for going read-write again.
         self.reread_superblock(s)
     }
 
-    /// Reads the superblock again into [`Self::reloaded`], as the mount
-    /// keeps it: no journal (`FS_SUJ` stays off).
+    /// Reads the superblock again into [`Self::reloaded`].
     fn reread_superblock(&self, s: &Sleepable) -> Result<(), Errno> {
         let ufs = &self.ufs;
-        let mut sb = ufs.reread_superblock(s).map_err(errno)?;
-        sb.flags &= !ufs::sb::FS_SUJ;
+        let sb = ufs.reread_superblock(s).map_err(errno)?;
         if sb.pending_blocks != 0 || sb.pending_inodes != 0 {
             kprintln!(
                 "WARNING: {}: reload pending error: blocks {} files {}",
@@ -834,6 +867,7 @@ impl Shared {
                 break;
             }
         }
+        self.checkpoint(s);
         let mut stuck = false;
         if let Some(deps) = &self.deps
             && !self.is_failing()
@@ -954,6 +988,102 @@ impl Shared {
         }
     }
 
+    /// Takes a checkpoint of the journal if this is a moment for one:
+    /// with no operation under way, nothing waiting in the tracker, and
+    /// no work left or being done, everything recorded so far is on the
+    /// disk once the buffers dirty at that moment are written, and its
+    /// segments are given up (see `ufs::journal`).
+    ///
+    /// Files removed but still open are recorded again first, since
+    /// nothing else on the disk leads to them (their link count is zero,
+    /// and no entry names them): FreeBSD's kernel chains them from the
+    /// superblock (`fs_sujfree`) for `fsck_ffs` to free; here a reference
+    /// record that counts for nothing has `fsck_ffs` look at each, find
+    /// no link, and free it the same.
+    fn checkpoint(&self, s: &Sleepable) {
+        let Some(deps) = &self.deps else {
+            return;
+        };
+        if !self.ufs.journaled() || !self.writable() {
+            return;
+        }
+        // Work taken is in nobody's count until it is done.
+        let _working = self.working.lock(s);
+        let mark = deps.with(s, |d| {
+            let mark = d.journal_mark()?;
+            d.journal().is_some_and(|j| j.retires(mark)).then_some(mark)
+        });
+        let Some(mark) = mark else {
+            return;
+        };
+        // What the tracker does not follow is in buffers by now (the
+        // groups of blocks and inodes freed, inodes whose counts the work
+        // dropped): every buffer dirty at this moment goes out, with
+        // nothing held back, as nothing waited. An in-core inode still to
+        // be copied holds nothing a record covers: pointers wait in the
+        // tracker for their copy, and counts are copied by whoever
+        // changes them.
+        let io = self.ufs.io();
+        if io.seen(io.cache.sync(s)).is_err() {
+            return;
+        }
+        let mut unlinked = Vec::new();
+        let _ = self.each_cell(|c| {
+            let st = c.lock(s);
+            if st.ip.nlink == 0 && st.ip.mode != 0 {
+                unlinked.push((c.ino, st.ip.mode));
+            }
+            Ok(())
+        });
+        deps.with(s, |d| {
+            if let Some(j) = d.journal() {
+                for &(ino, mode) in &unlinked {
+                    j.look_at(ino, ino, mode);
+                }
+                j.retire(mark);
+            }
+        });
+    }
+
+    /// With the journal half full, new operations wait here for a
+    /// checkpoint (FreeBSD's `softdep_prealloc` and `journal_suspend`
+    /// hold them back the same): everything is written and the work done
+    /// until one can be taken. The caller holds no inode lock.
+    fn journal_room(&self, s: &Sleepable) {
+        if !self.ufs.journaled() {
+            // Set aside by the operation that filled it.
+            if let Some(d) = self.deps.as_ref().filter(|d| d.has_journal())
+                && self.writable()
+                && d.journal_kept(false)
+            {
+                kprintln!(
+                    "ufs: {}: journal full: set aside until the next mount (soft updates alone)",
+                    self.ufs.io().disk.name()
+                );
+            }
+            return;
+        }
+        if !self.ufs.journal_wants_checkpoint(s) {
+            return;
+        }
+        // Called from the writing below: the outer call goes on.
+        if self.flushing.is_mine() {
+            return;
+        }
+        let _flushing = self.flushing.lock(s);
+        for _ in 0..8 {
+            if !self.ufs.journal_wants_checkpoint(s) {
+                break;
+            }
+            self.sync_pages(s);
+            self.wait_writes(s);
+            let _ = self.write_inodes(s, Mode::Delayed);
+            let _ = self.ufs.io().cache.sync(s);
+            self.process_work(s);
+            self.checkpoint(s);
+        }
+    }
+
     /// Out of space with soft updates: writes and does the work until what
     /// waited to be freed is (FreeBSD's `softdep_request_cleanup` from the
     /// top). File pages are written too: a block's free can wait for the
@@ -1003,6 +1133,7 @@ impl Shared {
     /// go below it, writing (FreeBSD's `request_cleanup`). The caller
     /// holds no inode lock.
     fn throttle(&self, s: &Sleepable) {
+        self.journal_room(s);
         if self.deps_held() <= softdep_limit() {
             return;
         }
@@ -1375,6 +1506,11 @@ impl Node for UfsNode {
     fn setattr(&mut self, s: &Sleepable, a: &SetAttr) -> Result<(), Errno> {
         let shared = Arc::clone(&self.fs);
         let sum = shared.sum()?;
+        // A truncation makes journal records: it waits for room as the
+        // other operations do.
+        if a.size.is_some() {
+            shared.journal_room(s);
+        }
         let t = now();
         let mut st = self.cell.lock(s);
         st.data_gen = st.data_gen.wrapping_add(1);

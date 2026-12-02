@@ -477,6 +477,14 @@ impl Superblock {
         }
     }
 
+    /// When the file system was last mounted read-write (`fs_mtime`).
+    #[must_use]
+    pub fn mtime(&self) -> i64 {
+        let mut b = [0; 8];
+        b.copy_from_slice(&self.raw[off::MTIME..off::MTIME + 8]);
+        i64::from_le_bytes(b)
+    }
+
     /// Records a read-write mount on `path` at `time`, to be written with
     /// the next superblock: `fs_fsmnt`, cut to leave a NUL and padded with
     /// them, and `fs_mtime` (FreeBSD's `ffs_mountfs`).
@@ -518,6 +526,24 @@ impl Superblock {
             b[off::CKHASH..off::CKHASH + 4].copy_from_slice(&crc.to_le_bytes());
         }
         b
+    }
+
+    /// Takes flags `clear` out of the superblock in `b` (as on the
+    /// disk), with its check-hash recomputed.
+    pub(crate) fn without_flags(&self, b: &mut [u8], clear: u32) {
+        let at = off::FLAGS..off::FLAGS + 4;
+        let flags = u32::from_le_bytes([
+            b[at.start],
+            b[at.start + 1],
+            b[at.start + 2],
+            b[at.start + 3],
+        ]);
+        b[at].copy_from_slice(&(flags & !clear).to_le_bytes());
+        if self.metackhash & CK_SUPERBLOCK != 0 {
+            b[off::CKHASH..off::CKHASH + 4].fill(0);
+            let crc = crc32c(!0, &b[..crate::idx(self.sbsize)]);
+            b[off::CKHASH..off::CKHASH + 4].copy_from_slice(&crc.to_le_bytes());
+        }
     }
 
     // Addresses, in fragments (FreeBSD's fs.h macros, for UFS2).

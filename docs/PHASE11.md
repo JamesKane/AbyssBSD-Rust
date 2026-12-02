@@ -333,6 +333,20 @@ Open:
   stock crashed on.
 - **Exit:** a stock-installed SU+J root keeps its journal under AbyssBSD, and the crash set passes
   on both architectures.
+- **Status (2026-12-02): done.** `lib/fs/ufs/src/journal.rs` writes the journal; VFS.md §10.3 says how, and
+  where it differs from FreeBSD's kernel. Its tests read segments FreeBSD 15.1 wrote
+  (`tests/corpus/freebsd/sujournal`). The host crash tests make journaled file systems too, and stock
+  `fsck_ffs -p` replays every crash image. `cargo xtask crash-test --journal` passes on both architectures
+  (x86_64 eight rounds, Arm six): the first boot is on a file system stock FreeBSD crashed on, which the guest's
+  own `fsck_ffs -p` replays; every other round's image is replayed by the guest at its next boot. The self-hosting
+  root, given a journal by stock `tunefs -j enable`, mounts as `journaled soft-updates`, and after the guest
+  was killed mid-workload `rc`'s `fsck -p` replayed the journal at boot ("SU+J Recovering", marked clean), the
+  `fsync`ed files whole, a full `fsck_ffs -f -n` from the server finding nothing after a clean shutdown.
+  What a full check still finds after a replay is listed with the tests (`fsck_replays` in `soft_tests.rs`,
+  `replay_leaves` in `xtask/src/crash.rs`): stock's own journals leave the same. One defect of stock's turned
+  up: FreeBSD 15.1's `fsck_ffs -p` gives up ("Directory N name not found") on journals its own kernel wrote
+  across renames of directories, so the stock-crashed workload has none. Left for the P11 exit: the long
+  runs (many seeds, the full boot tier, kyua).
 
 ### P11.5 Hardening and the `unsafe` review
 - **Prove what exists:** tests that fail without SMEP, SMAP or PAN; a ktest that walks the kernel

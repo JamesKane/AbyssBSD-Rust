@@ -35,7 +35,7 @@ sees, not the source of the code ([ADR-0007](adr/0007-license-and-clean-implemen
 
 ### 1.2 Non-goals for Phase 5
 
-- SU+J (Phase 11), quotas, ACLs and extended attributes (Phase 6, with credentials), snapshots, UFS1
+- SU+J (Phase 11, §10.3), quotas, ACLs and extended attributes (Phase 6, with credentials), snapshots, UFS1
   writing, ZFS, NFS, FUSE, nullfs/unionfs.
 - Swap and a full pageout daemon (Phase 6+). P5 reclaims clean cached pages under pressure and
   throttles writers. It does not page anonymous memory out.
@@ -286,7 +286,7 @@ default FreeBSD install with `tmpmfs`. Its `statfs` follows FreeBSD's tmpfs.
 
 `lib/fs/ufs` holds the format and an engine over `BlockIo`. A `BlockIo` read hands a closure the bytes
 at a sector-aligned offset; write and flush come with stage 2. Each call takes the implementation's
-context type: `Sleepable` in the kernel, `()` on the host and in the loader. It is built in three
+context type: `Sleepable` in the kernel, `()` on the host and in the loader. It is built in four
 stages, each validated on the build server.
 
 1. **Read**:
@@ -347,6 +347,33 @@ stages, each validated on the build server.
    It is tested on the host: random workloads run over a cache that writes buffers back in
    random order and file data late, and crash at random points; FreeBSD's `fsck_ffs -p` must
    preen every crash image. In QEMU, `cargo xtask crash-test` kills the VM mid-workload.
+4. **The journal of soft updates** (SU+J, `FS_SUJ`; Phase 11): on a file system that has one
+   (`newfs -j`, `tunefs -j enable`), every change of a name or of a block's owner is recorded in
+   `.sujournal` before the metadata that makes it reaches the disk, in FreeBSD's format (`struct jsegrec`,
+   `jrefrec`, `jblkrec`), so `fsck_ffs -p` replays the journal in place of a full check. The mount shows
+   `MNT_SUJ`. An unclean journaled file system mounts read-only (read-write only when forced, as on
+   FreeBSD), and `rc`'s `fsck -p` replays it.
+
+   - A record is made, under the tracker's lock, before its change to a buffer. The journal is written
+     out before any metadata buffer (but the superblock) and before file data.
+   - Records are retired by checkpoint, not one by one as FreeBSD's `jseg` dependencies do: when the
+     tracker is idle a mark is taken, every buffer dirty at that moment is written, files open and
+     unlinked are recorded again, and all segments before the mark are retired (`jsr_oldest`).
+   - New operations wait for a checkpoint once the journal is half full, counting what pending work
+     will still record. Live segments are never written over: if the journal runs out all the same,
+     the superblock goes out without `FS_SUJ` first and the file system runs on soft updates alone
+     until its next clean mount, which takes the journal up again.
+   - A truncation names, entry by entry, only what a kept indirect block loses; a block freed whole
+     is named by the record of what pointed at it, and `fsck_ffs` follows it down.
+   - With a journal, a rename keeps the old name on the disk until the new one is there, and a
+     moved directory's `..` waits for its new name; without those, a replay finds a link count
+     the records cannot explain.
+   - All chunks of a new directory fragment are made valid empty chunks, since the replay reads
+     directory blocks that the inode's size does not cover yet.
+
+   After a replay a full check may still report what the journal does not carry (block counts,
+   the summary, a size beyond the last block, a directory briefly with two names); stock's
+   journals leave the same, and the tests list them.
 
 The engine is synchronous over `BlockIo`. In the kernel, `BlockIo` is the buffer cache. On the
 host it is an image file. File data goes through the page cache, and the engine only maps file

@@ -168,6 +168,10 @@ impl<B: BlockIo> Ufs<B> {
                 }
             },
         )?;
+        // The journal's flag is on the disk only while one is kept.
+        if !self.journaled() {
+            sum.sb.flags &= !crate::sb::FS_SUJ;
+        }
         let bytes = sum.sb.encode(&sum.totals, clean, time, sum.optim);
         self.io.modify(
             cx,
@@ -383,7 +387,7 @@ impl<B: BlockIo> Ufs<B> {
         &self,
         cx: &B::Cx,
         sum: &mut Summary,
-        owner: u32,
+        owner: (u32, i64),
         cg: u32,
         bpref: u64,
         size: u64,
@@ -398,7 +402,7 @@ impl<B: BlockIo> Ufs<B> {
         self.with_cg(cx, cg, |g| {
             let got = self.alloccg_in(sum, g, cg, bpref, size, rsize);
             if let Some(bno) = got {
-                self.soft(cx, |d| d.new_block(bno, 0, rsize, cg_at, owner));
+                self.soft(cx, |d| d.new_block(bno, 0, rsize, cg_at, owner.0, owner.1));
             }
             got
         })
@@ -482,28 +486,32 @@ impl<B: BlockIo> Ufs<B> {
     /// `ffs_alloc`); the caller adds them to the inode's block count. Out
     /// of space with soft updates, frees due are done first and it tries
     /// again.
+    #[allow(clippy::too_many_arguments)]
     pub fn alloc(
         &self,
         cx: &B::Cx,
         sum: &mut Summary,
         ino: u32,
+        lbn: i64,
         bpref: u64,
         size: u64,
         reserve: Reserve,
     ) -> Result<u64, Error> {
-        match self.alloc_once(cx, sum, ino, bpref, size, reserve) {
+        match self.alloc_once(cx, sum, ino, lbn, bpref, size, reserve) {
             Err(Error::NoSpace) if self.reclaim(cx, sum) => {
-                self.alloc_once(cx, sum, ino, bpref, size, reserve)
+                self.alloc_once(cx, sum, ino, lbn, bpref, size, reserve)
             }
             r => r,
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn alloc_once(
         &self,
         cx: &B::Cx,
         sum: &mut Summary,
         ino: u32,
+        lbn: i64,
         bpref: u64,
         size: u64,
         reserve: Reserve,
@@ -524,7 +532,7 @@ impl<B: BlockIo> Ufs<B> {
             sb.dtog(bpref)
         };
         self.hashalloc(cg, bpref, |cg, pref| {
-            self.alloccg(cx, sum, ino, cg, pref, size, size)
+            self.alloccg(cx, sum, (ino, lbn), cg, pref, size, size)
         })?
         .ok_or(Error::NoSpace)
     }
@@ -537,7 +545,7 @@ impl<B: BlockIo> Ufs<B> {
         &self,
         cx: &B::Cx,
         sum: &mut Summary,
-        owner: u32,
+        owner: (u32, i64),
         cg: u32,
         bprev: u64,
         osize: u64,
@@ -576,7 +584,9 @@ impl<B: BlockIo> Ufs<B> {
             sum.totals.nffree -= i64::from(n);
             sum.cs[idx(cg)].nffree -= int32(n);
             sum.modified = true;
-            self.soft(cx, |d| d.new_block(bprev, osize, nsize, cg_at, owner));
+            self.soft(cx, |d| {
+                d.new_block(bprev, osize, nsize, cg_at, owner.0, owner.1)
+            });
             true
         })
     }
@@ -595,6 +605,7 @@ impl<B: BlockIo> Ufs<B> {
         cx: &B::Cx,
         sum: &mut Summary,
         ino: u32,
+        lbn: i64,
         bprev: u64,
         bpref: u64,
         osize: u64,
@@ -605,7 +616,7 @@ impl<B: BlockIo> Ufs<B> {
     ) -> Result<(u64, Option<(u64, u64)>), Error> {
         let once = |sum: &mut Summary| {
             self.realloccg_once(
-                cx, sum, ino, bprev, bpref, osize, nsize, reserve, metadata, carried,
+                cx, sum, ino, lbn, bprev, bpref, osize, nsize, reserve, metadata, carried,
             )
         };
         match once(sum) {
@@ -620,6 +631,7 @@ impl<B: BlockIo> Ufs<B> {
         cx: &B::Cx,
         sum: &mut Summary,
         ino: u32,
+        lbn: i64,
         bprev: u64,
         bpref: u64,
         osize: u64,
@@ -635,7 +647,7 @@ impl<B: BlockIo> Ufs<B> {
             return Err(Error::NoSpace);
         }
         let cg = sb.dtog(bprev);
-        if self.fragextend(cx, sum, ino, cg, bprev, osize, nsize)? {
+        if self.fragextend(cx, sum, (ino, lbn), cg, bprev, osize, nsize)? {
             // The fragments taken read as zeros (FreeBSD zeroes them in
             // the buffer). A directory rewrites its block itself, and a
             // caller that `carried` the data clears them in memory.
@@ -660,9 +672,21 @@ impl<B: BlockIo> Ufs<B> {
             }
             u64::from(sb.bsize)
         };
+        // The fragments left behind, in the journal before the move: they
+        // are the file's until the new pointer is on the disk.
+        self.journal(cx, |j| {
+            j.block(crate::journal::BlkRec {
+                op: crate::journal::JOP_FREEBLK,
+                ino,
+                blkno: bprev,
+                lbn,
+                frags: u16::try_from(sb.numfrags(osize)).unwrap_or(0),
+                oldfrags: 0,
+            });
+        });
         let bno = self
             .hashalloc(cg, bpref, |cg, pref| {
-                self.alloccg(cx, sum, ino, cg, pref, request, nsize)
+                self.alloccg(cx, sum, (ino, lbn), cg, pref, request, nsize)
             })?
             .ok_or(Error::NoSpace)?;
         // Move the old contents; the new part reads as zeros.
@@ -878,7 +902,7 @@ impl<B: BlockIo> Ufs<B> {
         self.hashalloc(cg, u64::from(ipref), |cg, pref| {
             // `pref` is an inode number, from a `u32`.
             let pref = u32::try_from(pref).unwrap_or(0);
-            self.nodealloccg(cx, sum, cg, pref, is_dir, random)
+            self.nodealloccg(cx, sum, cg, pref, (parent_ino, mode), random)
                 .map(|o| o.map(u64::from))
         })?
         .and_then(|i| u32::try_from(i).ok())
@@ -894,10 +918,11 @@ impl<B: BlockIo> Ufs<B> {
         sum: &mut Summary,
         cg: u32,
         ipref: u32,
-        is_dir: bool,
+        (parent, mode): (u32, u16),
         random: fn() -> u32,
     ) -> Result<Option<u32>, Error> {
         let sb = &self.sb;
+        let is_dir = mode & 0o170_000 == 0o040_000;
         loop {
             if sum.cs[idx(cg)].nifree == 0 {
                 return Ok(None);
@@ -923,7 +948,9 @@ impl<B: BlockIo> Ufs<B> {
                 if is_dir {
                     g.add_ndir(1);
                 }
-                self.soft(cx, |d| d.new_inode(cg * sb.ipg + local, cg_at));
+                self.soft(cx, |d| {
+                    d.new_inode(cg * sb.ipg + local, cg_at, parent, mode)
+                });
                 Some(Ok(local))
             })?;
             let local = match choice {
