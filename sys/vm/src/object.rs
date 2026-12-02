@@ -535,8 +535,11 @@ pub fn pick_anon(want: usize, out: &mut Vec<Evicted>, pick: Pick) {
 /// all: they stay, and are aged no more.
 pub fn anon_used(used: &[Evicted]) {
     for e in used {
-        if let Some(mut inner) = e.object.inner.try_lock()
-            && let Some(p) = inner.pages.get_mut(&e.index)
+        // Waited for, not tried: a page left marked as on its way out is
+        // waited for by everything that looks it up, for good (a try that
+        // lost to a reader of the object did exactly that).
+        let mut inner = e.object.inner.lock();
+        if let Some(p) = inner.pages.get_mut(&e.index)
             && p.pfn == e.pfn
         {
             p.paging = false;

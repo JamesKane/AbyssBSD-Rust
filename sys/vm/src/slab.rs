@@ -411,6 +411,9 @@ pub struct HeapStats {
     pub slab_pages: u64,
     /// Pages in large allocations.
     pub large_pages: u64,
+    /// Large blocks out now, by order (a diagnosis aid: what size the
+    /// pages are in).
+    pub large_by_order: [u64; 12],
 }
 
 /// The kernel heap over page source `S`, with magazines for `CPUS` CPUs
@@ -429,6 +432,7 @@ pub struct Heap<S, const CPUS: usize> {
     zone_of: [u8; MAX_SMALL / 16 + 1],
     magazine_pages: AtomicU64,
     large_pages: AtomicU64,
+    large_orders: [AtomicU64; 12],
 }
 
 // SAFETY: class state is behind locks; a CPU's magazines are only touched
@@ -504,6 +508,7 @@ impl<S: PageSource, const CPUS: usize> Heap<S, CPUS> {
             magazines: [const { [const { UnsafeCell::new(CpuMags::new()) }; NSLOTS] }; CPUS],
             magazine_pages: AtomicU64::new(0),
             large_pages: AtomicU64::new(0),
+            large_orders: [const { AtomicU64::new(0) }; 12],
         }
     }
 
@@ -871,6 +876,9 @@ impl<S: PageSource, const CPUS: usize> Heap<S, CPUS> {
             Some(p) => {
                 // Relaxed: a statistic.
                 self.large_pages.fetch_add(order.pages(), Ordering::Relaxed);
+                if let Some(n) = self.large_orders.get(usize::from(order.get())) {
+                    n.fetch_add(1, Ordering::Relaxed);
+                }
                 p.as_ptr()
             }
             None => ptr::null_mut(),
@@ -888,6 +896,9 @@ impl<S: PageSource, const CPUS: usize> Heap<S, CPUS> {
             return;
         };
         self.large_pages.fetch_sub(order.pages(), Ordering::Relaxed);
+        if let Some(n) = self.large_orders.get(usize::from(order.get())) {
+            n.fetch_sub(1, Ordering::Relaxed);
+        }
         // SAFETY: per the caller's contract, `p` is a block of `order`.
         unsafe { self.source.free_pages(p, order) };
     }
@@ -900,6 +911,9 @@ impl<S: PageSource, const CPUS: usize> Heap<S, CPUS> {
             large_pages: self.large_pages.load(Ordering::Relaxed),
             ..HeapStats::default()
         };
+        for (n, o) in s.large_by_order.iter_mut().zip(&self.large_orders) {
+            *n = o.load(Ordering::Relaxed);
+        }
         for c in 0..NSLOTS {
             let spec = self.spec(c);
             let class = self.classes[c].lock();

@@ -91,6 +91,11 @@ pub(crate) fn start_heap_trim() {
     });
 }
 
+/// Heap occupancy as it stands, for a report from a hung or dying kernel.
+pub(crate) fn heap_stats_now() -> HeapStats {
+    HEAP.stats()
+}
+
 /// Heap occupancy, after returning this CPU's cached objects.
 pub(crate) fn heap_stats() -> HeapStats {
     HEAP.drain_this_cpu();

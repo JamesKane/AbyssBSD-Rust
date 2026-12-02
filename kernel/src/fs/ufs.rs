@@ -2670,29 +2670,16 @@ impl Pager for FilePager {
 
     fn write_back_run(&self, index: PageIndex, buf: &[u8]) -> Result<(), PagerError> {
         let s = sleepable();
-        let ufs = &self.fs.ufs;
-        let pages = buf.as_chunks::<PAGE_LEN>().0;
-        // The inode stays locked while the run goes, as for one page: its
-        // blocks cannot be freed and reused meanwhile.
-        let mut st = self.cell.lock(&s);
-        st.data_gen = st.data_gen.wrapping_add(1);
-        let Some((extents, lbns)) = self.extents(&s, &st, index, pages.len())? else {
-            // A hole a mapping wrote into: page by page, allocating.
-            drop(st);
-            for (i, page) in (index..).zip(pages) {
-                self.write_back(i, page)?;
-            }
-            return Ok(());
-        };
-        // After a write of these blocks still under way.
-        self.cell.writing.wait(&s, lbns);
-        let parts: Vec<(u64, &[u8])> = extents
-            .into_iter()
-            .map(|(disk, from, len)| (disk, &buf[from..from + len]))
-            .collect();
-        ufs.io()
-            .write_data_parts(&s, &parts)
-            .map_err(|_| PagerError)
+        // A write that waits for its transfer is in flight as one that does
+        // not is: held back while too much is (FreeBSD's `waitrunningbufspace`),
+        // so that the copies the disk layer makes of them stay a few megabytes
+        // and not what the daemon's laundry and every writer's `sync` add up to.
+        wait_running(&s);
+        let bytes = u64::try_from(buf.len()).unwrap_or(0);
+        RUNNING.fetch_add(bytes, Ordering::AcqRel);
+        let r = self.write_back_run_counted(&s, index, buf);
+        running_done(bytes);
+        r
     }
 
     fn start_write_back_run(
@@ -2750,6 +2737,36 @@ impl Pager for FilePager {
 }
 
 impl FilePager {
+    /// [`Pager::write_back_run`] after the accounting.
+    fn write_back_run_counted(
+        &self,
+        s: &Sleepable,
+        index: PageIndex,
+        buf: &[u8],
+    ) -> Result<(), PagerError> {
+        let ufs = &self.fs.ufs;
+        let pages = buf.as_chunks::<PAGE_LEN>().0;
+        // The inode stays locked while the run goes, as for one page: its
+        // blocks cannot be freed and reused meanwhile.
+        let mut st = self.cell.lock(s);
+        st.data_gen = st.data_gen.wrapping_add(1);
+        let Some((extents, lbns)) = self.extents(s, &st, index, pages.len())? else {
+            // A hole a mapping wrote into: page by page, allocating.
+            drop(st);
+            for (i, page) in (index..).zip(pages) {
+                self.write_back(i, page)?;
+            }
+            return Ok(());
+        };
+        // After a write of these blocks still under way.
+        self.cell.writing.wait(s, lbns);
+        let parts: Vec<(u64, &[u8])> = extents
+            .into_iter()
+            .map(|(disk, from, len)| (disk, &buf[from..from + len]))
+            .collect();
+        ufs.io().write_data_parts(s, &parts).map_err(|_| PagerError)
+    }
+
     /// Where on the disk the run of `pages` pages from `index` goes: each
     /// extent's disk byte, its start in the run, and its length, with the
     /// file blocks the run covers; `None` if it covers a hole inside the

@@ -278,6 +278,8 @@ pub(crate) fn zone_report() {
             a.free_blocks(zone)
         );
     }
+    drop(phys);
+    kprintln!("heap: {:?}", heap::heap_stats_now());
 }
 
 /// A block of `order` from the buddy allocator itself, for `class`.
