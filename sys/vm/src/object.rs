@@ -233,6 +233,11 @@ fn dirty_sub(n: usize) {
 pub trait SwapSpace: Send + Sync {
     /// A free slot, or `None` when swap is full or absent.
     fn alloc(&self) -> Option<u64>;
+    /// `n` free slots in a row on one device (written in one transfer), the
+    /// first one's number, or `None` where there is no such run.
+    fn alloc_run(&self, n: usize) -> Option<u64> {
+        if n == 1 { self.alloc() } else { None }
+    }
     /// Gives `slot` back.
     fn free(&self, slot: u64);
     /// Writes `page` (one page of bytes) to `slot`; may sleep.
@@ -591,7 +596,13 @@ pub fn swap_slot() -> Option<u64> {
     swap_space()?.alloc()
 }
 
-/// Writes `bytes` to `slot`.
+/// `n` slots in a row, or `None`.
+#[must_use]
+pub fn swap_slot_run(n: usize) -> Option<u64> {
+    swap_space()?.alloc_run(n)
+}
+
+/// Writes `bytes` (one or more pages) from `slot` on.
 pub fn swap_write(slot: u64, bytes: &[u8]) -> Result<(), PagerError> {
     swap_space().ok_or(PagerError)?.write(slot, bytes)
 }

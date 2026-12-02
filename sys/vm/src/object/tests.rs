@@ -588,7 +588,10 @@ fn a_swapped_copy_hides_the_page_below() {
     assert_eq!(swap_out(mem, &shadow), 1);
     assert_eq!(shadow.resident(), 0);
     assert!(below.resident_page(0).is_some());
-    assert!(shadow.resident_page(0).is_none(), "the older page must not show");
+    assert!(
+        shadow.resident_page(0).is_none(),
+        "the older page must not show"
+    );
     assert!(shadow.code_page(0).is_none());
     // And the copy reads back with what was written to it.
     let pfn = shadow.fill(0).unwrap();

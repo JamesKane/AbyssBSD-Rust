@@ -279,6 +279,9 @@ fn reclaim_mapped(s: &Sleepable, want: usize) -> (usize, usize) {
     (freed, looked)
 }
 
+/// Pages written to swap in one transfer.
+const SWAP_RUN: usize = 32;
+
 /// Batches of aged pages a pass looks at, and of fresh pages it ages.
 const AGED_BATCHES: usize = 64;
 const FRESH_BATCHES: usize = 128;
@@ -315,20 +318,48 @@ fn reclaim_anon(s: &Sleepable, want: usize) -> (usize, usize) {
         }
         vm::object::anon_used(&used);
         AddressSpace::revoke_all(s, &cold);
-        let mut bytes = alloc::vec![0u8; 4096];
-        for page in cold {
-            let Some(slot) = vm::object::swap_slot() else {
-                vm::object::swap_out_done(&page, None);
-                continue;
+        // In runs, each written in one transfer to slots in a row
+        // (`swp_pager_putpages` clusters the same way).
+        let mut bytes = alloc::vec![0u8; SWAP_RUN * 4096];
+        for run in cold.chunks(SWAP_RUN) {
+            let (slot, n) = match vm::object::swap_slot_run(run.len()) {
+                Some(slot) => (slot, run.len()),
+                None => match vm::object::swap_slot() {
+                    Some(slot) => (slot, 1),
+                    None => {
+                        for page in run {
+                            vm::object::swap_out_done(page, None);
+                        }
+                        continue;
+                    }
+                },
             };
-            vm::object::read_for_swap(&page, &mut bytes);
-            if vm::object::swap_write(slot, &bytes).is_ok() {
-                if vm::object::swap_out_done(&page, Some(slot)) {
-                    freed += 1;
+            let (now, later) = run.split_at(n);
+            for (k, page) in now.iter().enumerate() {
+                vm::object::read_for_swap(page, &mut bytes[k * 4096..(k + 1) * 4096]);
+            }
+            let ok = vm::object::swap_write(slot, &bytes[..n * 4096]).is_ok();
+            for (k, page) in now.iter().enumerate() {
+                if ok {
+                    freed += usize::from(vm::object::swap_out_done(page, Some(slot + k as u64)));
+                } else {
+                    vm::object::swap_free(slot + k as u64);
+                    vm::object::swap_out_done(page, None);
                 }
-            } else {
-                vm::object::swap_free(slot);
-                vm::object::swap_out_done(&page, None);
+            }
+            // What did not fit in a run of that size goes alone.
+            for page in later {
+                let Some(slot) = vm::object::swap_slot() else {
+                    vm::object::swap_out_done(page, None);
+                    continue;
+                };
+                vm::object::read_for_swap(page, &mut bytes[..4096]);
+                if vm::object::swap_write(slot, &bytes[..4096]).is_ok() {
+                    freed += usize::from(vm::object::swap_out_done(page, Some(slot)));
+                } else {
+                    vm::object::swap_free(slot);
+                    vm::object::swap_out_done(page, None);
+                }
             }
         }
     }

@@ -61,6 +61,38 @@ impl Device {
         None
     }
 
+    /// `n` free pages in a row, taken.
+    fn take_run(&mut self, n: u64) -> Option<u64> {
+        let start = (self.hint as u64 * 64).min(self.pages);
+        let mut run = 0;
+        let mut first = 0;
+        for k in 0..self.pages {
+            let page = (start + k) % self.pages;
+            if page == 0 {
+                run = 0;
+            }
+            let taken =
+                self.bitmap[usize::try_from(page / 64).unwrap_or(0)] & (1 << (page % 64)) != 0;
+            if taken {
+                run = 0;
+                continue;
+            }
+            if run == 0 {
+                first = page;
+            }
+            run += 1;
+            if run == n {
+                for p in first..first + n {
+                    self.bitmap[usize::try_from(p / 64).unwrap_or(0)] |= 1 << (p % 64);
+                }
+                self.used += n;
+                self.hint = usize::try_from((first + n) / 64).unwrap_or(0) % self.bitmap.len();
+                return Some(self.base + first);
+            }
+        }
+        None
+    }
+
     fn give(&mut self, slot: u64) {
         let page = slot - self.base;
         let (w, bit) = (usize::try_from(page / 64).unwrap_or(0), page % 64);
@@ -107,6 +139,12 @@ impl SwapSpace for Space {
     fn alloc(&self) -> Option<u64> {
         let mut t = TABLE.lock();
         t.devices.iter_mut().find_map(Device::take)
+    }
+
+    fn alloc_run(&self, n: usize) -> Option<u64> {
+        let n = n as u64;
+        let mut t = TABLE.lock();
+        t.devices.iter_mut().find_map(|d| d.take_run(n))
     }
 
     fn free(&self, slot: u64) {

@@ -159,5 +159,6 @@ Each step ends with its tests and a guest run. Steps 1 and 2 change no interface
   for the daemon for every caller (a program loader writing a new stack, a debugger), not only
   faults. Measured in an 863 MiB guest with a 4 GiB swap disk (`--extra-disk`): 1,400 MiB of
   anonymous memory written and read back twice, all pages right, in 2 min 18 s (1 min 33 s in
-  the kernel: each page is its own I/O); next, clustered writes. Wired pages (`mlock`) are
+  the kernel: each page is its own I/O). Written in runs of up to 32 pages to slots in a row
+  (`SwapSpace::alloc_run`), it takes 19.6 s (12 s in the kernel). Wired pages (`mlock`) are
   taken as in use by the aging look, but a page wired after it is not held.
