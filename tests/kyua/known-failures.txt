@@ -188,3 +188,4 @@ sbin/swapon/swapon_test:attach_md_eli           # no GEOM_ELI class (`geli oneti
 sbin/swapon/swapon_test:attach_dev_md_eli       # no GEOM_ELI class (`geli onetime`): GELI comes with M-Z (ROADMAP)
 sbin/swapon/swapon_test:attach_mdX_eli          # no GEOM_ELI class (`geli onetime`): GELI comes with M-Z (ROADMAP)
 sbin/swapon/swapon_test:attach_dev_mdX_eli      # no GEOM_ELI class (`geli onetime`): GELI comes with M-Z (ROADMAP)
+sys/vm/mlock_test:mlock__superpage_fault        # skipped: no superpage mappings of user memory (hw.pagesizes has the base page alone)

@@ -107,6 +107,8 @@ struct Proc {
     map: VmMap,
     ptes: BTreeMap<u64, (Pfn, Prot)>,
     faults: usize,
+    /// Pages a write copied into a shared object: (index, older frame).
+    stale: Vec<(u64, Pfn)>,
 }
 
 impl Proc {
@@ -116,6 +118,7 @@ impl Proc {
             map: VmMap::new(VirtAddr::new(BASE)..VirtAddr::new(BASE + (1 << 30)), pages),
             ptes: BTreeMap::new(),
             faults: 0,
+            stale: Vec::new(),
         }
     }
 
@@ -144,6 +147,10 @@ impl Proc {
                 // The map lock would be let go here.
                 crate::fault::Outcome::Fill(o, i) => {
                     o.fill(i).map_err(|_| FaultError::PastEnd)?;
+                }
+                // The other processes' tables are the test's to clear.
+                crate::fault::Outcome::Shared(old) => {
+                    self.stale.push((old.index, old.pfn));
                 }
             }
         };
@@ -175,6 +182,7 @@ impl Proc {
             map: forked.child,
             ptes: BTreeMap::new(),
             faults: 0,
+            stale: Vec::new(),
         }
     }
 
@@ -395,6 +403,36 @@ fn protect_checks_the_maximum_and_passes_over_holes() {
     assert_eq!(p.map.entries().count(), 3);
     assert_eq!(p.read(1), Err(FaultError::Protection));
     assert_eq!(p.read(0), Ok(0));
+}
+
+/// Two processes share a shadow (a copy inherited, then shared with a
+/// child): when one writes a page, the copy lands in the shadow, and the
+/// other's mapping of the older page below must go, or it reads on from
+/// it (kyua `sys/vm/shared_shadow_inval_test`).
+#[test]
+fn a_copy_into_a_shared_shadow_tells_of_the_stale_page() {
+    let pages = Pages::new();
+    let mut p1 = Proc::new(pages);
+    p1.mmap(0, 2);
+    p1.write(0, 1).unwrap();
+    let mut p2 = p1.fork();
+    p2.map.set_inherit(range(0, 2), Inherit::Share).unwrap();
+    assert_eq!(p2.read(0), Ok(1));
+    let below = p2.ptes[&0].0;
+    let mut p3 = p2.fork();
+    p3.write(0, 5).unwrap();
+    assert_eq!(p3.stale, [(0, below)]);
+    // What the kernel does with it: every mapping of that frame reached
+    // through the shadow goes, and the next access finds the copy.
+    p2.ptes.remove(&0);
+    assert_eq!(p2.read(0), Ok(5));
+    assert_eq!(p1.read(0), Ok(1));
+    // A private copy tells of nothing.
+    let mut p4 = p1.fork();
+    p4.write(0, 9).unwrap();
+    assert!(p4.stale.is_empty());
+    p1.write(1, 2).unwrap();
+    assert!(p1.stale.is_empty());
 }
 
 #[test]

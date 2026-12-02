@@ -312,9 +312,14 @@ Open:
   **The exit is met on x86_64 bhyve:** in a 2 GiB guest with a 4 GiB swap disk, `build --arch all` (3 min 16 s),
   the unit tier (3 min 48 s, 286 groups) and `check` (2 min 13 s) pass; stock 15.1 takes 8 min 40 s for the three.
   SWAP.md §5 and §6 record what the runs found (file data lost by a big write, a killed process waiting forever,
-  writers giving up early, a page left marked as paging, large heap blocks needing pages in a row). The boot cases `x86_64` (ktest), `x86_64-lowmem`, `x86_64-shell` and `x86_64-bhyve-shell` pass on it. To do before
-  P11.3 closes: kyua `sys/vm`, `sbin/swapon` on this tree; Arm (only built, never run: its
-  boot tests are off); a repeat run for flakiness. Not done: `RLIMIT_SWAP`, `md(4)` swap, swapping of shared memory,
+  writers giving up early, a page left marked as paging, large heap blocks needing pages in a row). The boot cases `x86_64` (ktest), `x86_64-lowmem`, `x86_64-shell` and `x86_64-bhyve-shell` pass on it. kyua `sys/vm` and
+  `sbin/swapon` (2026-12-02, amd64 bhyve): 28 of the 33 cases FreeBSD passes; the four `geli` swap cases wait
+  for GELI (M-Z) and `mlock__superpage_fault` skips for want of superpages, all listed in
+  `tests/kyua/known-failures.txt`. The run turned up, and this tree fixes: `mprotect` failing over a hole
+  (libc's executable-stack request), a writable shared mapping of a read-only `/dev/zero`, `swapon`'s error for a
+  device under a page, `hw.pagesizes` and `security.bsd.map_at_zero` missing, and a stale mapping left when a
+  write copies a page into a shadow two processes share (`vm_fault_cow`'s `pmap_remove_all`). To do before
+  P11.3 closes: Arm (only built, never run: its boot tests are off). Not done: `RLIMIT_SWAP`, `md(4)` swap, swapping of shared memory,
   protection from the kill, Arm's referenced bit.
 
 ### P11.4 SU+J and unclean boot

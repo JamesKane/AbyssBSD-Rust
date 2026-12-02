@@ -1225,6 +1225,15 @@ impl AddressSpace {
             let mut map = self.map.lock(s);
             let wait = match fault::resolve(&mut map, va, access) {
                 Ok(fault::Outcome::Map(r)) => return Ok((map, r)),
+                // The page went into an object other mappings share: the
+                // older page's mappings through it go, everywhere (ours
+                // too, which the next turn maps anew), with no map locked.
+                // Rare: a shadow shared after `minherit(INHERIT_SHARE)`.
+                Ok(fault::Outcome::Shared(old)) => {
+                    drop(map);
+                    Self::revoke_all(s, core::slice::from_ref(&old));
+                    continue;
+                }
                 Ok(fault::Outcome::Fill(object, index)) => {
                     drop(map);
                     match object.fill(index) {

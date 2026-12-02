@@ -1783,6 +1783,14 @@ impl Object {
         self.mappers.load(Ordering::SeqCst) != 0
     }
 
+    /// Whether more than one map entry or shadow holds the object, so
+    /// that another mapping than the caller's may reach its pages (the
+    /// opposite of FreeBSD's `OBJ_ONEMAPPING`).
+    #[must_use]
+    pub fn has_other_mappers(&self) -> bool {
+        self.mappers.load(Ordering::SeqCst) > 1
+    }
+
     /// [`take_mapped_clean`] for this object, if it is mapped.
     fn take_clean_mapped(self: &Arc<Self>, want: usize, out: &mut Vec<Evicted>, pick: Pick) {
         let Some(mut inner) = self.inner.try_lock() else {

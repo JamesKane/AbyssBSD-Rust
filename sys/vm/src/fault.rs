@@ -30,7 +30,7 @@
 use alloc::sync::Arc;
 
 use crate::map::{Prot, Role, VmMap};
-use crate::object::{Found, Held, LookupError, MemAttr, Object, PageIndex};
+use crate::object::{Evicted, Found, Held, LookupError, MemAttr, Object, PageIndex};
 use crate::{PAGE_SIZE, Pfn, VirtAddr};
 
 /// The kind of access that faulted.
@@ -90,6 +90,15 @@ pub enum Outcome {
     /// Read page `PageIndex` of this pager object first (no map lock
     /// held), then resolve again.
     Fill(Arc<Object>, PageIndex),
+    /// The write copied the page into an object that other mappings share
+    /// (a shadow two processes share after `minherit(INHERIT_SHARE)` and
+    /// a fork): they may still map the older page from the object below,
+    /// and would go on reading it. Remove every mapping of that page (the
+    /// `pfn` here) reached through the object (no map lock held), then
+    /// resolve again. FreeBSD's `vm_fault_cow`: `pmap_remove_all` of the
+    /// copied page unless the first object has one mapping. The page is
+    /// still in its object below: it is not to be freed.
+    Shared(Evicted),
 }
 
 /// Resolves a fault at `va` for `access`.
@@ -161,12 +170,19 @@ pub fn resolve(map: &mut VmMap, va: VirtAddr, access: Access) -> Result<Outcome,
             }
         }
         Found::Top(pfn) => (pfn, entry.prot),
-        Found::Backing(pfn) if write => (
-            object
+        Found::Backing(pfn) if write => {
+            let copy = object
                 .insert_new(index, Some(pfn))
-                .ok_or(FaultError::OutOfMemory)?,
-            entry.prot,
-        ),
+                .ok_or(FaultError::OutOfMemory)?;
+            if object.has_other_mappers() {
+                return Ok(Outcome::Shared(Evicted {
+                    object: Arc::clone(object),
+                    index,
+                    pfn,
+                }));
+            }
+            (copy, entry.prot)
+        }
         Found::Backing(pfn) => (pfn, read_only),
         Found::Absent => {
             let pfn = object
