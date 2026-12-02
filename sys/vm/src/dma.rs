@@ -773,17 +773,68 @@ pub unsafe trait DmaBuf {
     }
 }
 
+/// Where a heap block of mapped single pages (not in the direct map)
+/// has the page at `p` in the direct map, or `None` for an address that is
+/// not such memory ([`set_mapped_alias`]).
+static MAPPED_ALIAS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Registers the kernel's translation of mapped heap pages to their
+/// direct-map addresses, which is where a device's mapping finds their
+/// frames (a large heap block is not in pages in a row).
+pub fn set_mapped_alias(f: fn(*const u8) -> Option<*mut u8>) {
+    MAPPED_ALIAS.store(f as usize, core::sync::atomic::Ordering::Release);
+}
+
+fn mapped_alias(p: *const u8) -> Option<*mut u8> {
+    let f = MAPPED_ALIAS.load(core::sync::atomic::Ordering::Acquire);
+    if f == 0 {
+        return None;
+    }
+    // SAFETY: only `set_mapped_alias` stores here, a `fn` of this type.
+    let f: fn(*const u8) -> Option<*mut u8> = unsafe { core::mem::transmute(f) };
+    f(p)
+}
+
+/// How many ranges `len` bytes at `ptr` are in: one, or a page each for
+/// mapped heap pages.
+fn heap_ranges(ptr: *const u8, len: usize) -> usize {
+    if len > 4096 && mapped_alias(ptr).is_some() {
+        len.div_ceil(4096)
+    } else {
+        1
+    }
+}
+
+/// Range `i` of `len` bytes at `ptr` (see [`heap_ranges`]).
+fn heap_range(ptr: *const u8, len: usize, i: usize) -> (*mut u8, usize) {
+    if len > 4096
+        && let Some(_) = mapped_alias(ptr)
+    {
+        let at = i * 4096;
+        let page = ptr.wrapping_add(at);
+        let alias = mapped_alias(page).unwrap_or(page.cast_mut());
+        return (alias, (len - at).min(4096));
+    }
+    (ptr.cast_mut(), len)
+}
+
 // SAFETY: the boxed bytes, owned.
 unsafe impl DmaBuf for alloc::boxed::Box<[u8]> {
-    fn range(&self, _: usize) -> (*mut u8, usize) {
-        (self.as_ptr().cast_mut(), self.len())
+    fn ranges(&self) -> usize {
+        heap_ranges(self.as_ptr(), self.len())
+    }
+    fn range(&self, i: usize) -> (*mut u8, usize) {
+        heap_range(self.as_ptr(), self.len(), i)
     }
 }
 
 // SAFETY: the vector's bytes, owned.
 unsafe impl DmaBuf for Vec<u8> {
-    fn range(&self, _: usize) -> (*mut u8, usize) {
-        (self.as_ptr().cast_mut(), self.len())
+    fn ranges(&self) -> usize {
+        heap_ranges(self.as_ptr(), self.len())
+    }
+    fn range(&self, i: usize) -> (*mut u8, usize) {
+        heap_range(self.as_ptr(), self.len(), i)
     }
 }
 

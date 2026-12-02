@@ -28,6 +28,19 @@ unsafe impl PageSource for KernelPages {
         super::free_pages(pa, order);
     }
 
+    fn alloc_mapped(&self, bytes: usize) -> Option<NonNull<u8>> {
+        super::kmem::alloc(bytes)
+    }
+
+    fn is_mapped(&self, p: NonNull<u8>) -> bool {
+        super::kmem::contains(p.as_ptr())
+    }
+
+    unsafe fn free_mapped(&self, p: NonNull<u8>, bytes: usize) {
+        // SAFETY: per the caller's contract.
+        unsafe { super::kmem::free(p, bytes) };
+    }
+
     /// Frees clean file pages nothing maps, without waiting for any lock
     /// (`vm::object::reclaim_clean`), and returns the pages freed to the
     /// buddy allocator so they can merge: a block of `order` needs its

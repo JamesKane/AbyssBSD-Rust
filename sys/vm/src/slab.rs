@@ -75,6 +75,29 @@ pub unsafe trait PageSource {
     fn reclaim(&self, _order: Order) -> bool {
         false
     }
+
+    /// `bytes` (a multiple of the page size) of memory that need not lie
+    /// in pages in a row: single pages mapped one after another in kernel
+    /// virtual memory (FreeBSD's `kmem_malloc`; its `malloc` serves every
+    /// request over 64 KiB so). `None` if the source has none, or no
+    /// memory; the heap then takes a block from [`Self::alloc_pages`].
+    fn alloc_mapped(&self, _bytes: usize) -> Option<NonNull<u8>> {
+        None
+    }
+
+    /// Whether `p` came from [`Self::alloc_mapped`].
+    fn is_mapped(&self, _p: NonNull<u8>) -> bool {
+        false
+    }
+
+    /// Returns memory from [`Self::alloc_mapped`]. May only note it, to be
+    /// unmapped later where that can wait for other CPUs: a free comes
+    /// from contexts that may not.
+    ///
+    /// # Safety
+    ///
+    /// `p` came from `alloc_mapped(bytes)` and is not used afterwards.
+    unsafe fn free_mapped(&self, _p: NonNull<u8>, _bytes: usize) {}
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -184,6 +207,10 @@ pub struct ZoneStats {
     /// Objects out of its slabs: in use, or cached in magazines.
     pub used: u64,
 }
+
+/// Requests above this many bytes are mapped single pages, if the page
+/// source has them (see [`PageSource::alloc_mapped`]).
+const MAPPED_MIN: usize = 8192;
 
 /// The largest request served from a size class.
 pub const MAX_SMALL: usize = 4096;
@@ -411,6 +438,8 @@ pub struct HeapStats {
     pub slab_pages: u64,
     /// Pages in large allocations.
     pub large_pages: u64,
+    /// Pages in mapped (not contiguous) large allocations.
+    pub mapped_pages: u64,
     /// Large blocks out now, by order (a diagnosis aid: what size the
     /// pages are in).
     pub large_by_order: [u64; 12],
@@ -432,6 +461,7 @@ pub struct Heap<S, const CPUS: usize> {
     zone_of: [u8; MAX_SMALL / 16 + 1],
     magazine_pages: AtomicU64,
     large_pages: AtomicU64,
+    mapped_pages: AtomicU64,
     large_orders: [AtomicU64; 12],
 }
 
@@ -508,6 +538,7 @@ impl<S: PageSource, const CPUS: usize> Heap<S, CPUS> {
             magazines: [const { [const { UnsafeCell::new(CpuMags::new()) }; NSLOTS] }; CPUS],
             magazine_pages: AtomicU64::new(0),
             large_pages: AtomicU64::new(0),
+            mapped_pages: AtomicU64::new(0),
             large_orders: [const { AtomicU64::new(0) }; 12],
         }
     }
@@ -869,6 +900,18 @@ impl<S: PageSource, const CPUS: usize> Heap<S, CPUS> {
     }
 
     fn alloc_large(&self, layout: Layout) -> *mut u8 {
+        // Above a few pages, single pages mapped in a row serve as well as
+        // a block and do not need one (a heap with free memory but no
+        // pages in a row would fail).
+        if layout.size() > MAPPED_MIN && layout.align() <= 4096 {
+            let bytes = layout.size().next_multiple_of(4096);
+            if let Some(p) = self.source.alloc_mapped(bytes) {
+                // Relaxed: a statistic.
+                self.mapped_pages
+                    .fetch_add((bytes / 4096) as u64, Ordering::Relaxed);
+                return p.as_ptr();
+            }
+        }
         let Some(order) = Order::for_bytes(layout.size().max(layout.align()) as u64) else {
             return ptr::null_mut();
         };
@@ -889,10 +932,18 @@ impl<S: PageSource, const CPUS: usize> Heap<S, CPUS> {
     ///
     /// `p` came from `alloc_large(layout)`.
     unsafe fn free_large(&self, p: *mut u8, layout: Layout) {
-        let (Some(order), Some(p)) = (
-            Order::for_bytes(layout.size().max(layout.align()) as u64),
-            NonNull::new(p),
-        ) else {
+        let Some(p) = NonNull::new(p) else {
+            return;
+        };
+        if self.source.is_mapped(p) {
+            let bytes = layout.size().next_multiple_of(4096);
+            self.mapped_pages
+                .fetch_sub((bytes / 4096) as u64, Ordering::Relaxed);
+            // SAFETY: per the caller's contract, `p` came from `alloc_mapped(bytes)`.
+            unsafe { self.source.free_mapped(p, bytes) };
+            return;
+        }
+        let Some(order) = Order::for_bytes(layout.size().max(layout.align()) as u64) else {
             return;
         };
         self.large_pages.fetch_sub(order.pages(), Ordering::Relaxed);
@@ -909,6 +960,7 @@ impl<S: PageSource, const CPUS: usize> Heap<S, CPUS> {
     pub fn stats(&self) -> HeapStats {
         let mut s = HeapStats {
             large_pages: self.large_pages.load(Ordering::Relaxed),
+            mapped_pages: self.mapped_pages.load(Ordering::Relaxed),
             ..HeapStats::default()
         };
         for (n, o) in s.large_by_order.iter_mut().zip(&self.large_orders) {

@@ -74,6 +74,7 @@ pub(crate) fn init() {
     crate::softclock::init();
     crate::mm::start_heap_trim();
     crate::swap::init();
+    crate::mm::kmem::start();
     crate::mm::pageout::start();
     kprintln!("sched: boot CPU running threads");
 }

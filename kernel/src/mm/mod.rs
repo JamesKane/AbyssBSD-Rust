@@ -17,6 +17,7 @@
 
 pub(crate) mod dma;
 mod heap;
+pub(crate) mod kmem;
 pub(crate) mod kstack;
 pub(crate) mod pageout;
 pub(crate) mod space;
