@@ -178,6 +178,7 @@ fn daemon(s: &Sleepable) {
             STAGE.store(4, Ordering::Relaxed);
             let started = vm::object::launder(want - freed);
             LAUNDERED.fetch_add(started as u64, Ordering::Relaxed);
+            WORKED.fetch_add(started as u64, Ordering::Relaxed);
             STAGE.store(5, Ordering::Relaxed);
             let (mapped, looked) = reclaim_mapped(s, want - freed);
             PDPAGES.fetch_add(looked as u64, Ordering::Relaxed);
@@ -194,6 +195,9 @@ fn daemon(s: &Sleepable) {
             freed += out;
             aged += looked - out.min(looked);
         }
+        // Aged pages are freed by a later pass: a pass that aged any is
+        // work, to a thread that waits for memory.
+        WORKED.fetch_add((freed + aged) as u64, Ordering::Relaxed);
         // Pages aged this pass are freed by the next: no pause between.
         target_met = freed as u64 >= shortage || aged > 0;
         aged_last = aged > 0 && (freed as u64) < shortage;
@@ -265,9 +269,22 @@ fn finish_pass() {
 pub(crate) fn wait_for_memory(s: &Sleepable) -> bool {
     // Pages sent to the disk are on their way: the pass that started them
     // is progress, though they are freed on a later one.
-    let laundered = LAUNDERED.load(Ordering::Relaxed);
-    pass(s) || LAUNDERED.load(Ordering::Relaxed) != laundered || !needed()
+    let worked = WORKED.load(Ordering::Relaxed);
+    if pass(s) || WORKED.load(Ordering::Relaxed) != worked || !needed() {
+        return true;
+    }
+    // Nothing freed, none newly sent: what is on its way to the disk takes
+    // time to arrive, and the passes between are quick. A pause makes
+    // twenty such waits as long as a transfer takes, not a few milliseconds.
+    crate::time::sleep_ns(s, WRITE_PAUSE_NS);
+    false
 }
+
+/// The pause after a wait that saw no progress.
+const WRITE_PAUSE_NS: u64 = 50_000_000;
+
+/// Pages the daemon has freed, aged, or started writing back.
+static WORKED: AtomicU64 = AtomicU64::new(0);
 
 /// Pages the daemon has started writing back (the laundry).
 static LAUNDERED: AtomicU64 = AtomicU64::new(0);

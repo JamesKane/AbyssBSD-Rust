@@ -306,6 +306,15 @@ Open:
   plan keeps them so through v1.0.
 - **Exit:** P11.1's build completes in a guest too small to hold it in RAM, if stock 15.1 completes
   it there.
+- **Status (2026-12-02):** steps 1-7 of [SWAP.md](SWAP.md) are built and committed on `p11` (referenced
+  bits and ageing, mapped clean file pages, laundry, swap pager with `swapon`/`swapoff`/`vm.swap_info`,
+  the out-of-memory kill, swap-backed `tmpfs`, a kernel zone for blocks of pages in a row). **The exit is
+  not met:** in a 2 GiB guest with a 4 GiB swap disk, `build --arch all` and `check` pass (3 min 10 s and
+  2 min 8 s; stock 8 min 40 s for all three), the unit tier passes alone but fails or hangs in about half
+  of the full runs. SWAP.md lists what the runs found and fixed (file data lost by a big write, a killed
+  process waiting forever, writers giving up early, infallible heap allocations of 128 KiB and more) and
+  what is open. Not done: `RLIMIT_SWAP`, `md(4)` swap, swapping of shared memory, protection from the
+  kill, Arm's referenced bit. Arm was only built, never run.
 
 ### P11.4 SU+J and unclean boot
 - Audit `ffs_softdep.c`'s journal against `lib/fs/ufs` and the kernel's soft updates first. FreeBSD's

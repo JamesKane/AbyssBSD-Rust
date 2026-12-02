@@ -2197,17 +2197,7 @@ impl Object {
             self.start_ahead(pager.as_ref(), index + run);
         }
         if run == 1 {
-            // Fill outside the lock; a racing fill of the same page loses.
-            let mut failed = false;
-            let new = self
-                .pages_ops
-                .alloc_filled(&mut |page| failed = pager.fill(index, page).is_err())
-                .ok_or(LookupError::OutOfMemory)?;
-            if failed {
-                self.pages_ops.free(new);
-                return Err(LookupError::Io);
-            }
-            return Ok(Some(self.insert_filled(index, new)));
+            return self.fill_one(pager.as_ref(), index);
         }
         // A cluster: one transfer into fresh pages where they lie.
         if let Some(pfn) = self.fill_fresh(pager.as_ref(), index, run)? {
@@ -2215,7 +2205,21 @@ impl Object {
         }
         // Or into a buffer, copied into pages (a copy costs far less than
         // the transfer saved).
-        let mut buf = alloc::vec![0u8; usize::try_from(run).unwrap_or(1) * PAGE_BYTES];
+        // Short of a block that size (the heap needs pages in a row), in a
+        // smaller one, down to the one page.
+        let mut run = run;
+        let mut buf: Vec<u8> = Vec::new();
+        while run > 1 {
+            let bytes = usize::try_from(run).unwrap_or(1) * PAGE_BYTES;
+            if buf.try_reserve_exact(bytes).is_ok() {
+                buf.resize(bytes, 0);
+                break;
+            }
+            run /= 2;
+        }
+        if run <= 1 {
+            return self.fill_one(pager.as_ref(), index);
+        }
         pager
             .fill_run(index, &mut buf)
             .map_err(|_| LookupError::Io)?;
@@ -2235,6 +2239,21 @@ impl Object {
             first.get_or_insert(pfn);
         }
         first.map(Some).ok_or(LookupError::OutOfMemory)
+    }
+
+    /// Page `index` read from `pager` into a new page, put in the object.
+    fn fill_one(&self, pager: &dyn Pager, index: PageIndex) -> Result<Option<Pfn>, LookupError> {
+        // Fill outside the lock; a racing fill of the same page loses.
+        let mut failed = false;
+        let new = self
+            .pages_ops
+            .alloc_filled(&mut |page| failed = pager.fill(index, page).is_err())
+            .ok_or(LookupError::OutOfMemory)?;
+        if failed {
+            self.pages_ops.free(new);
+            return Err(LookupError::Io);
+        }
+        Ok(Some(self.insert_filled(index, new)))
     }
 
     /// Fills the `run` pages from `index` on with one transfer into fresh

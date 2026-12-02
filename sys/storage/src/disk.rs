@@ -758,6 +758,29 @@ impl Disk {
         self.write_parts(s, &[(offset, data)])
     }
 
+    /// Sends `piece` at `at` from a copy of it. Short of a block of memory
+    /// that size (the heap needs pages in a row), it goes in halves, down
+    /// to a sector's worth, instead of failing the machine.
+    fn send_copy(&self, s: &Sleepable, at: u64, piece: &[u8], waiters: &mut Vec<Arc<Waiter>>) {
+        let mut copy = Vec::new();
+        let small = piece.len() <= usize::try_from(self.sector_size).unwrap_or(512).max(4096);
+        if small || copy.try_reserve_exact(piece.len()).is_ok() {
+            copy.extend_from_slice(piece);
+            let (bio, w) = Waiter::bio(BioOp::Write, at, copy);
+            self.strategy(s, bio);
+            waiters.push(w);
+            return;
+        }
+        // A multiple of the sector size, so both halves start on a sector.
+        let sector = usize::try_from(self.sector_size).unwrap_or(512).max(1);
+        let half = (piece.len() / 2).div_ceil(sector) * sector;
+        let (a, b) = piece.split_at(half.min(piece.len()));
+        self.send_copy(s, at, a, waiters);
+        if !b.is_empty() {
+            self.send_copy(s, at + a.len() as u64, b, waiters);
+        }
+    }
+
     /// Writes each of `parts` (offset and bytes), every request sent
     /// before the first is waited for.
     pub fn write_parts(&self, s: &Sleepable, parts: &[(u64, &[u8])]) -> Result<(), BioError> {
@@ -767,9 +790,7 @@ impl Disk {
             for &(offset, data) in parts {
                 for (i, piece) in data.chunks(chunk).enumerate() {
                     let at = offset + (i * chunk) as u64;
-                    let (bio, w) = Waiter::bio(BioOp::Write, at, piece.to_vec());
-                    self.strategy(s, bio);
-                    waiters.push(w);
+                    self.send_copy(s, at, piece, &mut waiters);
                 }
             }
             waiters

@@ -195,9 +195,41 @@ Each step ends with its tests and a guest run. Steps 1 and 2 change no interface
   (taken per page). It also showed that **heap blocks of pages in a row fail once pages for objects
   have been freed at random** (a 64 KiB request with 566 MB free): memory is now split in two
   zones, as domains of the buddy allocator: an eighth of RAM (at least 32 MiB) for the
-  kernel's blocks, where object pages do not go, and the rest for object pages. **Open, and first
-  next:** with those, `build --arch all` in the 2 GiB guest ends with object files (`.rcgu.o`) the
-  linker calls `unknown file type`, and the unit tier's linker fails too: file data is wrong
-  somewhere between rustc writing it and the linker reading it, with swap on. Whether it is
-  the file-page eviction, the writer freeing its own pages, the laundry, or swap, is not
-  yet known: the bisect (the same build with no swap) was lost to a dropped connection.
+  kernel's blocks, where object pages do not go, and the rest for object pages. What was open then
+  is the next entry.
+- **The exit test, found and fixed one at a time (2026-12-02).** What the 2 GiB runs showed, in the
+  order they were found; each is fixed on `p11` unless it says open:
+  1. **File data lost by a big write (the `unknown file type` object files).** `pagecache::write_fresh`
+     marks the pages of a write dirty a run at a time, at the end of the call; short of memory,
+     `make_room` freed the file's clean pages behind the writer, and the pages the same write had
+     just filled were clean to the object, so a 432-page `write(2)` of rustc's was dropped whole and
+     read back as old disk contents. The run is flushed (marked dirty) first now (`Written::flush`).
+  2. **A killed process kept waiting for memory forever** (the outer loop of `AddressSpace::fault`
+     did not look at `killed_pending`; `resolve`'s did), so the OOM kill freed nothing.
+  3. **Writers gave up with `ENOMEM` too early**: three passes of the daemon that freed nothing
+     (it spends passes aging pages); now `WAITS` = 20 as for a fault, a pass that starts write-back
+     (`LAUNDERED`) counts as progress, and a wait with no progress pauses 50 ms
+     (`WRITE_PAUSE_NS`) so twenty of them take as long as a disk transfer.
+  4. **The UFS paths that make a new block's pages** (`carry_moved`, `apply_new_space`) took
+     `ENOMEM` at the first failure, holding the inode; they use `pagecache::room` (the writer's wait).
+  5. **Writers hold back under `v_free_min`** (`pagecache::set_memory_tight`, `pageout::tight`):
+     before, they took the last pages, and `exec` then failed with `ENOMEM` (a bare 608 pages free).
+  6. **Infallible heap allocations of a block of pages in a row panicked** when the kernel zone was
+     scattered: the disk's write copy (`Disk::write_parts`, 128 KiB: now `send_copy`, in halves),
+     the read run's buffer (`FilePager::fill_run`: reads in pieces of 64 KiB, `READ_PIECE`), and
+     `Object::page_or_fill`'s cluster buffer (halves down to one page: `fill_one`). **Open:** more
+     of these exist (`start_read_parts`' `vec![0; n]` in `storage/src/disk.rs`, `finish_reads`'
+     assembly, UFS cells); audit with `grep -rn 'vec!\[0' sys kernel` and give each a fallible
+     path or a smaller size.
+  7. **No-swap runs are not a test of swap.** `rustc`'s link step alone holds ~1.5 GiB there, so the
+     OOM kill is right; always `swapon /dev/vtbd1` first (the scripts do).
+  Tools made on the way: the NMI report (`kernel/src/panic.rs`) now also lists every thread's
+  wait message and channel and the page daemon's stage, passes, free count (`pageout::debug_state`:
+  `bhyvectl --vm=NAME --cpu=N --inject-nmi`, every CPU idle in the dump means a lost wakeup, not a
+  spin); `enomem: syscall N why W free F` is printed at a syscall exit with `ENOMEM` (`W` 1 = the
+  writer gave up, 3 = a lookup out of memory, 4 = UFS block pages) — temporary, drop it when the
+  hunt is over.
+  Result so far, with stock at 8 min 40 s for all three steps: `build --arch all` passes in 3 min
+  10 s to 3 min 23 s every time since fix 1, `check` in 2 min 8 s (stock 2 min 2 s), the unit tier
+  in 3 min 44 s (alone, passes), and the unit tier **still fails or hangs in some full runs**
+  (see `docs/handoff` in memory `p11-3-handoff`, and the last paragraph of PHASE11.md P11.3).

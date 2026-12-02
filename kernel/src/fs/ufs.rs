@@ -1726,8 +1726,12 @@ impl Node for UfsNode {
 
 /// A page of `object` to overwrite whole, waiting for memory as a write does.
 fn overwrite(s: &Sleepable, object: &Arc<Object>, page: u64) -> Result<vm::Pfn, Errno> {
-    vfs::pagecache::room(s, object, page, || object.page_for_overwrite(page).ok())
-        .ok_or(Errno::ENOMEM)
+    vfs::pagecache::room(s, object, page, || object.page_for_overwrite(page).ok()).ok_or_else(
+        || {
+            vfs::pagecache::WHY.store(4, core::sync::atomic::Ordering::Relaxed);
+            Errno::ENOMEM
+        },
+    )
 }
 
 /// Puts fragment `m` (grown or moved by `balloc_new`) in `object`'s pages:
@@ -2367,7 +2371,32 @@ struct Layout {
     eof: usize,
 }
 
+/// The largest read whose bytes are kept in one piece of the heap: a run
+/// is read in pieces this size, so that no block of pages in a row bigger
+/// than this is wanted when memory is scattered.
+const READ_PIECE: usize = 64 * 1024;
+
 impl Layout {
+    /// The same reads in pieces of at most [`READ_PIECE`] bytes.
+    fn pieces(&self) -> Self {
+        let mut parts = Vec::new();
+        let mut places = Vec::new();
+        for (&(at, len), &out) in self.parts.iter().zip(&self.places) {
+            let mut done = 0;
+            while done < len {
+                let n = READ_PIECE.min(len - done);
+                parts.push((at + done as u64, n));
+                places.push(out + done);
+                done += n;
+            }
+        }
+        Self {
+            parts,
+            places,
+            eof: self.eof,
+        }
+    }
+
     /// Puts each part's bytes (`data`, as read) into `buf`, zeros around.
     fn place(&self, buf: &mut [u8], data: &[Vec<u8>]) {
         let mut at = 0;
@@ -2518,7 +2547,9 @@ impl Pager for FilePager {
         let s = sleepable();
         // The inode stays locked: a writer moving a fragment waits.
         let st = self.cell.lock(&s);
-        let layout = self.layout(&s, &st.ip, &st.unwritten, index, buf.len())?;
+        let layout = self
+            .layout(&s, &st.ip, &st.unwritten, index, buf.len())?
+            .pieces();
         let data = if layout.parts.is_empty() {
             Vec::new()
         } else {

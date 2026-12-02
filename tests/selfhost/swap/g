@@ -1,0 +1,2 @@
+#!/bin/sh
+exec ssh -i $HOME/abyss/p11-vm/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$HOME/abyss/p11-vm/known_hosts -o ServerAliveInterval=30 root@10.77.0.97 "$@"
