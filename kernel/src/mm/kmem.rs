@@ -28,6 +28,8 @@ struct Node {
 
 /// The freed blocks, newest first.
 static PENDING: AtomicPtr<Node> = AtomicPtr::new(core::ptr::null_mut());
+/// Pages freed and not yet unmapped: on the list, or in the thread's hands.
+static LIMBO: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 /// Where the `kmem` thread waits.
 static QUEUE: sched::WaitQueue = sched::WaitQueue::new();
 
@@ -62,6 +64,8 @@ pub(crate) fn alloc(bytes: usize) -> Option<NonNull<u8>> {
 ///
 /// `p` came from [`alloc`] with `bytes`, and is not used afterwards.
 pub(crate) unsafe fn free(p: NonNull<u8>, bytes: usize) {
+    // Relaxed: a statistic.
+    LIMBO.fetch_add(bytes / 4096, Ordering::Relaxed);
     let node = p.as_ptr().cast::<Node>();
     let mut head = PENDING.load(Ordering::Relaxed);
     loop {
@@ -80,6 +84,13 @@ pub(crate) unsafe fn free(p: NonNull<u8>, bytes: usize) {
     }
 }
 
+/// How many pages have been freed and are still to be unmapped: neither
+/// the heap's nor free yet (for the tests that count pages).
+#[cfg_attr(not(feature = "ktest"), allow(dead_code))]
+pub(crate) fn pages_in_limbo() -> u64 {
+    LIMBO.load(Ordering::Relaxed) as u64
+}
+
 /// Unmaps every freed block and returns its frames and addresses.
 pub(crate) fn drain() {
     // Acquire: pairs with the release of the push.
@@ -94,6 +105,7 @@ pub(crate) fn drain() {
         while done < bytes {
             let n = (bytes - done).min(PIECE);
             super::unmap_and_free(va + done as u64, n as u64);
+            LIMBO.fetch_sub(n / 4096, Ordering::Relaxed);
             done += n;
         }
         let _ = KVA.lock().free(va.get(), bytes as u64);

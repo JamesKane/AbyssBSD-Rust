@@ -331,10 +331,21 @@ ktest! {
         // tables, which stay; measure after one has come and gone.
         drop(KernelStack::new(5).expect("stack"));
         // Pages the heap holds count as free: other CPUs' allocations
-        // move pages between it and the free lists meanwhile.
+        // move pages between it and the free lists meanwhile. So do the
+        // mapped blocks' pages, and those freed that the `kmem` thread has
+        // still to unmap (the test before this frees 3 MiB, unmapped
+        // 1 MiB at a time: let it finish first).
+        while crate::mm::kmem::pages_in_limbo() != 0 {
+            sched::yield_now();
+        }
         let free_pages = || {
             let h = crate::mm::heap_stats();
-            crate::mm::phys_stats().free + h.slab_pages + h.magazine_pages + h.large_pages
+            crate::mm::phys_stats().free
+                + h.slab_pages
+                + h.magazine_pages
+                + h.large_pages
+                + h.mapped_pages
+                + crate::mm::kmem::pages_in_limbo()
         };
         let kva = crate::mm::kstack::kva_allocated();
         let free = free_pages();
