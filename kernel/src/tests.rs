@@ -308,11 +308,12 @@ ktest! {
                 assert!(boxes.iter().enumerate().all(|(i, b)| b[99] == i.to_le_bytes()[0]));
                 let big = alloc::vec![7u8; 3 << 20];
                 assert_eq!(big[(3 << 20) - 1], 7);
-                assert!(crate::mm::heap_stats().large_pages >= 768);
+                let held = crate::mm::heap_stats();
+                assert!(held.large_pages + held.mapped_pages >= 768);
             }
             let after = crate::mm::heap_stats();
-            let before = (before.live_objects, before.large_pages);
-            let after = (after.live_objects, after.large_pages);
+            let before = (before.live_objects, before.large_pages + before.mapped_pages);
+            let after = (after.live_objects, after.large_pages + after.mapped_pages);
             if after == before {
                 return;
             }
