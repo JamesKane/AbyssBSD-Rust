@@ -226,6 +226,44 @@ fn dirty_sub(n: usize) {
     DIRTY_HERE.with(|c| c.set(c.get() - n.cast_signed()));
 }
 
+/// Where anonymous pages go when memory is short: the device side of the
+/// swap pager (`swap_pager.c`'s `swp_pager_getpages`/`putpages` over its
+/// blist). The kernel installs it once ([`set_swap_space`]); slots are page
+/// numbers of the swap devices together.
+pub trait SwapSpace: Send + Sync {
+    /// A free slot, or `None` when swap is full or absent.
+    fn alloc(&self) -> Option<u64>;
+    /// Gives `slot` back.
+    fn free(&self, slot: u64);
+    /// Writes `page` (one page of bytes) to `slot`; may sleep.
+    fn write(&self, slot: u64, page: &[u8]) -> Result<(), PagerError>;
+    /// Reads `slot` into `page`; may sleep.
+    fn read(&self, slot: u64, page: &mut [u8]) -> Result<(), PagerError>;
+}
+
+static SWAP: PreemptLock<Option<&'static dyn SwapSpace>> = PreemptLock::new(None);
+
+/// Installs the swap space (once, at boot, before any device is added).
+pub fn set_swap_space(space: &'static dyn SwapSpace) {
+    *SWAP.lock() = Some(space);
+}
+
+fn swap_space() -> Option<&'static dyn SwapSpace> {
+    *SWAP.lock()
+}
+
+/// Every anonymous object (no pager, not a device): what the page daemon
+/// looks at to swap pages out. Pruned as [`PAGED`] is.
+static ANON: PreemptLock<Vec<Weak<Object>>> = PreemptLock::new(Vec::new());
+
+fn register_anon(o: &Arc<Object>) {
+    let mut list = ANON.lock();
+    if list.len() >= 64 && list.len().is_power_of_two() {
+        list.retain(|w| w.strong_count() > 0);
+    }
+    list.push(Arc::downgrade(o));
+}
+
 /// Every pager object, for reclaiming clean pages. Dead ones are pruned
 /// as reclaiming passes and as the list grows: a `Weak` keeps a dead
 /// object's allocation, and memory may never run out.
@@ -453,6 +491,118 @@ pub fn refreshed(used: &[Evicted]) {
     }
 }
 
+/// Lists up to `want` pages of anonymous objects for the page daemon to
+/// swap out, into `out`: with [`Pick::Fresh`], pages not yet aged, marked
+/// aged (the caller clears their mappings' referenced bits now); with
+/// [`Pick::Aged`], aged ones, marked as on their way out (nothing may map
+/// or write them until [`swap_out_done`]), for the caller to age once more,
+/// unmap, write, and finish. Nothing is listed with no swap space.
+pub fn pick_anon(want: usize, out: &mut Vec<Evicted>, pick: Pick) {
+    if swap_space().is_none() {
+        return;
+    }
+    {
+        let Some(mut list) = ANON.try_lock() else {
+            return;
+        };
+        list.retain(|w| w.strong_count() > 0);
+    }
+    let start = out.len();
+    let mut i = 0;
+    while out.len() - start < want {
+        let o = {
+            let Some(list) = ANON.try_lock() else {
+                break;
+            };
+            let Some(w) = list.get(i) else {
+                break;
+            };
+            w.upgrade()
+        };
+        i += 1;
+        if let Some(o) = o {
+            o.pick_anon_here(want - (out.len() - start), out, pick);
+        }
+    }
+}
+
+/// Pages of `used` (listed by [`pick_anon`] as aged) were referenced after
+/// all: they stay, and are aged no more.
+pub fn anon_used(used: &[Evicted]) {
+    for e in used {
+        if let Some(mut inner) = e.object.inner.try_lock()
+            && let Some(p) = inner.pages.get_mut(&e.index)
+            && p.pfn == e.pfn
+        {
+            p.paging = false;
+            p.aged = false;
+        }
+    }
+}
+
+/// Ends the swap-out of `page` (listed by [`pick_anon`] as aged, its
+/// mappings gone): with `slot`, the page's contents are on the device, so
+/// the page goes and the slot stands for it; with none, the write failed
+/// (or the page could not go), and the page stays. Returns whether the
+/// frame was freed.
+pub fn swap_out_done(page: &Evicted, slot: Option<u64>) -> bool {
+    let o = &page.object;
+    let mut inner = o.inner.lock();
+    let here = inner
+        .pages
+        .get(&page.index)
+        .is_some_and(|p| p.pfn == page.pfn && p.paging);
+    match (here, slot) {
+        (true, Some(slot)) => {
+            inner.pages.remove(&page.index);
+            inner.swapped.insert(page.index, slot);
+            o.swapped_n.fetch_add(1, Ordering::AcqRel);
+            drop(inner);
+            o.pages_ops.free(page.pfn);
+            true
+        }
+        (true, None) => {
+            if let Some(p) = inner.pages.get_mut(&page.index) {
+                p.paging = false;
+            }
+            false
+        }
+        (false, Some(slot)) => {
+            drop(inner);
+            if let Some(swap) = swap_space() {
+                swap.free(slot);
+            }
+            false
+        }
+        (false, None) => false,
+    }
+}
+
+/// Reads the bytes of `page` for the swap device.
+pub fn read_for_swap(page: &Evicted, out: &mut [u8]) {
+    page.object
+        .pages_ops
+        .access(page.pfn, &mut |p| out.copy_from_slice(p));
+}
+
+/// A swap slot for a page, or `None` when swap is full.
+#[must_use]
+pub fn swap_slot() -> Option<u64> {
+    swap_space()?.alloc()
+}
+
+/// Writes `bytes` to `slot`.
+pub fn swap_write(slot: u64, bytes: &[u8]) -> Result<(), PagerError> {
+    swap_space().ok_or(PagerError)?.write(slot, bytes)
+}
+
+/// Gives `slot` back.
+pub fn swap_free(slot: u64) {
+    if let Some(swap) = swap_space() {
+        swap.free(slot);
+    }
+}
+
 /// Starts writing back dirty pages of files, oldest objects first, until
 /// about `want` pages are under way (the laundry: `vm_pageout_launder`):
 /// each file's own dirty pages all at once, as its pager takes them. They
@@ -529,6 +679,9 @@ pub struct Object {
     writemappings: AtomicU64,
     /// Map entries and shadows holding the object ([`Held`]s alive).
     mappers: AtomicUsize,
+    /// Pages of it out on the swap device, so that a lookup that finds
+    /// none (the usual case) takes no look at the list.
+    swapped_n: AtomicUsize,
     /// Where [`take_mapped_clean`] looks next in this object, so that
     /// passes take from all of it in turn.
     evict_from: AtomicU64,
@@ -962,6 +1115,10 @@ struct Page {
     /// pass: if they are still clear on the next, nothing has used it
     /// since, and it goes (the inactive queue's second look).
     aged: bool,
+    /// Being swapped out: its mappings are going and its contents are on
+    /// their way to the swap device. Nothing may map or write it; a lookup
+    /// waits (`vm_page_busy`).
+    paging: bool,
 }
 
 impl Page {
@@ -973,6 +1130,7 @@ impl Page {
             dirty: false,
             mapped_writable: false,
             aged: false,
+            paging: false,
         }
     }
 
@@ -986,6 +1144,7 @@ impl Page {
             dirty: true,
             mapped_writable: false,
             aged: false,
+            paging: false,
         }
     }
 }
@@ -1007,9 +1166,28 @@ struct Inner {
     /// The object this one shadows, and where this one's index 0 falls in
     /// it.
     backing: Option<(Held, PageIndex)>,
+    /// Pages swapped out, by index: the swap slot holding each.
+    swapped: alloc::collections::BTreeMap<PageIndex, u64>,
 }
 
 impl Inner {
+    /// Takes the swap slots of pages `[start, end)` out of the list, for the
+    /// caller to give back (`Object::release_slots`).
+    fn take_swapped(&mut self, start: PageIndex, end: PageIndex) -> Vec<u64> {
+        if self.swapped.is_empty() {
+            return Vec::new();
+        }
+        let keys: Vec<PageIndex> = self.swapped.range(start..end).map(|(&k, _)| k).collect();
+        keys.into_iter()
+            .filter_map(|k| self.swapped.remove(&k))
+            .collect()
+    }
+
+    /// Whether page `index` is out on the swap device.
+    fn is_swapped(&self, index: PageIndex) -> bool {
+        !self.swapped.is_empty() && self.swapped.contains_key(&index)
+    }
+
     const fn new(backing: Option<(Held, PageIndex)>) -> Self {
         Self {
             pages: RadixMap::new(),
@@ -1019,6 +1197,7 @@ impl Inner {
             cleaning: Vec::new(),
             walks: 0,
             backing,
+            swapped: alloc::collections::BTreeMap::new(),
         }
     }
 
@@ -1182,7 +1361,7 @@ impl Object {
     /// An empty anonymous object.
     #[must_use]
     pub fn anonymous(ops: &'static dyn PageOps) -> Arc<Self> {
-        Arc::new(Self {
+        let o = Arc::new(Self {
             inner: PreemptLock::new(Inner::new(None)),
             walked: sched::WaitQueue::new(),
             pages_ops: ops,
@@ -1191,6 +1370,7 @@ impl Object {
             limit: AtomicU64::new(u64::MAX),
             evict_from: AtomicU64::new(0),
             mappers: AtomicUsize::new(0),
+            swapped_n: AtomicUsize::new(0),
             pager: None,
             owned: AtomicBool::new(false),
             io: AtomicUsize::new(0),
@@ -1199,7 +1379,9 @@ impl Object {
             ahead: PreemptLock::new(VecDeque::new()),
             device: None,
             attr: core::sync::atomic::AtomicU8::new(0),
-        })
+        });
+        register_anon(&o);
+        o
     }
 
     /// A device's memory, `pages` pages from `base`, mapped as `attr`
@@ -1326,6 +1508,12 @@ impl Object {
                 }
                 let held = {
                     let mut inner = self.inner.lock();
+                    // A page out on the swap device is not a hole.
+                    if inner.is_swapped(at + k) {
+                        drop(inner);
+                        self.pages_ops.free(pfn);
+                        continue;
+                    }
                     match inner.pages.entry(at + k) {
                         Entry::Vacant(e) => {
                             e.insert(Page::new(pfn));
@@ -1363,7 +1551,7 @@ impl Object {
     #[must_use]
     pub fn shadow(backing: Arc<Self>, offset: PageIndex) -> Arc<Self> {
         let ops = backing.pages_ops;
-        Arc::new(Self {
+        let o = Arc::new(Self {
             inner: PreemptLock::new(Inner::new(Some((Held::new(backing), offset)))),
             walked: sched::WaitQueue::new(),
             pages_ops: ops,
@@ -1372,6 +1560,7 @@ impl Object {
             limit: AtomicU64::new(u64::MAX),
             evict_from: AtomicU64::new(0),
             mappers: AtomicUsize::new(0),
+            swapped_n: AtomicUsize::new(0),
             pager: None,
             owned: AtomicBool::new(false),
             io: AtomicUsize::new(0),
@@ -1380,7 +1569,9 @@ impl Object {
             ahead: PreemptLock::new(VecDeque::new()),
             device: None,
             attr: core::sync::atomic::AtomicU8::new(0),
-        })
+        });
+        register_anon(&o);
+        o
     }
 
     /// An object whose pages `pager` supplies. It counts as shared from
@@ -1400,6 +1591,7 @@ impl Object {
             limit: AtomicU64::new(u64::MAX),
             evict_from: AtomicU64::new(0),
             mappers: AtomicUsize::new(0),
+            swapped_n: AtomicUsize::new(0),
             pager: Some(pager),
             owned: AtomicBool::new(true),
             io: AtomicUsize::new(0),
@@ -1574,6 +1766,112 @@ impl Object {
         }
     }
 
+    /// [`pick_anon`] for this object.
+    fn pick_anon_here(self: &Arc<Self>, want: usize, out: &mut Vec<Evicted>, pick: Pick) {
+        let Some(mut inner) = self.inner.try_lock() else {
+            return;
+        };
+        if self.io.load(Ordering::SeqCst) != 0 {
+            return;
+        }
+        let from = self.evict_from.load(Ordering::Relaxed);
+        let mut picked = Vec::new();
+        for range in [from..PageIndex::MAX, 0..from] {
+            for (i, p) in inner.pages.range(range) {
+                if picked.len() == want {
+                    break;
+                }
+                let wanted = match pick {
+                    Pick::Aged => p.aged,
+                    _ => !p.aged,
+                };
+                if wanted && !p.paging {
+                    picked.push(i);
+                }
+            }
+        }
+        if let (Some(&last), Pick::Fresh) = (picked.last(), pick) {
+            self.evict_from
+                .store(last.saturating_add(1), Ordering::Relaxed);
+        }
+        for i in picked {
+            let Some(p) = inner.pages.get_mut(&i) else {
+                continue;
+            };
+            match pick {
+                Pick::Aged => p.paging = true,
+                _ => p.aged = true,
+            }
+            out.push(Evicted {
+                object: Arc::clone(self),
+                index: i,
+                pfn: p.pfn,
+            });
+        }
+    }
+
+    /// Whether page `index` is not in this object's pages but is to be had
+    /// by [`Self::fill`]: out on the swap device, or on its way there.
+    fn needs_fill(&self, index: PageIndex) -> bool {
+        if self.swapped_n.load(Ordering::Acquire) == 0
+            && !self.inner.lock().pages.get(&index).is_some_and(|p| p.paging)
+        {
+            return false;
+        }
+        let inner = self.inner.lock();
+        inner.is_swapped(index) || inner.pages.get(&index).is_some_and(|p| p.paging)
+    }
+
+    /// Gives swap `slots` back.
+    fn release_slots(&self, slots: &[u64]) {
+        if slots.is_empty() {
+            return;
+        }
+        self.swapped_n.fetch_sub(slots.len(), Ordering::AcqRel);
+        if let Some(swap) = swap_space() {
+            for &slot in slots {
+                swap.free(slot);
+            }
+        }
+    }
+
+    /// Reads page `index` back from the swap device into a new page (may
+    /// sleep: no map lock held). The slot is given back. A copy another
+    /// thread read first wins.
+    fn swap_in(&self, index: PageIndex) -> Result<Pfn, LookupError> {
+        let Some(&slot) = self.inner.lock().swapped.get(&index) else {
+            return self.page_here(index).ok_or(LookupError::Io);
+        };
+        let swap = swap_space().ok_or(LookupError::Io)?;
+        let mut failed = false;
+        let new = self
+            .pages_ops
+            .alloc_filled(&mut |p| {
+                if swap.read(slot, p).is_err() {
+                    failed = true;
+                    p.fill(0);
+                }
+            })
+            .ok_or(LookupError::OutOfMemory)?;
+        if failed {
+            self.pages_ops.free(new);
+            return Err(LookupError::Io);
+        }
+        let mut inner = self.inner.lock();
+        if inner.swapped.get(&index) == Some(&slot) {
+            inner.swapped.remove(&index);
+            inner.pages.insert(index, Page::new(new));
+            drop(inner);
+            self.release_slots(&[slot]);
+            Ok(new)
+        } else {
+            // Read in meanwhile by someone else, or overwritten.
+            drop(inner);
+            self.pages_ops.free(new);
+            self.page_here(index).ok_or(LookupError::Io)
+        }
+    }
+
     /// Bytes of shared mappings that are or may become writable.
     #[must_use]
     pub fn writemappings(&self) -> u64 {
@@ -1650,8 +1948,20 @@ impl Object {
             return Ok(Found::Fill(Arc::clone(self), index));
         } else {
             let inner = self.inner.lock();
-            if let Some(&Page { pfn, .. }) = inner.pages.get(&index) {
+            if let Some(&Page { pfn, paging, .. }) = inner.pages.get(&index) {
+                if paging {
+                    // Going to the swap device: wait for it, then take
+                    // what it comes to.
+                    return Ok(Found::Fill(Arc::clone(self), index));
+                }
                 return Ok(Found::Top(pfn));
+            }
+            if inner.is_swapped(index) {
+                drop(inner);
+                if fill {
+                    return self.page_or_fill(index, true).map(|p| p.map_or(Found::Absent, Found::Top));
+                }
+                return Ok(Found::Fill(Arc::clone(self), index));
             }
             let foldable = fold
                 && inner
@@ -1674,8 +1984,17 @@ impl Object {
                 // comes before the one it shadows, as `collapse` takes
                 // them), so the miss, the reference to the shadowed
                 // object, and its lock cost one lock cycle and no clone.
-                if let Some(&Page { pfn, .. }) = b.inner.lock().pages.get(&(index + off)) {
-                    return Ok(Found::Backing(pfn));
+                let below = b.inner.lock();
+                let present = below.pages.get(&(index + off)).map(|p| (p.pfn, p.paging));
+                let out = present.is_none() && below.is_swapped(index + off);
+                drop(below);
+                match present {
+                    Some((pfn, false)) => return Ok(Found::Backing(pfn)),
+                    // Going out to the swap device, or out already: read in
+                    // (after it is there) before it is copied.
+                    Some((_, true)) => return Ok(Found::Fill(Arc::clone(b), index + off)),
+                    None if out => return Ok(Found::Fill(Arc::clone(b), index + off)),
+                    None => {}
                 }
             }
             let backing = if foldable {
@@ -1696,7 +2015,7 @@ impl Object {
             if let Some(pfn) = object.page_or_fill(index, fill)? {
                 return Ok(Found::Backing(pfn));
             }
-            if object.pager.is_some() {
+            if object.pager.is_some() || object.needs_fill(index) {
                 return Ok(Found::Fill(object, index));
             }
             next = object.backing();
@@ -1711,15 +2030,15 @@ impl Object {
         if let Some(d) = self.device {
             return Self::device_page(d, index).ok();
         }
-        if let Some(&Page { pfn, .. }) = self.inner.lock().pages.get(&index) {
-            return Some(pfn);
+        if let Some(&Page { pfn, paging, .. }) = self.inner.lock().pages.get(&index) {
+            return (!paging).then_some(pfn);
         }
         let mut next = self.backing();
         let mut index = index;
         while let Some((object, off)) = next {
             index += off;
-            if let Some(&Page { pfn, .. }) = object.inner.lock().pages.get(&index) {
-                return Some(pfn);
+            if let Some(&Page { pfn, paging, .. }) = object.inner.lock().pages.get(&index) {
+                return (!paging).then_some(pfn);
             }
             next = object.backing();
         }
@@ -1729,8 +2048,30 @@ impl Object {
     /// This object's page `index`: present, or (with `fill`) filled now if
     /// this is a pager object.
     fn page_or_fill(&self, index: PageIndex, fill: bool) -> Result<Option<Pfn>, LookupError> {
-        if let Some(&Page { pfn, .. }) = self.inner.lock().pages.get(&index) {
-            return Ok(Some(pfn));
+        loop {
+            let inner = self.inner.lock();
+            match inner.pages.get(&index) {
+                Some(&Page { paging: true, .. }) => {
+                    drop(inner);
+                    if !fill {
+                        return Ok(None);
+                    }
+                    // Out for the swap device: wait for that to end.
+                    sched::yield_now();
+                    continue;
+                }
+                Some(&Page { pfn, .. }) => return Ok(Some(pfn)),
+                None => {}
+            }
+            if self.pager.is_none() && inner.is_swapped(index) {
+                drop(inner);
+                return if fill {
+                    self.swap_in(index).map(Some)
+                } else {
+                    Ok(None)
+                };
+            }
+            break;
         }
         let Some(pager) = &self.pager else {
             return Ok(None);
@@ -1985,7 +2326,7 @@ impl Object {
     /// If another fault inserted the page meanwhile, that page wins and the
     /// new one is freed.
     pub fn get_or_insert(&self, index: PageIndex, below: Option<Pfn>) -> Option<Pfn> {
-        if let Some(&Page { pfn, .. }) = self.inner.lock().pages.get(&index) {
+        if let Some(pfn) = self.page_here(index) {
             return Some(pfn);
         }
         // Allocate (and zero or copy) outside the lock.
@@ -2015,6 +2356,13 @@ impl Object {
             }
             Entry::Vacant(slot) => {
                 slot.insert(Page::new(new));
+                // Whatever was out on the swap device for it is dropped:
+                // the page is new (a write that covers it, or a first touch).
+                let old = inner.swapped.remove(&index);
+                drop(inner);
+                if let Some(old) = old {
+                    self.release_slots(&[old]);
+                }
                 Some(new)
             }
         }
@@ -2050,6 +2398,11 @@ impl Object {
             return Ok(Filled::New(pfn));
         }
         inner.pages.insert(index, Page::new(new));
+        let old = inner.swapped.remove(&index);
+        drop(inner);
+        if let Some(old) = old {
+            self.release_slots(&[old]);
+        }
         Ok(Filled::New(new))
     }
 
@@ -2097,6 +2450,7 @@ impl Object {
             return;
         }
         let mut inner = self.inner.lock();
+        let gone = inner.take_swapped(start, end);
         let tail = inner.pages.split_off(&start);
         let mut keep = tail;
         let mut doomed = keep.split_off(&end);
@@ -2108,6 +2462,7 @@ impl Object {
             inner.cleaned(gone);
         }
         drop(inner);
+        self.release_slots(&gone);
         for page in doomed.into_values() {
             self.pages_ops.free(page.pfn);
         }
@@ -2122,7 +2477,16 @@ impl Object {
     /// Page `index` of this object, if it holds it.
     #[must_use]
     pub fn page_here(&self, index: PageIndex) -> Option<Pfn> {
-        self.inner.lock().pages.get(&index).map(|p| p.pfn)
+        loop {
+            match self.inner.lock().pages.get(&index) {
+                Some(&Page { paging: true, .. }) => {}
+                Some(p) => return Some(p.pfn),
+                None => return None,
+            }
+            // Out for the swap device: it is the object's again when that
+            // ends (or gone to the device, and then not here).
+            sched::yield_now();
+        }
     }
 
     /// Page `index` of this object to write into: held, read from the
@@ -2182,6 +2546,16 @@ impl Object {
         let Some(end) = first.checked_add(out.len() as u64) else {
             return;
         };
+        // A page on its way to the swap device is waited for.
+        while self
+            .inner
+            .lock()
+            .pages
+            .range(first..end)
+            .any(|(_, p)| p.paging)
+        {
+            sched::yield_now();
+        }
         let mut inner = self.inner.lock();
         if let [one] = out {
             // One page: a lookup, not a walk.
@@ -2589,17 +2963,22 @@ impl Object {
                 p.mapped_writable = false;
             }
             inner.cleaned(cleaned);
+            // What went to the swap device past the end reads as zeros again.
+            let slots = inner.take_swapped(pages, PageIndex::MAX);
             drop(inner);
+            self.release_slots(&slots);
             self.zero_from(pages);
             return;
         }
         let doomed = inner.pages.split_off(&pages);
+        let slots = inner.take_swapped(pages, PageIndex::MAX);
         // The dirty ones among them are no longer counted.
         if inner.dirty_n != 0 {
             let gone = doomed.values().filter(|p| p.dirty).count();
             inner.cleaned(gone);
         }
         drop(inner);
+        self.release_slots(&slots);
         for page in doomed.into_values() {
             self.pages_ops.free(page.pfn);
         }
@@ -2614,6 +2993,8 @@ impl Object {
             self.free_range(start, end);
             return;
         }
+        let slots = self.inner.lock().take_swapped(start, end);
+        self.release_slots(&slots);
         let kept: Vec<Pfn> = self
             .inner
             .lock()
@@ -2701,9 +3082,28 @@ impl Object {
                     None => freed.push(page.pfn),
                 }
             }
+            // What the backing object had out on the swap device moves up the
+            // same way.
+            let mut freed_slots = alloc::vec::Vec::new();
+            let mut moved_slots = 0;
+            for (index, slot) in core::mem::take(&mut below.swapped) {
+                let moved = index
+                    .checked_sub(offset)
+                    .filter(|i| !inner.pages.contains_key(i) && !inner.swapped.contains_key(i));
+                match moved {
+                    Some(i) => {
+                        inner.swapped.insert(i, slot);
+                        moved_slots += 1;
+                    }
+                    None => freed_slots.push(slot),
+                }
+            }
+            backing.swapped_n.fetch_sub(moved_slots, Ordering::AcqRel);
+            self.swapped_n.fetch_add(moved_slots, Ordering::AcqRel);
             inner.backing = below.backing.take().map(|(o, off)| (o, off + offset));
             drop(below);
             drop(inner);
+            backing.release_slots(&freed_slots);
             for pfn in freed {
                 self.pages_ops.free(pfn);
             }
@@ -2718,6 +3118,12 @@ impl Drop for Object {
         dirty_sub(inner.dirty_n);
         for page in core::mem::take(&mut inner.pages).into_values() {
             self.pages_ops.free(page.pfn);
+        }
+        let slots: Vec<u64> = core::mem::take(&mut inner.swapped).into_values().collect();
+        if let Some(swap) = swap_space() {
+            for slot in slots {
+                swap.free(slot);
+            }
         }
         // Long chains would recurse through `Drop`; unlink them one at a
         // time instead, stopping at an object someone else still holds.

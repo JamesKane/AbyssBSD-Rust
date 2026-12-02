@@ -424,3 +424,139 @@ fn clean_pages_of_a_mapped_file_can_be_taken() {
     drop(io);
     drop(entry);
 }
+
+/// Frames that keep their bytes, and a swap space in memory, for pages that
+/// leave an anonymous object and come back.
+struct Memory {
+    pages: Mutex<BTreeMap<u64, std::boxed::Box<[u8; 4096]>>>,
+    next: AtomicU64,
+    swap: Mutex<(BTreeMap<u64, std::boxed::Box<[u8; 4096]>>, u64)>,
+}
+
+impl Memory {
+    fn leak() -> &'static Self {
+        Box::leak(Box::new(Self {
+            pages: Mutex::default(),
+            next: AtomicU64::new(1),
+            swap: Mutex::default(),
+        }))
+    }
+
+    fn make(&self, f: impl FnOnce(&mut [u8; 4096])) -> Option<Pfn> {
+        let n = self.next.fetch_add(1, Ordering::Relaxed);
+        let mut page = std::boxed::Box::new([0u8; 4096]);
+        f(&mut page);
+        self.pages.lock().unwrap().insert(n, page);
+        Some(Pfn(n))
+    }
+
+    fn live(&self) -> usize {
+        self.pages.lock().unwrap().len()
+    }
+}
+
+impl PageOps for Memory {
+    fn alloc_zeroed(&self) -> Option<Pfn> {
+        self.make(|_| {})
+    }
+
+    fn alloc_copy(&self, from: Pfn) -> Option<Pfn> {
+        let src = **self.pages.lock().unwrap().get(&from.0).unwrap();
+        self.make(|p| *p = src)
+    }
+
+    fn alloc_filled(&self, fill: &mut dyn FnMut(&mut [u8])) -> Option<Pfn> {
+        self.make(|p| fill(p))
+    }
+
+    fn free(&self, pfn: Pfn) {
+        assert!(self.pages.lock().unwrap().remove(&pfn.0).is_some());
+    }
+
+    fn access(&self, pfn: Pfn, f: &mut dyn FnMut(&mut [u8])) {
+        f(&mut **self.pages.lock().unwrap().get_mut(&pfn.0).unwrap());
+    }
+
+    fn page_ptr(&self, _pfn: Pfn) -> Option<core::ptr::NonNull<u8>> {
+        None
+    }
+}
+
+impl super::SwapSpace for Memory {
+    fn alloc(&self) -> Option<u64> {
+        let mut s = self.swap.lock().unwrap();
+        s.1 += 1;
+        let n = s.1;
+        s.0.insert(n, std::boxed::Box::new([0; 4096]));
+        Some(n)
+    }
+
+    fn free(&self, slot: u64) {
+        assert!(self.swap.lock().unwrap().0.remove(&slot).is_some(), "slot freed twice");
+    }
+
+    fn write(&self, slot: u64, page: &[u8]) -> Result<(), PagerError> {
+        self.swap.lock().unwrap().0.get_mut(&slot).unwrap().copy_from_slice(page);
+        Ok(())
+    }
+
+    fn read(&self, slot: u64, page: &mut [u8]) -> Result<(), PagerError> {
+        page.copy_from_slice(&**self.swap.lock().unwrap().0.get(&slot).unwrap());
+        Ok(())
+    }
+}
+
+/// Swaps out what `pick_anon` lists for `o`, as the page daemon does.
+fn swap_out(mem: &'static Memory, o: &Arc<Object>) -> usize {
+    use super::{Pick, swap_out_done};
+    // This object alone (the global list holds other tests' too).
+    let mut fresh = std::vec::Vec::new();
+    o.pick_anon_here(64, &mut fresh, Pick::Fresh);
+    let mut aged = std::vec::Vec::new();
+    o.pick_anon_here(64, &mut aged, Pick::Aged);
+    let mut n = 0;
+    for e in &aged {
+        let slot = super::swap_slot().unwrap();
+        let mut bytes = [0u8; 4096];
+        super::read_for_swap(e, &mut bytes);
+        super::swap_write(slot, &bytes).unwrap();
+        n += usize::from(swap_out_done(e, Some(slot)));
+    }
+    let _ = (mem, fresh);
+    n
+}
+
+#[test]
+fn anonymous_pages_swap_out_and_come_back() {
+    let mem = Memory::leak();
+    super::set_swap_space(mem);
+    let o = Object::anonymous(mem);
+    for i in 0..4 {
+        let pfn = o.page_for_write(i).unwrap();
+        o.access(pfn, &mut |p| p.fill(0x10 + i as u8));
+    }
+    assert_eq!(o.resident(), 4);
+    // Two looks: the first ages, the second takes.
+    assert_eq!(swap_out(mem, &o), 4);
+    assert_eq!(o.resident(), 0);
+    assert_eq!(mem.live(), 0, "frames freed");
+    assert_eq!(mem.swap.lock().unwrap().0.len(), 4);
+    // A lookup says the page is to be had by a fill; the fill reads it.
+    let found = o.lookup(2, false, false).unwrap();
+    assert!(matches!(found, super::Found::Fill(..)));
+    drop(found);
+    let pfn = o.fill(2).unwrap();
+    o.access(pfn, &mut |p| assert!(p.iter().all(|&b| b == 0x12)));
+    assert_eq!(mem.swap.lock().unwrap().0.len(), 3, "its slot is back");
+    // A write to a swapped page reads it first, so the rest is kept.
+    let pfn = o.page_for_write(1).unwrap();
+    o.access(pfn, &mut |p| {
+        assert_eq!(p[100], 0x11);
+        p[0] = 7;
+    });
+    // Cutting the object gives the slots of what went past back.
+    o.truncate(1);
+    assert_eq!(mem.swap.lock().unwrap().0.len(), 1, "page 0 is still out");
+    drop(o);
+    assert_eq!(mem.swap.lock().unwrap().0.len(), 0);
+}
