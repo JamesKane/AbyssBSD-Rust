@@ -614,6 +614,46 @@ pub fn swap_free(slot: u64) {
     }
 }
 
+/// Reads back every page of anonymous memory whose swap slot lies in
+/// `[lo, hi)` (`swapoff`): a device is to be taken away. Fails if a page
+/// cannot be read back (no memory, or the device).
+pub fn swap_in_range(lo: u64, hi: u64) -> Result<(), PagerError> {
+    let mut i = 0;
+    loop {
+        let o = {
+            let list = ANON.lock();
+            let Some(w) = list.get(i) else {
+                return Ok(());
+            };
+            w.upgrade()
+        };
+        i += 1;
+        let Some(o) = o else {
+            continue;
+        };
+        loop {
+            // A batch of indices at a time, read in with the lock let go.
+            let mut batch = [0u64; 64];
+            let mut n = 0;
+            for (&index, &slot) in &o.inner.lock().swapped {
+                if slot >= lo && slot < hi {
+                    batch[n] = index;
+                    n += 1;
+                    if n == batch.len() {
+                        break;
+                    }
+                }
+            }
+            if n == 0 {
+                break;
+            }
+            for &index in &batch[..n] {
+                o.swap_in(index).map_err(|_| PagerError)?;
+            }
+        }
+    }
+}
+
 /// Starts writing back dirty pages of files, oldest objects first, until
 /// about `want` pages are under way (the laundry: `vm_pageout_launder`):
 /// each file's own dirty pages all at once, as its pager takes them. They

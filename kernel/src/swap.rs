@@ -38,10 +38,15 @@ struct Device {
     bitmap: Vec<u64>,
     /// Where the last allocation ended.
     hint: usize,
+    /// Being taken away (`swapoff`): nothing new goes on it.
+    closing: bool,
 }
 
 impl Device {
     fn take(&mut self) -> Option<u64> {
+        if self.closing {
+            return None;
+        }
         let words = self.bitmap.len();
         for k in 0..words {
             let w = (self.hint + k) % words;
@@ -63,6 +68,9 @@ impl Device {
 
     /// `n` free pages in a row, taken.
     fn take_run(&mut self, n: u64) -> Option<u64> {
+        if self.closing {
+            return None;
+        }
         let start = (self.hint as u64 * 64).min(self.pages);
         let mut run = 0;
         let mut first = 0;
@@ -205,7 +213,42 @@ pub(crate) fn swapon(path: &str) -> Result<(), Errno> {
         used: 0,
         bitmap,
         hint: 0,
+        closing: false,
     });
+    Ok(())
+}
+
+/// `swapoff(2)`: reads back what is on the device `path` names and removes
+/// it. `ENOMEM` if it cannot all be read back (no memory for it).
+pub(crate) fn swapoff(path: &str) -> Result<(), Errno> {
+    let name = path.strip_prefix("/dev/").ok_or(Errno::ENOENT)?;
+    let (base, pages) = {
+        let mut t = TABLE.lock();
+        let d = t
+            .devices
+            .iter_mut()
+            .find(|d| d.name == name)
+            .ok_or(Errno::EINVAL)?;
+        // What is already out of the device must fit elsewhere, in memory
+        // or on other devices (`swap_pager_swapoff`'s check).
+        d.closing = true;
+        (d.base, d.pages)
+    };
+    if vm::object::swap_in_range(base, base + pages).is_err() {
+        if let Some(d) = TABLE.lock().devices.iter_mut().find(|d| d.name == name) {
+            d.closing = false;
+        }
+        return Err(Errno::ENOMEM);
+    }
+    let mut t = TABLE.lock();
+    if let Some(i) = t.devices.iter().position(|d| d.name == name) {
+        if t.devices[i].used != 0 {
+            // A write that was under way when it was closed.
+            t.devices[i].closing = false;
+            return Err(Errno::EBUSY);
+        }
+        t.devices.remove(i);
+    }
     Ok(())
 }
 

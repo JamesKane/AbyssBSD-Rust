@@ -519,6 +519,17 @@ pub(super) fn swapon(_s: &Sleepable, path_ptr: u64) -> SysResult {
     Ok(0)
 }
 
+/// `swapoff(name, flags)`: takes a disk or partition out of the swap
+/// space, with `PRIV_SWAPOFF`.
+pub(super) fn swapoff(_s: &Sleepable, path_ptr: u64, _flags: u64) -> SysResult {
+    let p = process()?;
+    p.priv_check(crate::cred::Priv::Swapoff)?;
+    user_path!(path = path_ptr);
+    let path = core::str::from_utf8(path).map_err(|_| Errno::EINVAL)?;
+    crate::swap::swapoff(path)?;
+    Ok(0)
+}
+
 /// `fchroot(fd)`: with `PRIV_VFS_FCHROOT` and `CAP_FCHROOT`.
 pub(super) fn fchroot(s: &Sleepable, fd: u64) -> SysResult {
     let p = process()?;
