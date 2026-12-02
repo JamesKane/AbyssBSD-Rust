@@ -318,8 +318,8 @@ Open:
   `tests/kyua/known-failures.txt`. The run turned up, and this tree fixes: `mprotect` failing over a hole
   (libc's executable-stack request), a writable shared mapping of a read-only `/dev/zero`, `swapon`'s error for a
   device under a page, `hw.pagesizes` and `security.bsd.map_at_zero` missing, and a stale mapping left when a
-  write copies a page into a shadow two processes share (`vm_fault_cow`'s `pmap_remove_all`). To do before
-  P11.3 closes: Arm (only built, never run: its boot tests are off). Not done: `RLIMIT_SWAP`, `md(4)` swap, swapping of shared memory,
+  write copies a page into a shadow two processes share (`vm_fault_cow`'s `pmap_remove_all`). Arm's boot tier, on again
+  with QEMU 11.1.3, passes on this tree (2026-12-02; the 2 GiB build was not run there). Not done: `RLIMIT_SWAP`, `md(4)` swap, swapping of shared memory,
   protection from the kill, Arm's referenced bit.
 
 ### P11.4 SU+J and unclean boot

@@ -89,18 +89,14 @@ impl Vmm {
 
 /// Why no test runs an `arch` guest under `vmm`, if none does.
 ///
-/// aarch64 in QEMU is off until a QEMU release fixes the race that sends a
-/// guest's device accesses astray under its emulated CPUs
-/// (docs/BUILD-AND-TEST.md, "QEMU 10.1/10.2"). To turn the tests back on,
-/// remove the arm. `cargo xtask run` is not a test and is not affected.
+/// None is off now. aarch64 in QEMU was, from 2026-12-01 to 2026-12-02,
+/// for the race in QEMU 10.1 and 10.2 that sent a guest's device accesses
+/// astray under its emulated CPUs (docs/BUILD-AND-TEST.md, "QEMU 10.1 and
+/// 10.2"); QEMU 11 does not have it. To turn a guest's tests off again,
+/// match it here. `cargo xtask run` is not a test and is not affected.
 fn tests_off(vmm: Vmm, arch: Arch) -> Option<&'static str> {
-    match (vmm, arch) {
-        (Vmm::Qemu, Arch::Aarch64) => Some(
-            "aarch64 tests in QEMU are off until QEMU fixes its device access race \
-             (docs/BUILD-AND-TEST.md)",
-        ),
-        _ => None,
-    }
+    let _ = (vmm, arch);
+    None
 }
 
 /// [`skip_test`] without the message, for making lists of tests.

@@ -268,28 +268,11 @@ inside `tests/`.
 
 ## 4. Test pyramid
 
-**aarch64 has no tests in QEMU for now** (the user's decision, 2026-12-01), because of QEMU's
-device access race (§6, "QEMU 10.1 and 10.2"). It applies to every host and every QEMU version,
-the build server's 11.1.2 included, until QEMU's fix is taken. Every command that would test an
-aarch64 guest under QEMU says that it skipped, and succeeds: all the boot tier's `aarch64*`
-cases, `--tier stress`, `crash-test`, `pjdfstest`, `graphics`, `ubench`, and the aarch64 halves
-of `freebsd-multiuser`, `freebsd-net`, `freebsd-usertests` and `freebsd-diff`. Where this
-document says a test runs on both arches in QEMU, only amd64's runs. aarch64 keeps:
-
-- clippy for its loader and kernel (`check`);
-- a build of its loader and kernels, plain and `ktest`, in a boot tier run without `--case`
-  (clippy links nothing);
-- the host unit tests;
-- what is not a test, which still starts an aarch64 guest when asked: `cargo xtask run`,
-  `acpidump`, and `freebsd-record --shell-vm` (it records FreeBSD's devices).
-
-**No automated test runs aarch64 code on an aarch64 machine meanwhile**, so a defect in it can
-pass every tier.
-
-**When to look again:** when the workstation's packaged QEMU (Fedora's) is 11.0 or later. Run the
-aarch64 boot tier and the forced test (§6) on it, and turn the tests back on if the user agrees:
-remove the aarch64 arm of `tests_off` in `xtask/src/qemu.rs`, this note, and the notes that point
-here.
+aarch64's tests in QEMU are on again (2026-12-02). They were off from 2026-12-01 for QEMU's device
+access race (§6, "QEMU 10.1 and 10.2"), which QEMU 11 does not have: on the workstation's 11.1.3 the
+aarch64 boot tier passed twice running and the forced test of §6 ten times in ten. They need QEMU 11.0
+or later; `tests_off` in `xtask/src/qemu.rs` is where a guest's tests are turned off, should one have
+to be again.
 
 | Tier | What | Where | When |
 |---|---|---|---|
@@ -681,8 +664,10 @@ pipeline definition stays thin.
     address space mismatch); no report of this race was found. The forced test below ran 20 times
     on the build server's 11.1.2 (a FreeBSD host, where 10.2's rate was never measured): no
     external abort and no QEMU assertion in any run.
-  - **The tests it hits are off** (§4). "Rerun the case" is for a run made with them turned
-    back on.
+  - **Use QEMU 11.0 or later for aarch64.** On the workstation's 11.1.3 (Fedora 45, 2026-12-02) the
+    forced test passed 10 times in 10 and the aarch64 boot tier twice running, with no external
+    abort, QEMU assertion, or `nvme0` fatal status; the tests it hit, off since 2026-12-01, are on
+    again (§4).
   - In a forced test (a kernel changing the map continuously), 2 of 6 runs stopped on the
     `iotlb_to_section` assertion with a TCG thread per CPU, and it did not occur in 6 runs with
     `-accel tcg,thread=single`: too few to say that prevents it. The tiers do not use it.
@@ -696,8 +681,8 @@ pipeline definition stays thin.
   times running. A register write of the controller's setup sent to another device, as above, would
   explain it without any QEMU check firing, but nothing shows that, and a defect in `nvme` is not
   ruled out. QEMU's `pci_nvme_err_*` trace events should say why it set the status. It and the
-  lock test's failure were seen only under aarch64 in QEMU, so looking into either means turning
-  those tests on in a local tree.
+  lock test's failure were seen only under aarch64 in QEMU 10.2, and neither in the 2026-12-02 runs
+  on 11.1.3.
 - A QEMU boot case that times out is paused and its log ends with every CPU's registers and its
   frame-pointer chain (`xtask: CPU#n at PC, returns to ...`), read through the monitor. Subtract
   the `slide` the loader logged and symbolize them with `llvm-addr2line -f -i -e` on the kernel
