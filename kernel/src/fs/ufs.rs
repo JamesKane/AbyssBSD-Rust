@@ -1947,7 +1947,7 @@ impl vfs::RegularNode for UfsNode {
             uio,
             left: usize::try_from(reach - offset).unwrap_or(usize::MAX),
         };
-        let written = vfs::pagecache::write_fresh(&object, offset, &mut capped, &fresh);
+        let written = vfs::pagecache::write_fresh(s, &object, offset, &mut capped, &fresh);
         let done = written.as_ref().map_or(0, |&n| n as u64);
         let mut st = self.cell.lock(s);
         // Every page of the new blocks in and dirty (written whole later,

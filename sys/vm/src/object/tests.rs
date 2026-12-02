@@ -405,7 +405,7 @@ fn clean_pages_of_a_mapped_file_can_be_taken() {
     daemon.take_clean_mapped(64, &mut out);
     assert!(mine(&out).is_empty());
     // A map entry holds it too.
-    let entry = Arc::clone(&o);
+    let entry = super::Held::new(Arc::clone(&o));
     let mut out = std::vec::Vec::new();
     daemon.take_clean_mapped(2, &mut out);
     assert_eq!(mine(&out), [0, 1]);

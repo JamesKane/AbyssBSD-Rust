@@ -18,6 +18,8 @@
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use sched::Sleepable;
+
 use abi::errno::Errno;
 use vm::object::{LookupError, Object, PageIndex};
 
@@ -51,6 +53,69 @@ pub fn dirty_limit() -> usize {
 /// Sets the dirty-page limit (the kernel sizes it from memory).
 pub fn set_dirty_limit(pages: usize) {
     DIRTY_LIMIT.store(pages.max(1), Ordering::Relaxed);
+}
+
+/// Clean pages a writer short of memory frees behind itself at a time.
+const BEHIND: usize = 256;
+
+/// What waits for the page daemon when a writer finds no page
+/// ([`set_memory_waiter`]).
+static WAITER: sync::PreemptLock<Option<fn(&Sleepable) -> bool>> = sync::PreemptLock::new(None);
+
+/// Whether free memory is low enough that the page daemon is wanted.
+static LOW: sync::PreemptLock<Option<fn() -> bool>> = sync::PreemptLock::new(None);
+
+/// Sets the test for low memory ([`set_memory_waiter`]'s companion).
+pub fn set_memory_low(f: fn() -> bool) {
+    *LOW.lock() = Some(f);
+}
+
+fn memory_low() -> bool {
+    let f = *LOW.lock();
+    f.is_some_and(|f| f())
+}
+
+/// Sets the function a writer short of memory waits in: it wakes the page
+/// daemon, sleeps until the daemon has finished a pass, and says whether
+/// that freed any page (FreeBSD's `vm_wait`).
+pub fn set_memory_waiter(f: fn(&Sleepable) -> bool) {
+    *WAITER.lock() = Some(f);
+}
+
+fn wait_for_memory(s: &Sleepable) -> bool {
+    let f = *WAITER.lock();
+    f.is_some_and(|f| f(s))
+}
+
+/// Runs `alloc` until it gives a page: when it gives none, first frees the
+/// file's own clean pages behind `index` (an open file's pages are held by
+/// the write in progress, which the page daemon leaves alone, and a file
+/// bigger than memory is all of that), then waits for the page daemon, and
+/// gives up after three waits that free nothing.
+fn make_room<T>(
+    s: &Sleepable,
+    object: &Arc<Object>,
+    index: PageIndex,
+    mut alloc: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    let mut idle = 0;
+    loop {
+        if let Some(t) = alloc() {
+            return Some(t);
+        }
+        object.drop_clean_behind(index, BEHIND);
+        if let Some(t) = alloc() {
+            return Some(t);
+        }
+        if wait_for_memory(s) {
+            idle = 0;
+        } else {
+            idle += 1;
+            if idle >= 3 {
+                return None;
+            }
+        }
+    }
 }
 
 /// Zeros for holes.
@@ -145,8 +210,13 @@ impl Drop for Written<'_> {
 
 /// Writes `uio` at `offset` into the pages; returns the bytes written. The
 /// file system has made room (and will set the size from the result).
-pub fn write(object: &Object, offset: u64, uio: &mut dyn Uio) -> Result<usize, Errno> {
-    write_fresh(object, offset, uio, &|_| false)
+pub fn write(
+    s: &Sleepable,
+    object: &Arc<Object>,
+    offset: u64,
+    uio: &mut dyn Uio,
+) -> Result<usize, Errno> {
+    write_fresh(s, object, offset, uio, &|_| false)
 }
 
 /// As [`write`], where `fresh` says which pages hold nothing on the disk
@@ -155,7 +225,8 @@ pub fn write(object: &Object, offset: u64, uio: &mut dyn Uio) -> Result<usize, E
 /// faults partway leaves the rest of such a page zero, as FreeBSD's
 /// `ffs_write` clears a buffer it did not read.
 pub fn write_fresh(
-    object: &Object,
+    s: &Sleepable,
+    object: &Arc<Object>,
     offset: u64,
     uio: &mut dyn Uio,
     fresh: &dyn Fn(PageIndex) -> bool,
@@ -190,12 +261,12 @@ pub fn write_fresh(
                 } else {
                     // A new page takes the bytes straight, with no zeroing
                     // first (what a fault leaves uncopied reads as zeros).
-                    let new = object
-                        .alloc_filled(&mut |p| {
-                            r = uio.copy_in(p);
-                            let got = *r.as_ref().unwrap_or(&0);
-                            p[got..].fill(0);
-                        })
+                    let mut fill = |p: &mut [u8]| {
+                        r = uio.copy_in(p);
+                        let got = *r.as_ref().unwrap_or(&0);
+                        p[got..].fill(0);
+                    };
+                    let new = make_room(s, object, index, || object.alloc_filled(&mut fill))
                         .ok_or(Errno::ENOMEM)?;
                     // In the object with the run's others, whatever the
                     // copy came to.
@@ -212,12 +283,27 @@ pub fn write_fresh(
             continue;
         }
         let mut r = Ok(0);
-        let pfn = if fresh(index) {
-            object.page_for_overwrite(index)
-        } else {
-            object.page_for_write(index)
-        }
-        .map_err(errno)?;
+        let page = |object: &Object| {
+            if fresh(index) {
+                object.page_for_overwrite(index)
+            } else {
+                object.page_for_write(index)
+            }
+        };
+        let mut failed = None;
+        let pfn = make_room(s, object, index, || match page(object) {
+            Ok(pfn) => Some(pfn),
+            Err(e) => {
+                failed = Some(e);
+                // Only a page that was not to be had is worth another try.
+                (e != LookupError::OutOfMemory).then_some(vm::Pfn(0))
+            }
+        });
+        let pfn = match (pfn, failed) {
+            (Some(pfn), None) => pfn,
+            (_, Some(e)) => return Err(errno(e)),
+            (None, None) => return Err(Errno::ENOMEM),
+        };
         object.access(pfn, &mut |p| r = uio.copy_in(&mut p[within..within + n]));
         let moved = r?;
         dirty.add(index);
@@ -228,6 +314,14 @@ pub fn write_fresh(
         }
     }
     drop(dirty);
+    // Short of memory, the pages this write has left behind go now, while
+    // they are clean, instead of when nothing else can be had (a file
+    // bigger than memory would take every page the kernel's own
+    // structures need). FreeBSD puts a sequential writer's pages at the
+    // head of the inactive queue for the same reason.
+    if memory_low() {
+        object.drop_clean_behind(at / PAGE, 4 * BEHIND);
+    }
     drop(io);
     if vm::object::dirty_total() > dirty_limit() {
         // A failure leaves the pages dirty, for fsync or the syncer to

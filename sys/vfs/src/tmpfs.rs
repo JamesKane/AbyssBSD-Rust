@@ -457,7 +457,7 @@ impl RegularNode for TmpNode {
         pagecache::read(object, *size, offset, uio)
     }
 
-    fn write(&mut self, _s: &Sleepable, offset: u64, uio: &mut dyn Uio) -> Result<usize, Errno> {
+    fn write(&mut self, s: &Sleepable, offset: u64, uio: &mut dyn Uio) -> Result<usize, Errno> {
         let Data::Regular(object, size) = &mut self.data else {
             return Err(Errno::EINVAL);
         };
@@ -470,7 +470,7 @@ impl RegularNode for TmpNode {
         if offset > *size {
             pagecache::resize(object, *size, offset);
         }
-        let n = pagecache::write(object, offset, uio)?;
+        let n = pagecache::write(s, object, offset, uio)?;
         let new = (*size).max(offset + n as u64);
         // The mount's count moves only when the file grows (`tmpfs_write`
         // accounts in `tmpfs_reg_resize` alone).

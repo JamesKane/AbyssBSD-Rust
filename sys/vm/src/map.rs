@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Range;
 
-use crate::object::{Object, PageIndex, PageOps};
+use crate::object::{Held, Object, PageIndex, PageOps};
 use crate::{PAGE_SIZE, VirtAddr};
 use entries::Entries;
 
@@ -126,7 +126,7 @@ pub struct Entry {
     max_prot: Prot,
     inherit: Inherit,
     /// The backing object; `None` for anonymous memory not yet touched.
-    pub(crate) object: Option<Arc<Object>>,
+    pub(crate) object: Option<Held>,
     /// The object page `start` maps.
     pub(crate) offset: PageIndex,
     /// The object is shared copy-on-write: the first write gives this
@@ -190,7 +190,7 @@ impl Entry {
             prot,
             max_prot,
             inherit: Inherit::Share,
-            object: Some(object),
+            object: Some(Held::new(object)),
             offset,
             needs_copy: false,
             role: Role::Normal,
@@ -216,7 +216,7 @@ impl Entry {
             prot,
             max_prot,
             inherit: Inherit::Copy,
-            object: Some(object),
+            object: Some(Held::new(object)),
             offset,
             needs_copy: true,
             role: Role::Normal,
@@ -311,7 +311,7 @@ impl Entry {
 
     #[must_use]
     pub fn object(&self) -> Option<&Arc<Object>> {
-        self.object.as_ref()
+        self.object.as_deref()
     }
 
     /// The object page index `va` (inside the entry) maps.
@@ -895,9 +895,9 @@ impl VmMap {
                     // this entry was still to copy, take that copy first,
                     // so the sharing is of memory nobody else sees.
                     let ops = self.pages;
-                    let object = e.object.get_or_insert_with(|| Object::anonymous(ops));
+                    let object = e.object.get_or_insert_with(|| Held::new(Object::anonymous(ops)));
                     if e.needs_copy {
-                        *object = Object::shadow(Arc::clone(object), e.offset);
+                        *object = Held::new(Object::shadow(Arc::clone(object), e.offset));
                         e.offset = 0;
                         e.needs_copy = false;
                     }

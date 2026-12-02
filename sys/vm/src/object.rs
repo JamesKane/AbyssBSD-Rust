@@ -293,6 +293,47 @@ pub fn reclaim_clean_counted(want: usize) -> Reclaimed {
     r
 }
 
+/// A map entry's or a shadow's hold on an object: an `Arc` that also
+/// counts as one mapper of it ([`Object::is_mapped`]), so the page daemon
+/// tells an object that page tables may reach from one a file system or a
+/// writer merely holds. Cloning it counts again; dropping it counts off.
+pub struct Held(Arc<Object>);
+
+impl Held {
+    /// Counts `object` mapped by one more.
+    #[must_use]
+    pub fn new(object: Arc<Object>) -> Self {
+        object.mappers.fetch_add(1, Ordering::SeqCst);
+        Self(object)
+    }
+}
+
+impl Clone for Held {
+    fn clone(&self) -> Self {
+        Self::new(Arc::clone(&self.0))
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.mappers.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl core::ops::Deref for Held {
+    type Target = Arc<Object>;
+
+    fn deref(&self) -> &Arc<Object> {
+        &self.0
+    }
+}
+
+impl core::fmt::Debug for Held {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// A clean page of a file that [`take_mapped_clean`] took out of its
 /// object while page tables may still map it: the caller removes those
 /// mappings, flushes, and then frees it ([`Evicted::free`]).
@@ -384,6 +425,8 @@ pub struct Object {
     /// Bytes of shared mappings that may be made writable
     /// (`writemappings`), which a write seal must wait out.
     writemappings: AtomicU64,
+    /// Map entries and shadows holding the object ([`Held`]s alive).
+    mappers: AtomicUsize,
     /// Where [`take_mapped_clean`] looks next in this object, so that
     /// passes take from all of it in turn.
     evict_from: AtomicU64,
@@ -855,11 +898,11 @@ struct Inner {
     walks: u64,
     /// The object this one shadows, and where this one's index 0 falls in
     /// it.
-    backing: Option<(Arc<Object>, PageIndex)>,
+    backing: Option<(Held, PageIndex)>,
 }
 
 impl Inner {
-    const fn new(backing: Option<(Arc<Object>, PageIndex)>) -> Self {
+    const fn new(backing: Option<(Held, PageIndex)>) -> Self {
         Self {
             pages: RadixMap::new(),
             dirty_n: 0,
@@ -1039,6 +1082,7 @@ impl Object {
             writemappings: AtomicU64::new(0),
             limit: AtomicU64::new(u64::MAX),
             evict_from: AtomicU64::new(0),
+            mappers: AtomicUsize::new(0),
             pager: None,
             owned: AtomicBool::new(false),
             io: AtomicUsize::new(0),
@@ -1212,13 +1256,14 @@ impl Object {
     pub fn shadow(backing: Arc<Self>, offset: PageIndex) -> Arc<Self> {
         let ops = backing.pages_ops;
         Arc::new(Self {
-            inner: PreemptLock::new(Inner::new(Some((backing, offset)))),
+            inner: PreemptLock::new(Inner::new(Some((Held::new(backing), offset)))),
             walked: sched::WaitQueue::new(),
             pages_ops: ops,
             one_mapping: AtomicBool::new(true),
             writemappings: AtomicU64::new(0),
             limit: AtomicU64::new(u64::MAX),
             evict_from: AtomicU64::new(0),
+            mappers: AtomicUsize::new(0),
             pager: None,
             owned: AtomicBool::new(false),
             io: AtomicUsize::new(0),
@@ -1246,6 +1291,7 @@ impl Object {
             writemappings: AtomicU64::new(0),
             limit: AtomicU64::new(u64::MAX),
             evict_from: AtomicU64::new(0),
+            mappers: AtomicUsize::new(0),
             pager: Some(pager),
             owned: AtomicBool::new(true),
             io: AtomicUsize::new(0),
@@ -1286,6 +1332,26 @@ impl Object {
 
     /// [`Object::drop_clean`], also counting the pages it looked at.
     pub(crate) fn drop_clean_counted(self: &Arc<Self>, want: usize) -> Reclaimed {
+        self.drop_clean_in(want, PageIndex::MAX, 0)
+    }
+
+    /// Frees up to `want` clean pages below index `below` of an object the
+    /// caller is itself writing, as [`Self::drop_clean`] frees an idle
+    /// one's: the transfer under way (one guard, the caller's) works only
+    /// on pages from `below` on. For a writer that finds no page for the
+    /// next one, which would otherwise leave all it wrote before unfreeable
+    /// until it returns.
+    pub fn drop_clean_behind(self: &Arc<Self>, below: PageIndex, want: usize) -> usize {
+        // Only a file's pages have a copy to read again.
+        if self.pager.is_none() {
+            return 0;
+        }
+        self.drop_clean_in(want, below, 1).freed
+    }
+
+    /// [`Self::drop_clean_counted`] for the pages below `below`, with
+    /// `io_held` transfers (the caller's) under way.
+    fn drop_clean_in(self: &Arc<Self>, want: usize, below: PageIndex, io_held: usize) -> Reclaimed {
         let mut r = Reclaimed::default();
         // Where the next batch looks from: each page is looked at once,
         // however many batches it takes.
@@ -1299,17 +1365,15 @@ impl Object {
                 let Some(mut inner) = self.inner.try_lock() else {
                     break;
                 };
-                // Ours and the file system's: no map entry or shadow
-                // reaches it, and a new one finds the pages gone when it
-                // looks (under this lock). A transfer takes its guard
-                // before it looks.
-                let expected = 1 + usize::from(self.owned.load(Ordering::SeqCst));
-                if Arc::strong_count(self) > expected || self.io.load(Ordering::SeqCst) != 0 {
+                // No map entry or shadow reaches it, and a new one finds the
+                // pages gone when it looks (under this lock). A transfer
+                // takes its guard before it looks.
+                if self.is_mapped() || self.io.load(Ordering::SeqCst) != io_held {
                     break;
                 }
                 let pages = &mut inner.pages;
                 let room = DROP_BATCH.min(want - r.freed);
-                for (i, &Page { pfn, dirty, .. }) in pages.range(from..) {
+                for (i, &Page { pfn, dirty, .. }) in pages.range(from..below) {
                     r.scanned += 1;
                     if !dirty {
                         batch[k] = (i, pfn);
@@ -1340,16 +1404,21 @@ impl Object {
         r
     }
 
+    /// Whether a map entry or a shadow holds the object, so that a page
+    /// table may map its pages.
+    #[must_use]
+    pub fn is_mapped(&self) -> bool {
+        self.mappers.load(Ordering::SeqCst) != 0
+    }
+
     /// [`take_mapped_clean`] for this object, if it is mapped.
     fn take_clean_mapped(self: &Arc<Self>, want: usize, out: &mut Vec<Evicted>) {
         let Some(mut inner) = self.inner.try_lock() else {
             return;
         };
-        // The caller's reference and the file system's: more means a map
-        // entry or a shadow holds it, which is this case; no more is
-        // `drop_clean`'s.
-        let expected = 1 + usize::from(self.owned.load(Ordering::SeqCst));
-        if Arc::strong_count(self) <= expected || self.io.load(Ordering::SeqCst) != 0 {
+        // A map entry or a shadow holds it: the case here; `drop_clean`
+        // has the rest.
+        if !self.is_mapped() || self.io.load(Ordering::SeqCst) != 0 {
             return;
         }
         let from = self.evict_from.load(Ordering::Relaxed);
@@ -1487,7 +1556,7 @@ impl Object {
             let backing = if foldable {
                 None
             } else {
-                inner.backing.clone()
+                inner.backing.as_ref().map(|(b, off)| (Arc::clone(b), *off))
             };
             drop(inner);
             if foldable {
@@ -2445,7 +2514,11 @@ impl Object {
     /// The object this one shadows, and the page offset into it.
     #[must_use]
     pub fn backing(&self) -> Option<(Arc<Self>, PageIndex)> {
-        self.inner.lock().backing.clone()
+        self.inner
+            .lock()
+            .backing
+            .as_ref()
+            .map(|(b, off)| (Arc::clone(b), *off))
     }
 
     /// How many objects deep the chain below this one is.
@@ -2524,7 +2597,10 @@ impl Drop for Object {
         // Long chains would recurse through `Drop`; unlink them one at a
         // time instead, stopping at an object someone else still holds.
         let mut next = inner.backing.take();
-        while let Some((object, _)) = next {
+        while let Some((held, _)) = next {
+            // Not counted as mapped now; the last reference unwraps.
+            let object = Arc::clone(&held);
+            drop(held);
             match Arc::try_unwrap(object) {
                 Ok(mut o) => next = o.inner.get_mut().backing.take(),
                 Err(_) => break,

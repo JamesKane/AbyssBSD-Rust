@@ -113,3 +113,16 @@ Each step ends with its tests and a guest run. Steps 1 and 2 change no interface
   it passes now in 2.4 s, every page right (`v_dfree` 853,244). Finding for step 3: *writing*
   that file (no `sparse`) failed with `ENOMEM` on both kernels, since dirty pages are not
   written back to make room: the laundry is what fixes it.
+- **Step 3, first part (2026-12-02): a file bigger than memory can be written and read.**
+  Two causes, both found in the guest: (1) `reclaim_clean` took an object to be mapped when
+  more than its owners held an `Arc` of it, so a writer's own clone made its file unfreeable;
+  now map entries and shadows hold it through `object::Held`, which counts mappers
+  (`Object::is_mapped`). (2) A write holds the file's transfer guard for the call, and
+  asynchronous write-backs hold it until they finish, so no one could free the file's pages
+  meanwhile and the writer got `ENOMEM`. Now a writer short of memory frees the clean pages behind
+  it (`drop_clean_behind`), does so early when the page daemon is wanted, and otherwise waits for
+  the daemon (`vfs::pagecache::set_memory_waiter`). A first version that only waited ended in
+  a heap panic (a 136 KiB request in soft updates) because the file cache had taken the
+  pages the kernel's structures need: freeing before the end is what prevents it. In an 864 MiB
+  guest, `dd` of 4 GiB now takes 7.4 s (before: `ENOMEM` at 788 MiB), `fsck_ffs` clean.
+  Still to do in step 3: the queues and ageing, and the laundry for dirty pages.

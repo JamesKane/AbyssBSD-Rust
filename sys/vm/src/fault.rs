@@ -30,7 +30,7 @@
 use alloc::sync::Arc;
 
 use crate::map::{Prot, Role, VmMap};
-use crate::object::{Found, LookupError, MemAttr, Object, PageIndex};
+use crate::object::{Found, Held, LookupError, MemAttr, Object, PageIndex};
 use crate::{PAGE_SIZE, Pfn, VirtAddr};
 
 /// The kind of access that faulted.
@@ -113,11 +113,13 @@ pub fn resolve(map: &mut VmMap, va: VirtAddr, access: Access) -> Result<Outcome,
         return Err(FaultError::Protection);
     }
     let write = matches!(access, Access::Write | Access::Copy);
-    let object = entry.object.get_or_insert_with(|| Object::anonymous(pages));
+    let object = entry
+        .object
+        .get_or_insert_with(|| Held::new(Object::anonymous(pages)));
     if write && entry.needs_copy {
         // The entry's own copy: a shadow over the shared object, from
         // this entry's offset on.
-        *object = Object::shadow(Arc::clone(object), entry.offset);
+        *object = Held::new(Object::shadow(Arc::clone(object), entry.offset));
         entry.offset = 0;
         entry.needs_copy = false;
     }

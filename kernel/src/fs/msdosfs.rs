@@ -856,7 +856,7 @@ impl vfs::RegularNode for MsdosNode {
         if offset > old {
             vfs::pagecache::resize(&object, old, offset);
         }
-        let written = vfs::pagecache::write(&object, offset, uio);
+        let written = vfs::pagecache::write(s, &object, offset, uio);
         let mut st = self.cell.state.lock(s);
         let done = written.as_ref().map_or(0, |&n| n as u64);
         let want = old.max(offset + done);

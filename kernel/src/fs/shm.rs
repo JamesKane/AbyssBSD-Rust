@@ -189,7 +189,7 @@ impl Shm {
             inner: uio,
             left: usize::try_from(st.size - offset).unwrap_or(usize::MAX),
         };
-        let n = vfs::pagecache::write(&self.object, offset, &mut lim)?;
+        let n = vfs::pagecache::write(s, &self.object, offset, &mut lim)?;
         if n > 0 {
             st.mtime = super::now();
             st.ctime = st.mtime;
