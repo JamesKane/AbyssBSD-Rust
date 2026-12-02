@@ -13,7 +13,7 @@
 #include <unistd.h>
 
 int main(int argc, char **argv) {
-	if (argc < 3) return 2;
+	if (argc < 3) { puts("maprd: a tool for the guest scripts (tests/selfhost/swap); with no arguments it does nothing"); return 0; }
 	size_t len = strtoul(argv[2], NULL, 0) << 20, pg = 4096, o;
 	int passes = argc > 3 ? atoi(argv[3]) : 2, sparse = argc > 4;
 	unsigned char zero = 0;

@@ -9,7 +9,7 @@
 #include <unistd.h>
 
 int main(int argc, char **argv) {
-	if (argc < 3) return 2;
+	if (argc < 3) { puts("swapvictim: a tool for the guest scripts (tests/selfhost/swap); with no arguments it does nothing"); return 0; }
 	size_t len = strtoul(argv[1], NULL, 0) << 20, pg = 4096, o;
 	int secs = atoi(argv[2]);
 	unsigned char *m = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
