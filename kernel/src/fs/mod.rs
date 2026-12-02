@@ -350,6 +350,7 @@ pub(crate) fn init() {
     // of memory (FreeBSD's `hidirtybuffers` is a share of buffer space).
     vfs::pagecache::set_memory_waiter(crate::mm::pageout::wait_for_memory);
     vfs::pagecache::set_memory_low(crate::mm::pageout::needed);
+    vfs::pagecache::set_memory_tight(crate::mm::pageout::tight);
     vfs::pagecache::set_dirty_limit(
         usize::try_from(crate::mm::phys_stats().managed / 10).unwrap_or(usize::MAX),
     );

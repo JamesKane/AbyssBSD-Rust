@@ -126,6 +126,28 @@ fn nmi_report(report: &arch::TrapReport) {
     if report.pc() >> 63 != 0 {
         backtrace(report.frame_pointer());
     }
+    // CPU 0 also says what every thread waits for (a hang with all
+    // CPUs idle is a lost wakeup or a lock cycle).
+    if hal::cpu_id().0 == 0 {
+        crate::mm::pageout::debug_state();
+        for p in crate::proc::all() {
+            p.each_thread(|ut| {
+                if let Some(t) = ut.sched() {
+                    let r = t.report();
+                    out!(
+                        "  pid {} tid {} {:?} {:?} wmesg {:?} wchan {:#x}\n",
+                        p.pid(),
+                        ut.tid(),
+                        ut.name(),
+                        r.state,
+                        r.wmesg,
+                        r.wchan
+                    );
+                }
+                true
+            });
+        }
+    }
 }
 
 /// Prints this thread's backtrace (witness reports).

@@ -1309,6 +1309,10 @@ impl AddressSpace {
         loop {
             match self.fault_once(s, va, access) {
                 Err(FaultError::OutOfMemory) => {
+                    // Killed for want of memory: out, not another wait.
+                    if crate::signal::killed_pending() {
+                        return Err(FaultError::OutOfMemory);
+                    }
                     if super::pageout::wait_for_memory(s) {
                         idle = 0;
                     } else {

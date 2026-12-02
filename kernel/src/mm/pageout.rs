@@ -54,6 +54,11 @@ pub(crate) fn needed() -> bool {
     thresholds().paging_needed(free_count())
 }
 
+/// Free memory is below `v_free_min` (`vm_paging_min`).
+pub(crate) fn tight() -> bool {
+    thresholds().below_min(free_count())
+}
+
 /// Wakes the daemon unless it is already running or woken
 /// (`pagedaemon_wakeup`). From thread context, outside the scheduler.
 pub(crate) fn wakeup() {
@@ -127,6 +132,7 @@ fn daemon(s: &Sleepable) {
         // Cleared before the limits are looked at, so a waker that
         // crosses them meanwhile sees it clear and wakes us.
         WANTED.store(false, Ordering::SeqCst);
+        STAGE.store(1, Ordering::Relaxed);
         if needed() {
             // Short: look again soon, after a pause if the last pass
             // could not free enough; a short one if it only aged pages,
@@ -146,6 +152,7 @@ fn daemon(s: &Sleepable) {
             PDWAKEUPS.fetch_add(1, Ordering::Relaxed);
         }
         WANTED.store(true, Ordering::SeqCst);
+        STAGE.store(3, Ordering::Relaxed);
         let t = thresholds();
         let free = free_count();
         if !t.paging_needed(free) {
@@ -168,7 +175,10 @@ fn daemon(s: &Sleepable) {
         if freed < want {
             // Dirty pages of files that are short of memory go to the disk
             // first, to be freed on a later pass (the laundry).
-            vm::object::launder(want - freed);
+            STAGE.store(4, Ordering::Relaxed);
+            let started = vm::object::launder(want - freed);
+            LAUNDERED.fetch_add(started as u64, Ordering::Relaxed);
+            STAGE.store(5, Ordering::Relaxed);
             let (mapped, looked) = reclaim_mapped(s, want - freed);
             PDPAGES.fetch_add(looked as u64, Ordering::Relaxed);
             DFREE.fetch_add(mapped as u64, Ordering::Relaxed);
@@ -177,6 +187,7 @@ fn daemon(s: &Sleepable) {
         }
         if freed < want {
             // Anonymous memory goes to the swap devices, if there are any.
+            STAGE.store(6, Ordering::Relaxed);
             let (out, looked) = reclaim_anon(s, want - freed, &mut swap_buf);
             PDPAGES.fetch_add(looked as u64, Ordering::Relaxed);
             DFREE.fetch_add(out as u64, Ordering::Relaxed);
@@ -205,6 +216,7 @@ fn daemon(s: &Sleepable) {
             }
         }
         // What it freed went to this CPU's page cache first.
+        STAGE.store(7, Ordering::Relaxed);
         super::drain_page_cache();
         finish_pass();
     }
@@ -216,6 +228,31 @@ static PASSES: AtomicU64 = AtomicU64::new(0);
 /// Where threads wait for the daemon to finish a pass.
 static DONE: sched::WaitQueue = sched::WaitQueue::new();
 
+/// Where the daemon is (for a hang's NMI report): 1 top of loop, 2 waiting,
+/// 3 clean, 4 laundry, 5 mapped, 6 anonymous, 7 end of pass.
+pub(crate) static STAGE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// What the NMI report says of the daemon.
+pub(crate) fn debug_state() {
+    let d = DAEMON.load(Ordering::Relaxed);
+    if d != 0 {
+        // SAFETY: set from `sched::current()` of the daemon, which never exits.
+        let t = unsafe { &*(d as *const sched::Thread) };
+        let r = t.report();
+        kprintln!(
+            "  pagedaemon {:?} wmesg {:?} stage {} passes {} dfree {} wanted {} free {} needed {}\n",
+            r.state,
+            r.wmesg,
+            STAGE.load(Ordering::Relaxed),
+            PASSES.load(Ordering::Relaxed),
+            DFREE.load(Ordering::Relaxed),
+            WANTED.load(Ordering::Relaxed),
+            free_count(),
+            needed()
+        );
+    }
+}
+
 fn finish_pass() {
     PASSES.fetch_add(1, Ordering::SeqCst);
     DONE.wake_all();
@@ -226,8 +263,14 @@ fn finish_pass() {
 /// hold. Returns whether the pass freed any page; `false` after a few of
 /// those means nothing more can be freed.
 pub(crate) fn wait_for_memory(s: &Sleepable) -> bool {
-    pass(s) || !needed()
+    // Pages sent to the disk are on their way: the pass that started them
+    // is progress, though they are freed on a later one.
+    let laundered = LAUNDERED.load(Ordering::Relaxed);
+    pass(s) || LAUNDERED.load(Ordering::Relaxed) != laundered || !needed()
 }
+
+/// Pages the daemon has started writing back (the laundry).
+static LAUNDERED: AtomicU64 = AtomicU64::new(0);
 
 /// Wakes the daemon and waits for one pass; whether it freed any page.
 fn pass(s: &Sleepable) -> bool {

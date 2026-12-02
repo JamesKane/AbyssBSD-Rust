@@ -1724,6 +1724,12 @@ impl Node for UfsNode {
     }
 }
 
+/// A page of `object` to overwrite whole, waiting for memory as a write does.
+fn overwrite(s: &Sleepable, object: &Arc<Object>, page: u64) -> Result<vm::Pfn, Errno> {
+    vfs::pagecache::room(s, object, page, || object.page_for_overwrite(page).ok())
+        .ok_or(Errno::ENOMEM)
+}
+
 /// Puts fragment `m` (grown or moved by `balloc_new`) in `object`'s pages:
 /// each page of it held and dirty, so it is written whole to its new
 /// place. A page in memory has the contents already; one that is not gets
@@ -1732,7 +1738,7 @@ impl Node for UfsNode {
 fn carry_moved(
     s: &Sleepable,
     shared: &Shared,
-    object: &Object,
+    object: &Arc<Object>,
     m: &ufs::Moved,
 ) -> Result<(), Errno> {
     let old_end = m.at + m.old_len;
@@ -1744,7 +1750,7 @@ fn carry_moved(
             continue;
         }
         let start = page * PAGE;
-        let pfn = object.page_for_overwrite(page).map_err(|_| Errno::ENOMEM)?;
+        let pfn = overwrite(s, object, page)?;
         if start < old_end {
             if old.is_none() {
                 let mut buf = alloc::vec![0u8; usize::try_from(m.old_len).map_err(|_| Errno::EIO)?];
@@ -1777,7 +1783,7 @@ fn carry_moved(
 fn apply_new_space(
     s: &Sleepable,
     shared: &Shared,
-    object: &Object,
+    object: &Arc<Object>,
     ip: &ufs::Inode,
     new: &ufs::NewSpace,
 ) -> Result<(), Errno> {
@@ -1800,10 +1806,8 @@ fn apply_new_space(
             let pfn = match object.page_here(page) {
                 Some(pfn) => pfn,
                 // A new block's pages start from zeros, whole.
-                None if fresh => object.page_for_overwrite(page).map_err(|_| Errno::ENOMEM)?,
-                None if part.len() == PAGE_LEN => {
-                    object.page_for_overwrite(page).map_err(|_| Errno::ENOMEM)?
-                }
+                None if fresh => overwrite(s, object, page)?,
+                None if part.len() == PAGE_LEN => overwrite(s, object, page)?,
                 None => {
                     // The rest of the page is what the disk has.
                     let lbn = lo / bsize;

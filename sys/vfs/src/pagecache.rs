@@ -58,6 +58,11 @@ pub fn set_dirty_limit(pages: usize) {
 /// Clean pages a writer short of memory frees behind itself at a time.
 const BEHIND: usize = 256;
 
+/// Waits that free nothing before a writer gives up: as many as a page
+/// fault allows, for the daemon may spend several passes aging pages
+/// before it frees any.
+const WAITS: usize = 20;
+
 /// What waits for the page daemon when a writer finds no page
 /// ([`set_memory_waiter`]).
 type Waiter = fn(&Sleepable) -> bool;
@@ -69,6 +74,21 @@ static LOW: sync::PreemptLock<Option<fn() -> bool>> = sync::PreemptLock::new(Non
 /// Sets the test for low memory ([`set_memory_waiter`]'s companion).
 pub fn set_memory_low(f: fn() -> bool) {
     *LOW.lock() = Some(f);
+}
+
+/// Whether free memory is below the first low-memory mark, where a writer
+/// waits for the daemon before taking another page (`vm_wait` for a
+/// thread that is not the daemon's).
+static TIGHT: sync::PreemptLock<Option<fn() -> bool>> = sync::PreemptLock::new(None);
+
+/// Sets the test for tight memory.
+pub fn set_memory_tight(f: fn() -> bool) {
+    *TIGHT.lock() = Some(f);
+}
+
+fn memory_tight() -> bool {
+    let f = *TIGHT.lock();
+    f.is_some_and(|f| f())
 }
 
 fn memory_low() -> bool {
@@ -92,17 +112,34 @@ fn wait_for_memory(s: &Sleepable) -> bool {
 /// file's own clean pages behind `index` (an open file's pages are held by
 /// the write in progress, which the page daemon leaves alone, and a file
 /// bigger than memory is all of that), then waits for the page daemon, and
-/// gives up after three waits that free nothing.
+/// gives up after [`WAITS`] waits that free nothing.
 fn make_room<T>(
     s: &Sleepable,
     object: &Arc<Object>,
+    mut written: Option<&mut Written<'_>>,
     index: PageIndex,
     mut alloc: impl FnMut() -> Option<T>,
 ) -> Option<T> {
     let mut idle = 0;
     loop {
+        // Short of the first mark, a writer holds back until the daemon
+        // has caught up, as FreeBSD's does, instead of taking the pages
+        // everything else needs (an exec, a fork).
+        if memory_tight() {
+            if let Some(w) = written.as_deref_mut() {
+                w.flush();
+            }
+            object.drop_clean_behind(index, BEHIND);
+            wait_for_memory(s);
+        }
         if let Some(t) = alloc() {
             return Some(t);
+        }
+        // Pages this write has filled and not yet marked dirty are clean
+        // to the object: marked first, or they would go with the rest and
+        // their bytes with them.
+        if let Some(w) = written.as_deref_mut() {
+            w.flush();
         }
         object.drop_clean_behind(index, BEHIND);
         if let Some(t) = alloc() {
@@ -112,11 +149,23 @@ fn make_room<T>(
             idle = 0;
         } else {
             idle += 1;
-            if idle >= 3 {
+            if idle >= WAITS {
                 return None;
             }
         }
     }
+}
+
+/// A page for a file system that holds its own locks: as the write path
+/// does, frees the file's clean pages behind `index` and waits for the page
+/// daemon when there is none, and gives up as [`make_room`] does.
+pub fn room<T>(
+    s: &Sleepable,
+    object: &Arc<Object>,
+    index: PageIndex,
+    alloc: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    make_room(s, object, None, index, alloc)
 }
 
 /// Zeros for holes.
@@ -187,6 +236,15 @@ impl Written<'_> {
     fn settle(&mut self) {
         self.object.insert_filled_run(&self.new[..self.new_n]);
         self.new_n = 0;
+    }
+
+    /// The run so far into the object, marked dirty.
+    fn flush(&mut self) {
+        self.settle();
+        if self.n != 0 {
+            self.object.mark_dirty_run(self.first, self.n);
+            self.n = 0;
+        }
     }
 
     fn add(&mut self, index: PageIndex) {
@@ -267,8 +325,10 @@ pub fn write_fresh(
                         let got = *r.as_ref().unwrap_or(&0);
                         p[got..].fill(0);
                     };
-                    let new = make_room(s, object, index, || object.alloc_filled(&mut fill))
-                        .ok_or(Errno::ENOMEM)?;
+                    let new = make_room(s, object, Some(&mut dirty), index, || {
+                        object.alloc_filled(&mut fill)
+                    })
+                    .ok_or(Errno::ENOMEM)?;
                     // In the object with the run's others, whatever the
                     // copy came to.
                     dirty.made(index + k, new);
@@ -292,7 +352,7 @@ pub fn write_fresh(
             }
         };
         let mut failed = None;
-        let pfn = make_room(s, object, index, || match page(object) {
+        let pfn = make_room(s, object, Some(&mut dirty), index, || match page(object) {
             Ok(pfn) => Some(pfn),
             Err(e) => {
                 failed = Some(e);
