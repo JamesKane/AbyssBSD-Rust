@@ -34,11 +34,7 @@ fn offset_in_page(at: u64) -> usize {
     usize::try_from(at % PAGE).unwrap_or(0)
 }
 
-/// Which path last made an out-of-memory error (a hang hunt's aid).
-pub static WHY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-
 fn errno(e: LookupError) -> Errno {
-    WHY.store(3, core::sync::atomic::Ordering::Relaxed);
     match e {
         LookupError::OutOfMemory => Errno::ENOMEM,
         LookupError::PastEnd | LookupError::Io => Errno::EIO,
@@ -154,7 +150,6 @@ fn make_room<T>(
         } else {
             idle += 1;
             if idle >= WAITS {
-                WHY.store(1, core::sync::atomic::Ordering::Relaxed);
                 return None;
             }
         }

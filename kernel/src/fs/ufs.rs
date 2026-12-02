@@ -1726,12 +1726,8 @@ impl Node for UfsNode {
 
 /// A page of `object` to overwrite whole, waiting for memory as a write does.
 fn overwrite(s: &Sleepable, object: &Arc<Object>, page: u64) -> Result<vm::Pfn, Errno> {
-    vfs::pagecache::room(s, object, page, || object.page_for_overwrite(page).ok()).ok_or_else(
-        || {
-            vfs::pagecache::WHY.store(4, core::sync::atomic::Ordering::Relaxed);
-            Errno::ENOMEM
-        },
-    )
+    vfs::pagecache::room(s, object, page, || object.page_for_overwrite(page).ok())
+        .ok_or(Errno::ENOMEM)
 }
 
 /// Puts fragment `m` (grown or moved by `balloc_new`) in `object`'s pages:

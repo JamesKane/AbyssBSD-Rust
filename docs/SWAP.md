@@ -226,13 +226,7 @@ Each step ends with its tests and a guest run. Steps 1 and 2 change no interface
   Tools made on the way: the NMI report (`kernel/src/panic.rs`) now also lists every thread's
   wait message and channel and the page daemon's stage, passes, free count (`pageout::debug_state`:
   `bhyvectl --vm=NAME --cpu=N --inject-nmi`, every CPU idle in the dump means a lost wakeup, not a
-  spin); `enomem: syscall N why W free F` is printed at a syscall exit with `ENOMEM` (`W` 1 = the
-  writer gave up, 3 = a lookup out of memory, 4 = UFS block pages) — temporary, drop it when the
-  hunt is over.
-  Result so far, with stock at 8 min 40 s for all three steps: `build --arch all` passes in 3 min
-  10 s to 3 min 23 s every time since fix 1, `check` in 2 min 8 s (stock 2 min 2 s), the unit tier
-  in 3 min 44 s (alone, passes), and the unit tier **still fails or hangs in some full runs**
-  (see `docs/handoff` in memory `p11-3-handoff`, and the last paragraph of PHASE11.md P11.3).
+  spin). The result is in §6.1.
 
 ## 6. Second audit: what waits, and what is allocated, under write load (2026-12-02)
 
@@ -259,3 +253,24 @@ What this says to build, in order:
    Before it: trace how an `IoBuf::Owned(Vec<u8>)` pointer becomes a device address (virtio-blk, nvme) — a heap
    that is not in the direct map breaks any driver that does arithmetic on it — and make `dealloc` of a mapped
    block deferred (no shootdown with interrupts off, no `Vec` push while the kernel map is locked).
+
+### 6.1 What was built from it, and the result (2026-12-02)
+
+- **`kmem`** (`kernel/src/mm/kmem.rs`, `PageSource::alloc_mapped`): a heap request over 8 KiB is single
+  pages mapped one after another in kernel virtual memory, as FreeBSD's `kmem_malloc` does. A free only links the
+  block (through its own first bytes) and wakes the `kmem` thread, which unmaps it and does the shootdown:
+  frees come with interrupts off or a lock held. `vm::dma::set_mapped_alias` lets a device's mapping of a
+  `Vec<u8>` or `Box<[u8]>` find each page's direct-map address (one range per page). Blocks of 8 KiB and
+  less are still buddy blocks. The panic and NMI dumps print both zones and `HeapStats` (including
+  `mapped_pages` and `large_by_order`).
+- Also found by the dumps: **a page left marked `paging`** (`anon_used` only tried the lock) made every lookup of
+  it yield forever, all CPUs spinning in `page_or_fill`; synchronous run writes were outside the running-bytes
+  limit (now counted and throttled in `write_back_run`); `exec`'s head read and the disk layer's buffers needed
+  pages in a row.
+- **Result:** with swap on, in a 2 GiB guest: `build --arch all` 3 min 16 s, the unit tier 3 min 48 s (286 groups),
+  `check` 2 min 13 s, no panic, no `ENOMEM`; stock 15.1 8 min 40 s for the three. Not run yet on this tree: the boot
+  tier, aarch64 (built and clippy-clean only), and the kyua `sys/vm` and `sbin/swapon` cases.
+- **Still to do:** the unit test `anonymous_pages_swap_out_and_come_back` fails about one run in five
+  (parallel tests share the global swap registries); the data-sized copies in `Disk::write_parts` and `start_read_parts` could use lent pages
+  (FreeBSD does I/O on the pages); one wait primitive for every sleepable page allocation (the table in §6,
+  row 1, is still the plan: per-caller counters remain).

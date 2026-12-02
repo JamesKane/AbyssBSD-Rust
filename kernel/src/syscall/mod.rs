@@ -300,13 +300,6 @@ pub(crate) fn entry(frame: &mut TrapFrame) {
         Ok(v) => (0, v),
         Err(e) => (e.get(), 0),
     };
-    if error == 12 {
-        kprintln!(
-            "enomem: syscall {code} why {} free {}",
-            vfs::pagecache::WHY.swap(0, core::sync::atomic::Ordering::Relaxed),
-            crate::mm::free_count()
-        );
-    }
     if ktraced && crate::ktrace::point(abi::ktrace::KTR_SYSRET) {
         // The thread's code now (`td_sa.code`), which arm64's
         // `sigreturn` changes.

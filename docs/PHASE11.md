@@ -308,13 +308,14 @@ Open:
   it there.
 - **Status (2026-12-02):** steps 1-7 of [SWAP.md](SWAP.md) are built and committed on `p11` (referenced
   bits and ageing, mapped clean file pages, laundry, swap pager with `swapon`/`swapoff`/`vm.swap_info`,
-  the out-of-memory kill, swap-backed `tmpfs`, a kernel zone for blocks of pages in a row). **The exit is
-  not met:** in a 2 GiB guest with a 4 GiB swap disk, `build --arch all` and `check` pass (3 min 10 s and
-  2 min 8 s; stock 8 min 40 s for all three), the unit tier passes alone but fails or hangs in about half
-  of the full runs. SWAP.md lists what the runs found and fixed (file data lost by a big write, a killed
-  process waiting forever, writers giving up early, infallible heap allocations of 128 KiB and more) and
-  what is open. Not done: `RLIMIT_SWAP`, `md(4)` swap, swapping of shared memory, protection from the
-  kill, Arm's referenced bit. Arm was only built, never run.
+  the out-of-memory kill, swap-backed `tmpfs`, a kernel zone, and a `kmem` arena for large heap blocks).
+  **The exit is met on x86_64 bhyve:** in a 2 GiB guest with a 4 GiB swap disk, `build --arch all` (3 min 16 s),
+  the unit tier (3 min 48 s, 286 groups) and `check` (2 min 13 s) pass; stock 15.1 takes 8 min 40 s for the three.
+  SWAP.md §5 and §6 record what the runs found (file data lost by a big write, a killed process waiting forever,
+  writers giving up early, a page left marked as paging, large heap blocks needing pages in a row). To do before
+  P11.3 closes: the boot tier and kyua `sys/vm`, `sbin/swapon` on this tree; Arm (only built, never run: its
+  boot tests are off); a repeat run for flakiness. Not done: `RLIMIT_SWAP`, `md(4)` swap, swapping of shared memory,
+  protection from the kill, Arm's referenced bit.
 
 ### P11.4 SU+J and unclean boot
 - Audit `ffs_softdep.c`'s journal against `lib/fs/ufs` and the kernel's soft updates first. FreeBSD's
