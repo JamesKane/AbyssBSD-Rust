@@ -667,10 +667,15 @@ impl VmMap {
         true
     }
 
-    /// Sets the rights of `range`, which must be mapped throughout and
-    /// allow them (`mprotect`), and with `max` its most rights too, which
+    /// Sets the rights of what is mapped in `range`, which must allow
+    /// them (`mprotect`), and with `max` its most rights too, which
     /// `prot` must be within and which can only shrink (`PROT_MAX`;
-    /// FreeBSD's `vm_map_protect`). Guards are passed over; a stack gap
+    /// FreeBSD's `vm_map_protect`). Unmapped holes in the range are passed
+    /// over, as FreeBSD's loop over the entries passes over them: libc
+    /// relies on it when a library asks for an executable stack
+    /// (`__libc_map_stacks_exec` protects `RLIMIT_STACK` bytes below
+    /// `AT_USRSTACKBASE`, which starts a page under a randomized stack).
+    /// Guards are passed over; a stack gap
     /// keeps the rights for the stack it becomes. The caller then removes
     /// from the page tables whatever rights were dropped; added rights
     /// arrive by fault.
@@ -684,9 +689,6 @@ impl VmMap {
         self.check(&range)?;
         if max.is_some_and(|m| !m.contains(prot)) {
             return Err(MapError::Protection);
-        }
-        if !self.covered(&range) {
-            return Err(MapError::NotMapped);
         }
         let wanted = prot.union(max.unwrap_or(Prot::NONE));
         if self

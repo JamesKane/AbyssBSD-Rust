@@ -1198,6 +1198,16 @@ pub(crate) fn sysctl_init(s: &Sleepable) {
             "Unprivileged processes cannot create hard links to files owned by other groups",
             &kn::HARDLINK_CHECK_GID,
         );
+        // Page 0 is never mapped here (`mm::space::USER_START`), so this
+        // reads 0 and cannot be set; FreeBSD's is a tunable.
+        t.add_value(
+            bsd,
+            Number::Auto,
+            "map_at_zero",
+            "Permit processes to map an object at virtual address 0.",
+            Value::Int(alloc::boxed::Box::new(|| 0)),
+        )
+        .expect("security.bsd.map_at_zero");
         // Two prison0 allow flags.
         let flag = |t: &mut sysctl::Tree, name: &str, descr: &str, bit: u32| {
             t.add_writable(

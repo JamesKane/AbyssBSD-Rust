@@ -192,7 +192,8 @@ pub(crate) fn swapon(path: &str) -> Result<(), Errno> {
     let claim = disk.claim_for_mount().ok_or(Errno::EBUSY)?;
     let pages = disk.bytes() / PAGE;
     if pages == 0 {
-        return Err(Errno::ENXIO);
+        // `swaponsomething`: "swap device too small".
+        return Err(Errno::EINVAL);
     }
     let words = usize::try_from(pages.div_ceil(64)).map_err(|_| Errno::ENOMEM)?;
     let mut bitmap = Vec::new();

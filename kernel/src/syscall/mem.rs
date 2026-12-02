@@ -152,11 +152,9 @@ fn file_object(
         return Err(Errno::ENODEV);
     };
     if let Some(d) = &vf.device {
-        if d.ops.maps_as_zeros() {
-            return Ok((Backing::Zeros, Prot::ALL));
-        }
-        // `vn_mmap`'s rights, then `vm_mmap_cdev`: devices have no
-        // private mappings.
+        // `devfs_mmap_f`'s rights, then `vm_mmap_cdev`: devices have no
+        // private mappings, but `/dev/zero` (`D_MMAP_ANON`), which maps
+        // as anonymous memory once the descriptor's rights allow it.
         let mut max = Prot::EXEC;
         if f.flags() & FREAD != 0 {
             max = max.union(Prot::READ);
@@ -167,6 +165,10 @@ fn file_object(
             max = max.union(Prot::WRITE);
         } else if prot.contains(Prot::WRITE) {
             return Err(Errno::EACCES);
+        }
+        if d.ops.maps_as_zeros() {
+            // `vm_mmap_cdev`: `VM_PROT_ALL` from here on.
+            return Ok((Backing::Zeros, Prot::ALL));
         }
         if flags & MAP_PRIVATE != 0 {
             return Err(Errno::EINVAL);

@@ -381,7 +381,7 @@ fn only_touched_memory_is_populated() {
 }
 
 #[test]
-fn protect_checks_coverage_and_maximum() {
+fn protect_checks_the_maximum_and_passes_over_holes() {
     let pages = Pages::new();
     let mut p = Proc::new(pages);
     p.map
@@ -389,7 +389,8 @@ fn protect_checks_coverage_and_maximum() {
         .unwrap();
     p.mmap(3, 1);
     assert_eq!(p.mprotect(0, 1, Prot::RW), Err(MapError::Protection));
-    assert_eq!(p.mprotect(0, 4, Prot::READ), Err(MapError::NotMapped));
+    // Page 2 is unmapped: no error, as on FreeBSD.
+    assert_eq!(p.mprotect(0, 4, Prot::READ), Ok(()));
     p.mprotect(1, 1, Prot::NONE).unwrap();
     assert_eq!(p.map.entries().count(), 3);
     assert_eq!(p.read(1), Err(FaultError::Protection));
