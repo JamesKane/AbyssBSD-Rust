@@ -60,7 +60,8 @@ const BEHIND: usize = 256;
 
 /// What waits for the page daemon when a writer finds no page
 /// ([`set_memory_waiter`]).
-static WAITER: sync::PreemptLock<Option<fn(&Sleepable) -> bool>> = sync::PreemptLock::new(None);
+type Waiter = fn(&Sleepable) -> bool;
+static WAITER: sync::PreemptLock<Option<Waiter>> = sync::PreemptLock::new(None);
 
 /// Whether free memory is low enough that the page daemon is wanted.
 static LOW: sync::PreemptLock<Option<fn() -> bool>> = sync::PreemptLock::new(None);

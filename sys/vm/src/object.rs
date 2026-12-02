@@ -362,6 +362,29 @@ impl Evicted {
 /// page daemon, with the maps' locks; see `kernel/src/mm/pageout.rs`).
 /// Never waits for an object's lock.
 pub fn take_mapped_clean(want: usize, out: &mut Vec<Evicted>) {
+    pick_mapped_clean(want, out, Pick::Take);
+}
+
+/// Which clean pages of mapped files [`pick_mapped_clean`] lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// Any, taking them out of their objects.
+    Take,
+    /// Those the daemon aged on an earlier pass (their mappings' referenced
+    /// bits were cleared then), where it left them.
+    Aged,
+    /// Those it has not aged, marking them aged: the caller clears their
+    /// mappings' referenced bits now.
+    Fresh,
+}
+
+/// [`take_mapped_clean`] without taking: lists up to `want` candidates in
+/// `out` and leaves the pages where they are, for the caller to age
+/// (read and clear the mappings' referenced bits) and then take the cold
+/// ones with [`take_chosen`]. Each is a clean page of a mapped file; a
+/// [`Evicted`] listed here must not be freed, only handed to
+/// [`take_chosen`].
+pub fn pick_mapped_clean(want: usize, out: &mut Vec<Evicted>, pick: Pick) {
     {
         let Some(mut list) = PAGED.try_lock() else {
             return;
@@ -382,9 +405,88 @@ pub fn take_mapped_clean(want: usize, out: &mut Vec<Evicted>) {
         };
         i += 1;
         if let Some(o) = o {
-            o.take_clean_mapped(want - (out.len() - start), out);
+            o.take_clean_mapped(want - (out.len() - start), out, pick);
         }
     }
+}
+
+/// Takes out of their objects those of `chosen` (listed by
+/// [`pick_mapped_clean`]) that are still there, still clean, and in an
+/// object no transfer is using: the cold ones, after ageing. Returns them
+/// to have their mappings removed and be freed.
+#[must_use]
+pub fn take_chosen(chosen: Vec<Evicted>) -> Vec<Evicted> {
+    let mut taken = Vec::with_capacity(chosen.len());
+    for e in chosen {
+        let ok = {
+            let Some(mut inner) = e.object.inner.try_lock() else {
+                continue;
+            };
+            let removable = e.object.is_mapped()
+                && e.object.io.load(Ordering::SeqCst) == 0
+                && inner
+                    .pages
+                    .get(&e.index)
+                    .is_some_and(|p| p.pfn == e.pfn && !p.dirty && !p.mapped_writable);
+            if removable {
+                inner.pages.remove(&e.index);
+            }
+            removable
+        };
+        if ok {
+            taken.push(e);
+        }
+    }
+    taken
+}
+
+/// Pages of `used` were referenced since the daemon aged them: they are
+/// in use, so aged no more.
+pub fn refreshed(used: &[Evicted]) {
+    for e in used {
+        if let Some(mut inner) = e.object.inner.try_lock()
+            && let Some(p) = inner.pages.get_mut(&e.index)
+            && p.pfn == e.pfn
+        {
+            p.aged = false;
+        }
+    }
+}
+
+/// Starts writing back dirty pages of files, oldest objects first, until
+/// about `want` pages are under way (the laundry: `vm_pageout_launder`):
+/// each file's own dirty pages all at once, as its pager takes them. They
+/// are clean from the start of their write, and the page daemon frees
+/// them on a later pass. Returns how many it started.
+pub fn launder(want: usize) -> usize {
+    {
+        let Some(mut list) = PAGED.try_lock() else {
+            return 0;
+        };
+        list.retain(|w| w.strong_count() > 0);
+    }
+    let mut started = 0;
+    let mut i = 0;
+    while started < want {
+        let o = {
+            let Some(list) = PAGED.try_lock() else {
+                break;
+            };
+            let Some(w) = list.get(i) else {
+                break;
+            };
+            w.upgrade()
+        };
+        i += 1;
+        if let Some(o) = o {
+            let n = o.dirty_pages();
+            if n != 0 {
+                o.start_sync(0, PageIndex::MAX);
+                started += n;
+            }
+        }
+    }
+    started
 }
 
 /// How many pages [`Object::drop_clean`] takes out under the lock at a
@@ -856,6 +958,10 @@ struct Page {
     /// object's last writable shared mapping goes
     /// ([`Object::sub_writemappings`]). Only ever set on a dirty page.
     mapped_writable: bool,
+    /// The page daemon cleared its mappings' referenced bits on an earlier
+    /// pass: if they are still clear on the next, nothing has used it
+    /// since, and it goes (the inactive queue's second look).
+    aged: bool,
 }
 
 impl Page {
@@ -866,6 +972,7 @@ impl Page {
             synced: false,
             dirty: false,
             mapped_writable: false,
+            aged: false,
         }
     }
 
@@ -878,6 +985,7 @@ impl Page {
             synced: false,
             dirty: true,
             mapped_writable: false,
+            aged: false,
         }
     }
 }
@@ -1412,7 +1520,7 @@ impl Object {
     }
 
     /// [`take_mapped_clean`] for this object, if it is mapped.
-    fn take_clean_mapped(self: &Arc<Self>, want: usize, out: &mut Vec<Evicted>) {
+    fn take_clean_mapped(self: &Arc<Self>, want: usize, out: &mut Vec<Evicted>, pick: Pick) {
         let Some(mut inner) = self.inner.try_lock() else {
             return;
         };
@@ -1429,7 +1537,12 @@ impl Object {
                 if picked.len() == want {
                     break;
                 }
-                if !p.dirty && !p.mapped_writable {
+                let wanted = match pick {
+                    Pick::Take => true,
+                    Pick::Aged => p.aged,
+                    Pick::Fresh => !p.aged,
+                };
+                if wanted && !p.dirty && !p.mapped_writable {
                     picked.push(i);
                 }
             }
@@ -1439,13 +1552,25 @@ impl Object {
                 .store(last.saturating_add(1), Ordering::Relaxed);
         }
         for i in picked {
-            if let Some(page) = inner.pages.remove(&i) {
-                out.push(Evicted {
-                    object: Arc::clone(self),
-                    index: i,
-                    pfn: page.pfn,
-                });
+            let Some(pfn) = inner.pages.get(&i).map(|p| p.pfn) else {
+                continue;
+            };
+            match pick {
+                Pick::Take => {
+                    inner.pages.remove(&i);
+                }
+                Pick::Fresh => {
+                    if let Some(p) = inner.pages.get_mut(&i) {
+                        p.aged = true;
+                    }
+                }
+                Pick::Aged => {}
             }
+            out.push(Evicted {
+                object: Arc::clone(self),
+                index: i,
+                pfn,
+            });
         }
     }
 

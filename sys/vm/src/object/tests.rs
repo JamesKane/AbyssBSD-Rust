@@ -402,16 +402,16 @@ fn clean_pages_of_a_mapped_file_can_be_taken() {
     let daemon = Arc::clone(&o);
     // Nothing maps it: not its case.
     let mut out = std::vec::Vec::new();
-    daemon.take_clean_mapped(64, &mut out);
+    daemon.take_clean_mapped(64, &mut out, super::Pick::Take);
     assert!(mine(&out).is_empty());
     // A map entry holds it too.
     let entry = super::Held::new(Arc::clone(&o));
     let mut out = std::vec::Vec::new();
-    daemon.take_clean_mapped(2, &mut out);
+    daemon.take_clean_mapped(2, &mut out, super::Pick::Take);
     assert_eq!(mine(&out), [0, 1]);
     // The next pass goes on from there, and never takes a written page.
     let mut more = std::vec::Vec::new();
-    daemon.take_clean_mapped(64, &mut more);
+    daemon.take_clean_mapped(64, &mut more, super::Pick::Take);
     assert_eq!(mine(&more), [2, 3]);
     assert_eq!(o.dirty_pages(), 4);
     assert!(o.resident_page(0).is_none() && o.resident_page(5).is_some());
@@ -419,7 +419,7 @@ fn clean_pages_of_a_mapped_file_can_be_taken() {
     o.sync(4, 8).unwrap();
     let io = o.io();
     let mut none = std::vec::Vec::new();
-    daemon.take_clean_mapped(64, &mut none);
+    daemon.take_clean_mapped(64, &mut none, super::Pick::Take);
     assert!(none.is_empty());
     drop(io);
     drop(entry);

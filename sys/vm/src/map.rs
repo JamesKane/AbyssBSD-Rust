@@ -895,7 +895,9 @@ impl VmMap {
                     // this entry was still to copy, take that copy first,
                     // so the sharing is of memory nobody else sees.
                     let ops = self.pages;
-                    let object = e.object.get_or_insert_with(|| Held::new(Object::anonymous(ops)));
+                    let object = e
+                        .object
+                        .get_or_insert_with(|| Held::new(Object::anonymous(ops)));
                     if e.needs_copy {
                         *object = Held::new(Object::shadow(Arc::clone(object), e.offset));
                         e.offset = 0;

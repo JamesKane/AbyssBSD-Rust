@@ -126,3 +126,17 @@ Each step ends with its tests and a guest run. Steps 1 and 2 change no interface
   pages the kernel's structures need: freeing before the end is what prevents it. In an 864 MiB
   guest, `dd` of 4 GiB now takes 7.4 s (before: `ENOMEM` at 788 MiB), `fsck_ffs` clean.
   Still to do in step 3: the queues and ageing, and the laundry for dirty pages.
+- **Step 3, second part (2026-12-02): ageing, laundry, and the daemon's waits.**
+  The daemon looks at mapped clean file pages in two looks, as the active and inactive queues give:
+  pages it aged on an earlier pass (`Page::aged`: their mappings' referenced bits were cleared)
+  that no one has used since are taken and freed; pages used since stay; pages not yet aged have
+  their bits cleared now (x86 only: on Arm the access flag has no hardware update enabled, so
+  nothing is cleared and the second look takes them as unused). There are no queue lists: an
+  object's pages are the queue, a cursor per object and the global object list give the order.
+  The laundry is `vm::object::launder`: when a pass falls short it starts write-back of files' dirty
+  pages, to be freed on the next. A heap allocation that finds no block waits for the daemon
+  (`pageout::wait_for_heap`) where the thread may sleep, except the daemon itself. Measured in an
+  863 MiB guest: a 2 GiB sparse file read three times through a mapping 5.7 s (a first version that
+  paused 100 ms between the ageing pass and the freeing pass: 27 s; one that did not pause at all
+  hung the guest, the daemon starving the program of the map's lock), 4 GiB three times 9.3 s,
+  `dd` of 4 GiB 2.2 s. Open: wired pages and `mlock` of files are not honoured here (step 4).

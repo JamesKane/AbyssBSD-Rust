@@ -675,81 +675,133 @@ impl AddressSpace {
         Ok(space)
     }
 
+    /// Puts `victims` in the order [`Self::revoke_all`] and
+    /// [`Self::age_all`] expect.
+    pub(crate) fn order_victims(victims: &mut [vm::object::Evicted]) {
+        victims.sort_unstable_by_key(|v| (Arc::as_ptr(&v.object) as usize, v.index));
+    }
+
+    fn live_spaces() -> alloc::vec::Vec<Arc<Self>> {
+        SPACES
+            .lock()
+            .iter()
+            .filter_map(alloc::sync::Weak::upgrade)
+            .collect()
+    }
+
     /// Removes every mapping of `victims`' pages from every address space
     /// and flushes, so that the pages can be freed: they are out of their
     /// objects already, so no fault finds them again. Waits for each map's
     /// lock in turn, so only a thread holding none may call it (the page
     /// daemon). Wiring does not hold a file's page here: `mlock` of a file
     /// is accounting only (see [`Wired`]) until it faults pages in.
-    pub(crate) fn revoke_all(s: &Sleepable, victims: &mut [vm::object::Evicted]) {
-        victims.sort_unstable_by_key(|v| (Arc::as_ptr(&v.object) as usize, v.index));
-        let spaces: alloc::vec::Vec<Arc<Self>> = SPACES
-            .lock()
-            .iter()
-            .filter_map(alloc::sync::Weak::upgrade)
-            .collect();
-        for space in spaces {
-            space.revoke(s, victims);
+    /// `victims` is in [`Self::order_victims`]'s order.
+    pub(crate) fn revoke_all(s: &Sleepable, victims: &[vm::object::Evicted]) {
+        for space in Self::live_spaces() {
+            space.each_mapping(s, victims, |tables, va, v| {
+                if tables
+                    .translate(&mut Frames, va)
+                    .is_some_and(|t| t.pa == v.pfn.addr())
+                {
+                    tables.clear(&mut Frames, va, PAGE_SIZE, |_, _| {});
+                    true
+                } else {
+                    false
+                }
+            });
+            // Flushed in `each_mapping` with the map locked, as `unmap`
+            // does; the pages are not freed until every space has.
         }
     }
 
-    /// [`Self::revoke_all`] for this space: the entries whose object chain
-    /// reaches a victim's object, and the pages of them it maps.
-    fn revoke(&self, s: &Sleepable, victims: &[vm::object::Evicted]) {
+    /// Reads and clears the referenced bit of every mapping of `victims`'
+    /// pages in every space (`pmap_ts_referenced`), and says which were
+    /// referenced since the last time: those are in use, and the page
+    /// daemon leaves them. Where the hardware keeps no such bit (Arm
+    /// without hardware update of the access flag), none is reported, and
+    /// nothing is cleared. `victims` is in [`Self::order_victims`]'s order.
+    pub(crate) fn age_all(s: &Sleepable, victims: &[vm::object::Evicted]) -> alloc::vec::Vec<bool> {
+        let mut hot = alloc::vec![false; victims.len()];
+        #[cfg(target_arch = "x86_64")]
+        for space in Self::live_spaces() {
+            space.each_mapping(s, victims, |tables, va, v| {
+                let i = victims
+                    .iter()
+                    .position(|w| core::ptr::eq(w, v))
+                    .unwrap_or(0);
+                if tables
+                    .translate(&mut Frames, va)
+                    .is_some_and(|t| t.pa == v.pfn.addr())
+                {
+                    tables.age(&mut Frames, va, PAGE_SIZE, |_, _, referenced| {
+                        hot[i] |= referenced;
+                    });
+                }
+                false
+            });
+        }
+        #[cfg(target_arch = "aarch64")]
+        let _ = s;
+        hot
+    }
+
+    /// Calls `f` for each page of `victims` this space maps, with its page
+    /// table, address and victim, under the map's lock; the pages `f`
+    /// returns true for are flushed before it returns. The entries whose
+    /// object chain reaches a victim's object are the ones looked at.
+    fn each_mapping(
+        &self,
+        s: &Sleepable,
+        victims: &[vm::object::Evicted],
+        mut f: impl FnMut(&mut PageTable<Format>, VirtAddr, &vm::object::Evicted) -> bool,
+    ) {
         let mut gone: alloc::vec::Vec<VirtAddr> = alloc::vec::Vec::new();
-        {
-            let map = self.map.lock(s);
-            let mut tables = self.tables.lock();
-            for e in map.entries() {
-                let Some(top) = e.object() else {
-                    continue;
-                };
-                let range = e.range();
-                let first = e.offset();
-                let pages = (range.end.get() - range.start.get()) / PAGE_SIZE;
-                let mut object = Arc::clone(top);
-                // Where the chain's object `object` has its index 0 in the
-                // entry's own: an index there is the top's plus this.
-                let mut below: u64 = 0;
-                loop {
-                    let key = Arc::as_ptr(&object) as usize;
-                    let lo = victims.partition_point(|v| (Arc::as_ptr(&v.object) as usize) < key);
-                    for v in victims[lo..]
-                        .iter()
-                        .take_while(|v| Arc::as_ptr(&v.object) as usize == key)
-                    {
-                        let Some(top_index) = v.index.checked_sub(below) else {
-                            continue;
-                        };
-                        if top_index < first || top_index >= first + pages {
-                            continue;
-                        }
-                        let va = VirtAddr::new(range.start.get() + (top_index - first) * PAGE_SIZE);
-                        if tables
-                            .translate(&mut Frames, va)
-                            .is_some_and(|t| t.pa == v.pfn.addr())
-                        {
-                            tables.clear(&mut Frames, va, PAGE_SIZE, |_, _| {});
-                            gone.push(va);
-                        }
+        let map = self.map.lock(s);
+        let mut tables = self.tables.lock();
+        for e in map.entries() {
+            let Some(top) = e.object() else {
+                continue;
+            };
+            let range = e.range();
+            let first = e.offset();
+            let pages = (range.end.get() - range.start.get()) / PAGE_SIZE;
+            let mut object = Arc::clone(top);
+            // Where the chain's object `object` has its index 0 in the
+            // entry's own: an index there is the top's plus this.
+            let mut below: u64 = 0;
+            loop {
+                let key = Arc::as_ptr(&object) as usize;
+                let lo = victims.partition_point(|v| (Arc::as_ptr(&v.object) as usize) < key);
+                for v in victims[lo..]
+                    .iter()
+                    .take_while(|v| Arc::as_ptr(&v.object) as usize == key)
+                {
+                    let Some(top_index) = v.index.checked_sub(below) else {
+                        continue;
+                    };
+                    if top_index < first || top_index >= first + pages {
+                        continue;
                     }
-                    match object.backing() {
-                        Some((next, offset)) => {
-                            below += offset;
-                            object = next;
-                        }
-                        None => break,
+                    let va = VirtAddr::new(range.start.get() + (top_index - first) * PAGE_SIZE);
+                    if f(&mut tables, va, v) {
+                        gone.push(va);
                     }
                 }
-            }
-            drop(tables);
-            // Flushed with the map locked, as `unmap` does: nothing can
-            // map the page again meanwhile, and the page is not freed
-            // until every space has flushed.
-            for chunk in gone.chunks(64) {
-                self.flush_pages(chunk);
+                match object.backing() {
+                    Some((next, offset)) => {
+                        below += offset;
+                        object = next;
+                    }
+                    None => break,
+                }
             }
         }
+        drop(tables);
+        // Flushed with the map locked, as `unmap` does.
+        for chunk in gone.chunks(64) {
+            self.flush_pages(chunk);
+        }
+        drop(map);
     }
 
     /// Removes the stale translations for `[va, va + len)` everywhere.

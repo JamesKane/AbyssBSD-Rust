@@ -42,6 +42,8 @@ pub(crate) static PDSHORTFALLS: AtomicU64 = AtomicU64::new(0);
 
 /// How long the daemon sleeps between looks (`hz / VM_INACT_SCAN_RATE`).
 const SCAN_PERIOD_NS: u64 = 100_000_000;
+/// The pause after a pass that aged pages and did not free enough.
+const AGE_PAUSE_NS: u64 = 2_000_000;
 /// How often it trims the heap's caches while short
 /// (`vm.lowmem_period`).
 const LOWMEM_PERIOD_NS: u64 = 10_000_000_000;
@@ -60,8 +62,44 @@ pub(crate) fn wakeup() {
     }
 }
 
+/// The daemon's thread, which never waits for itself.
+static DAEMON: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// The daemon exists, so waiting for it can end.
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Waits for the page daemon for a heap allocation that found no block
+/// (FreeBSD's `M_WAITOK` in `vm_wait`), if this context may sleep: in a
+/// thread, with interrupts and preemption enabled. A few passes, then it
+/// gives up, since the caller may hold a lock the daemon needs (a map's).
+/// Returns whether a pass freed anything.
+pub(crate) fn wait_for_heap() -> bool {
+    if !STARTED.load(Ordering::Acquire) || sched::preemption_disabled() {
+        return false;
+    }
+    // The daemon cannot wait for itself.
+    if DAEMON.load(Ordering::Relaxed) == core::ptr::from_ref(sched::current()) as usize {
+        return false;
+    }
+    let saved = hal::irq::disable();
+    let enabled = hal::irq::were_enabled(&saved);
+    hal::irq::restore(saved);
+    if !enabled {
+        return false;
+    }
+    // SAFETY: a thread with interrupts and preemption enabled may sleep.
+    let s = unsafe { Sleepable::assume() };
+    for _ in 0..3 {
+        if wait_for_memory(&s) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Starts the daemon.
 pub(crate) fn start() {
+    STARTED.store(true, Ordering::Release);
     if sched::Builder::new("pagedaemon")
         .priority(sched::Priority::KERNEL)
         .spawn(daemon)
@@ -72,7 +110,9 @@ pub(crate) fn start() {
 }
 
 fn daemon(s: &Sleepable) {
+    DAEMON.store(core::ptr::from_ref(sched::current()) as usize, Ordering::Relaxed);
     let mut target_met = true;
+    let mut aged_last = false;
     let mut last_lowmem: Option<u64> = None;
     loop {
         // Cleared before the limits are looked at, so a waker that
@@ -80,9 +120,13 @@ fn daemon(s: &Sleepable) {
         WANTED.store(false, Ordering::SeqCst);
         if needed() {
             // Short: look again soon, after a pause if the last pass
-            // could not free enough.
+            // could not free enough; a short one if it only aged pages,
+            // so that what it ages has time to be used again, and the
+            // threads it keeps from the maps' locks run.
             if !target_met {
                 crate::time::sleep_ns(s, SCAN_PERIOD_NS);
+            } else if aged_last {
+                crate::time::sleep_ns(s, AGE_PAUSE_NS);
             }
         } else if crate::time::wait_timeout(
             s,
@@ -111,14 +155,21 @@ fn daemon(s: &Sleepable) {
         PDPAGES.fetch_add(r.scanned as u64, Ordering::Relaxed);
         DFREE.fetch_add(r.freed as u64, Ordering::Relaxed);
         let mut freed = r.freed;
+        let mut aged = 0;
         if freed < want {
-            let mapped = reclaim_mapped(s, want - freed);
-            PDPAGES.fetch_add(mapped as u64, Ordering::Relaxed);
+            // Dirty pages of files that are short of memory go to the disk
+            // first, to be freed on a later pass (the laundry).
+            vm::object::launder(want - freed);
+            let (mapped, looked) = reclaim_mapped(s, want - freed);
+            PDPAGES.fetch_add(looked as u64, Ordering::Relaxed);
             DFREE.fetch_add(mapped as u64, Ordering::Relaxed);
             freed += mapped;
+            aged = looked - mapped.min(looked);
         }
-        target_met = freed as u64 >= shortage;
-        if !target_met {
+        // Pages aged this pass are freed by the next: no pause between.
+        target_met = freed as u64 >= shortage || aged > 0;
+        aged_last = aged > 0 && (freed as u64) < shortage;
+        if (freed as u64) < shortage {
             PDSHORTFALLS.fetch_add(1, Ordering::Relaxed);
             if t.severe(free_count()) {
                 super::heap_reclaim();
@@ -156,27 +207,67 @@ pub(crate) fn wait_for_memory(s: &Sleepable) -> bool {
 /// The longest a thread waits for one pass.
 const WAIT_NS: u64 = 1_000_000_000;
 
-/// Clean file pages a pass takes from mapped objects at a time.
+/// Clean file pages a pass looks at in mapped objects at a time.
 const MAPPED_BATCH: usize = 256;
 
 /// Frees up to `want` clean pages of files that processes map, which
-/// [`vm::object::reclaim_clean`] must leave: takes them out of their
-/// objects, removes every mapping of them (`pmap_remove_all`), and frees
-/// them. A process that touches one again faults it back in from the
-/// file. Returns how many it freed.
-fn reclaim_mapped(s: &Sleepable, want: usize) -> usize {
+/// [`vm::object::reclaim_clean`] must leave, in two looks as FreeBSD's
+/// active and inactive queues give: pages aged on an earlier pass (their
+/// mappings' referenced bits cleared then) that no one has used since are
+/// taken out of their objects, every mapping of them removed
+/// (`pmap_remove_all`), and freed; a process that touches one again faults
+/// it back in from the file. Pages used since stay (and are aged no more).
+/// If that falls short, a budget of pages not yet aged have their bits
+/// cleared now (`pmap_ts_referenced`), to be looked at again next pass.
+/// Returns how many it freed and how many pages it looked at.
+fn reclaim_mapped(s: &Sleepable, want: usize) -> (usize, usize) {
+    use super::space::AddressSpace;
+    use vm::object::Pick;
     let mut freed = 0;
-    while freed < want {
+    let mut looked = 0;
+    for _ in 0..AGED_BATCHES {
+        if freed >= want {
+            break;
+        }
         let mut batch = alloc::vec::Vec::with_capacity(MAPPED_BATCH);
-        vm::object::take_mapped_clean(MAPPED_BATCH.min(want - freed), &mut batch);
+        vm::object::pick_mapped_clean(MAPPED_BATCH.min(want - freed), &mut batch, Pick::Aged);
         if batch.is_empty() {
             break;
         }
-        super::space::AddressSpace::revoke_all(s, &mut batch);
-        freed += batch.len();
-        for page in batch {
+        looked += batch.len();
+        AddressSpace::order_victims(&mut batch);
+        let hot = AddressSpace::age_all(s, &batch);
+        let (mut used, mut cold) = (alloc::vec::Vec::new(), alloc::vec::Vec::new());
+        for (e, hot) in batch.into_iter().zip(hot) {
+            if hot { used.push(e) } else { cold.push(e) }
+        }
+        vm::object::refreshed(&used);
+        let mut taken = vm::object::take_chosen(cold);
+        if taken.is_empty() {
+            continue;
+        }
+        AddressSpace::order_victims(&mut taken);
+        AddressSpace::revoke_all(s, &taken);
+        freed += taken.len();
+        for page in taken {
             page.free();
         }
     }
-    freed
+    if freed < want {
+        for _ in 0..FRESH_BATCHES {
+            let mut batch = alloc::vec::Vec::with_capacity(MAPPED_BATCH);
+            vm::object::pick_mapped_clean(MAPPED_BATCH, &mut batch, Pick::Fresh);
+            if batch.is_empty() {
+                break;
+            }
+            looked += batch.len();
+            AddressSpace::order_victims(&mut batch);
+            let _ = AddressSpace::age_all(s, &batch);
+        }
+    }
+    (freed, looked)
 }
+
+/// Batches of aged pages a pass looks at, and of fresh pages it ages.
+const AGED_BATCHES: usize = 64;
+const FRESH_BATCHES: usize = 128;

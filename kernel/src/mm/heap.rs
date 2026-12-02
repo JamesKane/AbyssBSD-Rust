@@ -41,7 +41,9 @@ unsafe impl PageSource for KernelPages {
             .max(RECLAIM_BATCH);
         let freed = vm::object::reclaim_clean(want);
         super::drain_page_cache();
-        freed > 0
+        // Nothing the allocating thread could free itself: the daemon
+        // takes mapped pages and writes dirty ones, which needs a wait.
+        freed > 0 || super::pageout::wait_for_heap()
     }
 }
 
