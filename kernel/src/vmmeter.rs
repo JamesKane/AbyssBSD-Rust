@@ -372,14 +372,16 @@ pub(crate) fn init(s: &Sleepable) {
             Number::Auto,
             "nswapdev",
             "Number of swap devices",
-            Value::int(0),
+            Value::Int(Box::new(|| {
+                i32::try_from(crate::swap::devices()).unwrap_or(0)
+            })),
         );
         add(
             v,
             Number::Auto,
             "swap_total",
             "Total amount of available swap storage.",
-            Value::U64(Box::new(|| 0)),
+            Value::U64(Box::new(|| crate::swap::totals().0 * 4096)),
         );
         add(
             v,
@@ -596,14 +598,30 @@ pub(crate) fn init(s: &Sleepable) {
             n(sched::online_cpus),
         )
         .expect("kern.smp.cpus");
-        // `vm.swap_info`: no device, so every one is `ENOENT`.
+        // `vm.swap_info`: `struct xswdev` of the device the one name index
+        // gives, `ENOENT` past the last (`sysctl_vm_swap_info`).
         t.add_handler(
             v,
             Number::Auto,
             "swap_info",
             "Swap statistics by device",
-            Arc::new(|r: &[i32], _out: &mut Vec<u8>| match r {
-                [_] => Err(ReadError::Failed(Errno::ENOENT)),
+            Arc::new(|r: &[i32], out: &mut Vec<u8>| match r {
+                [i] => {
+                    let info = crate::swap::info();
+                    let (_, pages, used) = usize::try_from(*i)
+                        .ok()
+                        .and_then(|i| info.get(i))
+                        .ok_or(ReadError::Failed(Errno::ENOENT))?;
+                    // xsw_version 2, xsw_dev, xsw_flags, xsw_nblks, xsw_used.
+                    out.extend_from_slice(&2u32.to_ne_bytes());
+                    out.extend_from_slice(&[0; 4]);
+                    out.extend_from_slice(&0u64.to_ne_bytes());
+                    out.extend_from_slice(&0i32.to_ne_bytes());
+                    out.extend_from_slice(&i32::try_from(*pages).unwrap_or(i32::MAX).to_ne_bytes());
+                    out.extend_from_slice(&i32::try_from(*used).unwrap_or(i32::MAX).to_ne_bytes());
+                    out.extend_from_slice(&[0; 4]);
+                    Ok(())
+                }
                 _ => Err(ReadError::Invalid),
             }),
         )

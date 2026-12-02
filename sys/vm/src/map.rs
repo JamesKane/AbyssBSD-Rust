@@ -897,7 +897,7 @@ impl VmMap {
                     let ops = self.pages;
                     let object = e
                         .object
-                        .get_or_insert_with(|| Held::new(Object::anonymous(ops)));
+                        .get_or_insert_with(|| Held::new(Object::process_anonymous(ops)));
                     if e.needs_copy {
                         *object = Held::new(Object::shadow(Arc::clone(object), e.offset));
                         e.offset = 0;

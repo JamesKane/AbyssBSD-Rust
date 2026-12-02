@@ -140,3 +140,24 @@ Each step ends with its tests and a guest run. Steps 1 and 2 change no interface
   paused 100 ms between the ageing pass and the freeing pass: 27 s; one that did not pause at all
   hung the guest, the daemon starving the program of the map's lock), 4 GiB three times 9.3 s,
   `dd` of 4 GiB 2.2 s. Open: wired pages and `mlock` of files are not honoured here (step 4).
+- **Step 4 (2026-12-02): anonymous pages go to swap and come back.** `kernel/src/swap.rs` holds
+  the devices (a disk or partition `swapon(2)` names, claimed against mounting; a bitmap per
+  device; slots numbered across devices), and the daemon swaps out what a process maps and its
+  shadows hold (`Object::process_anonymous`; the kernel's own anonymous objects, tmpfs, shared
+  memory and graphics buffers are not listed: the kernel reaches those through pointers or
+  hands them to devices; a first version that listed them crashed on the shared page). A page
+  goes through the same two looks as a file page's: aged on one pass, and on a later pass, if
+  its mappings' referenced bits are still clear, marked on its way out, unmapped everywhere
+  (flush), written to a slot, and freed. A lookup that finds a page swapped out, or on its way,
+  is a fill: it reads the slot into a new page (`Object::swap_in`) or waits for the write to end.
+  `vm.swap_info`, `vm.swap_total` and `vm.nswapdev` are real. Bugs found on the way, in the
+  guest: free paths gave back swap slots with a list that grew with the object (a panic at
+  exit with memory short); and **`resident_page` and `code_page` skipped a shadow's swapped copy
+  and handed out the page below it**, so a prefault mapped the file's original page over a
+  process's relocated data (processes executing small addresses, killed with `SIGSEGV`):
+  both now stop at a swapped copy (`a_swapped_copy_hides_the_page_below`). `resolve` now waits
+  for the daemon for every caller (a program loader writing a new stack, a debugger), not only
+  faults. Measured in an 863 MiB guest with a 4 GiB swap disk (`--extra-disk`): 1,400 MiB of
+  anonymous memory written and read back twice, all pages right, in 2 min 18 s (1 min 33 s in
+  the kernel: each page is its own I/O); next, clustered writes. Wired pages (`mlock`) are
+  taken as in use by the aging look, but a page wired after it is not held.

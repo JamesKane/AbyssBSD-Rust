@@ -508,6 +508,17 @@ pub(super) fn chroot(s: &Sleepable, path_ptr: u64) -> SysResult {
     change_root(s, &p, &v)
 }
 
+/// `swapon(name)`: adds a disk or partition to the swap space, with
+/// `PRIV_SWAPON`.
+pub(super) fn swapon(_s: &Sleepable, path_ptr: u64) -> SysResult {
+    let p = process()?;
+    p.priv_check(crate::cred::Priv::Swapon)?;
+    user_path!(path = path_ptr);
+    let path = core::str::from_utf8(path).map_err(|_| Errno::EINVAL)?;
+    crate::swap::swapon(path)?;
+    Ok(0)
+}
+
 /// `fchroot(fd)`: with `PRIV_VFS_FCHROOT` and `CAP_FCHROOT`.
 pub(super) fn fchroot(s: &Sleepable, fd: u64) -> SysResult {
     let p = process()?;

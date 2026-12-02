@@ -110,7 +110,10 @@ pub(crate) fn start() {
 }
 
 fn daemon(s: &Sleepable) {
-    DAEMON.store(core::ptr::from_ref(sched::current()) as usize, Ordering::Relaxed);
+    DAEMON.store(
+        core::ptr::from_ref(sched::current()) as usize,
+        Ordering::Relaxed,
+    );
     let mut target_met = true;
     let mut aged_last = false;
     let mut last_lowmem: Option<u64> = None;
@@ -165,6 +168,14 @@ fn daemon(s: &Sleepable) {
             DFREE.fetch_add(mapped as u64, Ordering::Relaxed);
             freed += mapped;
             aged = looked - mapped.min(looked);
+        }
+        if freed < want {
+            // Anonymous memory goes to the swap devices, if there are any.
+            let (out, looked) = reclaim_anon(s, want - freed);
+            PDPAGES.fetch_add(looked as u64, Ordering::Relaxed);
+            DFREE.fetch_add(out as u64, Ordering::Relaxed);
+            freed += out;
+            aged += looked - out.min(looked);
         }
         // Pages aged this pass are freed by the next: no pause between.
         target_met = freed as u64 >= shortage || aged > 0;
@@ -271,3 +282,67 @@ fn reclaim_mapped(s: &Sleepable, want: usize) -> (usize, usize) {
 /// Batches of aged pages a pass looks at, and of fresh pages it ages.
 const AGED_BATCHES: usize = 64;
 const FRESH_BATCHES: usize = 128;
+
+/// Swaps out up to `want` pages of anonymous memory, in the same two looks:
+/// pages aged on an earlier pass and unused since have their mappings
+/// removed (`pmap_remove_all`), are written to a swap slot, and are freed;
+/// used ones stay; pages not yet aged have their referenced bits cleared
+/// now. Returns how many it freed and how many it looked at. Nothing with
+/// no swap device with a free slot.
+fn reclaim_anon(s: &Sleepable, want: usize) -> (usize, usize) {
+    use super::space::AddressSpace;
+    use vm::object::Pick;
+    if crate::swap::devices() == 0 {
+        return (0, 0);
+    }
+    let mut freed = 0;
+    let mut looked = 0;
+    for _ in 0..AGED_BATCHES {
+        if freed >= want {
+            break;
+        }
+        let mut batch = alloc::vec::Vec::with_capacity(MAPPED_BATCH);
+        vm::object::pick_anon(MAPPED_BATCH.min(want - freed), &mut batch, Pick::Aged);
+        if batch.is_empty() {
+            break;
+        }
+        looked += batch.len();
+        AddressSpace::order_victims(&mut batch);
+        let hot = AddressSpace::age_all(s, &batch);
+        let (mut used, mut cold) = (alloc::vec::Vec::new(), alloc::vec::Vec::new());
+        for (e, hot) in batch.into_iter().zip(hot) {
+            if hot { used.push(e) } else { cold.push(e) }
+        }
+        vm::object::anon_used(&used);
+        AddressSpace::revoke_all(s, &cold);
+        let mut bytes = alloc::vec![0u8; 4096];
+        for page in cold {
+            let Some(slot) = vm::object::swap_slot() else {
+                vm::object::swap_out_done(&page, None);
+                continue;
+            };
+            vm::object::read_for_swap(&page, &mut bytes);
+            if vm::object::swap_write(slot, &bytes).is_ok() {
+                if vm::object::swap_out_done(&page, Some(slot)) {
+                    freed += 1;
+                }
+            } else {
+                vm::object::swap_free(slot);
+                vm::object::swap_out_done(&page, None);
+            }
+        }
+    }
+    if freed < want {
+        for _ in 0..FRESH_BATCHES {
+            let mut batch = alloc::vec::Vec::with_capacity(MAPPED_BATCH);
+            vm::object::pick_anon(MAPPED_BATCH, &mut batch, Pick::Fresh);
+            if batch.is_empty() {
+                break;
+            }
+            looked += batch.len();
+            AddressSpace::order_victims(&mut batch);
+            let _ = AddressSpace::age_all(s, &batch);
+        }
+    }
+    (freed, looked)
+}

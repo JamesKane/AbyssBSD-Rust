@@ -266,6 +266,8 @@ pub(crate) fn cmd_run(mut args: Args) -> Result<()> {
     // server), and the guest's network: `--forward HOST:GUEST` forwards
     // a port of the host's loopback to one of the guest's.
     let disk_arg = args.take_value("--disk")?;
+    // A second disk, raw, after the first (swap tests, scratch space).
+    let extra_disk = args.take_value("--extra-disk")?.map(PathBuf::from);
     let mut forwards = Vec::new();
     while let Some(f) = args.take_value("--forward")? {
         let (h, g) = f.split_once(':').ok_or("--forward wants HOST:GUEST")?;
@@ -308,6 +310,7 @@ pub(crate) fn cmd_run(mut args: Args) -> Result<()> {
         iommu,
         usb,
         qmp: qmp.as_ref().map(PathBuf::from),
+        extra_disk,
         ..Vm::new(vmm, arch, disk)
     };
 

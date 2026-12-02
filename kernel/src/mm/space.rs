@@ -722,13 +722,23 @@ impl AddressSpace {
     /// nothing is cleared. `victims` is in [`Self::order_victims`]'s order.
     pub(crate) fn age_all(s: &Sleepable, victims: &[vm::object::Evicted]) -> alloc::vec::Vec<bool> {
         let mut hot = alloc::vec![false; victims.len()];
-        #[cfg(target_arch = "x86_64")]
         for space in Self::live_spaces() {
             space.each_mapping(s, victims, |tables, va, v| {
                 let i = victims
                     .iter()
                     .position(|w| core::ptr::eq(w, v))
                     .unwrap_or(0);
+                // A wired page stays (`mlock`): taken as in use.
+                if space.wiring.load(Ordering::Relaxed)
+                    && space
+                        .wired
+                        .lock()
+                        .covers(va.get() / PAGE_SIZE, va.get() / PAGE_SIZE + 1)
+                {
+                    hot[i] = true;
+                    return false;
+                }
+                #[cfg(target_arch = "x86_64")]
                 if tables
                     .translate(&mut Frames, va)
                     .is_some_and(|t| t.pa == v.pfn.addr())
@@ -737,11 +747,11 @@ impl AddressSpace {
                         hot[i] |= referenced;
                     });
                 }
+                #[cfg(target_arch = "aarch64")]
+                let _ = tables;
                 false
             });
         }
-        #[cfg(target_arch = "aarch64")]
-        let _ = s;
         hot
     }
 
@@ -1207,18 +1217,38 @@ impl AddressSpace {
         va: VirtAddr,
         access: Access,
     ) -> Result<(sched::lock::MutexGuard<'_, VmMap>, fault::Resolved), FaultError> {
+        // With no page free, the lookup waits for the page daemon (FreeBSD's
+        // `vm_waitpfault`), holding no lock, and tries again; it fails only
+        // when the daemon has nothing more to free. For every caller: a
+        // fault, the program loader writing a new stack, a debugger.
+        let mut idle = 0;
         loop {
             let mut map = self.map.lock(s);
-            match fault::resolve(&mut map, va, access)? {
-                fault::Outcome::Map(r) => return Ok((map, r)),
-                fault::Outcome::Fill(object, index) => {
+            let wait = match fault::resolve(&mut map, va, access) {
+                Ok(fault::Outcome::Map(r)) => return Ok((map, r)),
+                Ok(fault::Outcome::Fill(object, index)) => {
                     drop(map);
-                    object.fill(index).map_err(|e| match e {
-                        vm::object::LookupError::OutOfMemory => FaultError::OutOfMemory,
-                        vm::object::LookupError::PastEnd | vm::object::LookupError::Io => {
-                            FaultError::PastEnd
+                    match object.fill(index) {
+                        Ok(_) => continue,
+                        Err(vm::object::LookupError::OutOfMemory) => true,
+                        Err(vm::object::LookupError::PastEnd | vm::object::LookupError::Io) => {
+                            return Err(FaultError::PastEnd);
                         }
-                    })?;
+                    }
+                }
+                Err(FaultError::OutOfMemory) => {
+                    drop(map);
+                    true
+                }
+                Err(e) => return Err(e),
+            };
+            debug_assert!(wait);
+            if super::pageout::wait_for_memory(s) {
+                idle = 0;
+            } else {
+                idle += 1;
+                if idle >= 3 {
+                    return Err(FaultError::OutOfMemory);
                 }
             }
         }

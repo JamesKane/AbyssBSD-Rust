@@ -425,12 +425,14 @@ fn clean_pages_of_a_mapped_file_can_be_taken() {
     drop(entry);
 }
 
+type Slots = BTreeMap<u64, std::boxed::Box<[u8; 4096]>>;
+
 /// Frames that keep their bytes, and a swap space in memory, for pages that
 /// leave an anonymous object and come back.
 struct Memory {
     pages: Mutex<BTreeMap<u64, std::boxed::Box<[u8; 4096]>>>,
     next: AtomicU64,
-    swap: Mutex<(BTreeMap<u64, std::boxed::Box<[u8; 4096]>>, u64)>,
+    swap: Mutex<(Slots, u64)>,
 }
 
 impl Memory {
@@ -492,11 +494,20 @@ impl super::SwapSpace for Memory {
     }
 
     fn free(&self, slot: u64) {
-        assert!(self.swap.lock().unwrap().0.remove(&slot).is_some(), "slot freed twice");
+        assert!(
+            self.swap.lock().unwrap().0.remove(&slot).is_some(),
+            "slot freed twice"
+        );
     }
 
     fn write(&self, slot: u64, page: &[u8]) -> Result<(), PagerError> {
-        self.swap.lock().unwrap().0.get_mut(&slot).unwrap().copy_from_slice(page);
+        self.swap
+            .lock()
+            .unwrap()
+            .0
+            .get_mut(&slot)
+            .unwrap()
+            .copy_from_slice(page);
         Ok(())
     }
 
@@ -530,10 +541,10 @@ fn swap_out(mem: &'static Memory, o: &Arc<Object>) -> usize {
 fn anonymous_pages_swap_out_and_come_back() {
     let mem = Memory::leak();
     super::set_swap_space(mem);
-    let o = Object::anonymous(mem);
+    let o = Object::process_anonymous(mem);
     for i in 0..4 {
         let pfn = o.page_for_write(i).unwrap();
-        o.access(pfn, &mut |p| p.fill(0x10 + i as u8));
+        o.access(pfn, &mut |p| p.fill(0x10 + u8::try_from(i).unwrap()));
     }
     assert_eq!(o.resident(), 4);
     // Two looks: the first ages, the second takes.
@@ -559,4 +570,27 @@ fn anonymous_pages_swap_out_and_come_back() {
     assert_eq!(mem.swap.lock().unwrap().0.len(), 1, "page 0 is still out");
     drop(o);
     assert_eq!(mem.swap.lock().unwrap().0.len(), 0);
+}
+
+/// A shadow's own copy of a page, out on the swap device, still hides the
+/// page below it: nothing may map the older one meanwhile (a prefault used
+/// to, and programs saw their unrelocated pointers).
+#[test]
+fn a_swapped_copy_hides_the_page_below() {
+    let mem = Memory::leak();
+    super::set_swap_space(mem);
+    let below = Object::process_anonymous(mem);
+    below.page_for_write(0).unwrap();
+    let shadow = Object::shadow(Arc::clone(&below), 0);
+    let copy = shadow.page_for_write(0).unwrap();
+    shadow.access(copy, &mut |p| p[5] = 9);
+    assert!(shadow.resident_page(0).is_some());
+    assert_eq!(swap_out(mem, &shadow), 1);
+    assert_eq!(shadow.resident(), 0);
+    assert!(below.resident_page(0).is_some());
+    assert!(shadow.resident_page(0).is_none(), "the older page must not show");
+    assert!(shadow.code_page(0).is_none());
+    // And the copy reads back with what was written to it.
+    let pfn = shadow.fill(0).unwrap();
+    shadow.access(pfn, &mut |p| assert_eq!(p[5], 9));
 }

@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: BSD-2-Clause
+//! Swap space: the devices anonymous pages go to when memory is short, the
+//! slots on them, and `swapon(2)`.
+//!
+//! A device is a disk or partition (a GPT `freebsd-swap` partition) that
+//! the caller names; it is claimed so no file system mounts it. Its pages
+//! are numbered after the devices before it, so a slot is one number
+//! system-wide, as FreeBSD's swap blocks are within `swblk`s. Each device
+//! keeps a bitmap of its free pages (FreeBSD's `blist`). The page daemon
+//! allocates a slot, writes the page to it, and the object records the
+//! slot in place of the page ([`vm::object::SwapSpace`]).
+//!
+//! Behavior reference: sys/vm/swap_pager.c (`swaponsomething`,
+//! `swp_pager_getswapspace`, `sysctl_vm_swap_info`).
+
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use abi::errno::Errno;
+use sched::Sleepable;
+use sync::SpinLock;
+use vm::object::{PagerError, SwapSpace};
+
+const PAGE: u64 = 4096;
+
+/// One swap device.
+struct Device {
+    disk: Arc<storage::Disk>,
+    /// Keeps the disk from being mounted.
+    _claim: storage::disk::MountClaim,
+    name: String,
+    /// Its first slot.
+    base: u64,
+    pages: u64,
+    used: u64,
+    /// One bit per page, set when taken.
+    bitmap: Vec<u64>,
+    /// Where the last allocation ended.
+    hint: usize,
+}
+
+impl Device {
+    fn take(&mut self) -> Option<u64> {
+        let words = self.bitmap.len();
+        for k in 0..words {
+            let w = (self.hint + k) % words;
+            let word = self.bitmap[w];
+            if word != u64::MAX {
+                let bit = u64::from(word.trailing_ones());
+                let page = w as u64 * 64 + bit;
+                if page >= self.pages {
+                    continue;
+                }
+                self.bitmap[w] |= 1 << bit;
+                self.used += 1;
+                self.hint = w;
+                return Some(self.base + page);
+            }
+        }
+        None
+    }
+
+    fn give(&mut self, slot: u64) {
+        let page = slot - self.base;
+        let (w, bit) = (usize::try_from(page / 64).unwrap_or(0), page % 64);
+        if self.bitmap[w] & (1 << bit) != 0 {
+            self.bitmap[w] &= !(1 << bit);
+            self.used -= 1;
+            self.hint = w;
+        }
+    }
+}
+
+struct Table {
+    devices: Vec<Device>,
+    /// The first slot of the next device.
+    next_base: u64,
+}
+
+static TABLE: SpinLock<Table> = SpinLock::new(Table {
+    devices: Vec::new(),
+    next_base: 0,
+});
+
+/// The swap space the VM system pages anonymous memory to.
+struct Space;
+
+static SPACE: Space = Space;
+
+/// Makes swap known to the VM system (no device yet).
+pub(crate) fn init() {
+    vm::object::set_swap_space(&SPACE);
+}
+
+/// The disk and byte offset of `slot`.
+fn locate(slot: u64) -> Option<(Arc<storage::Disk>, u64)> {
+    let t = TABLE.lock();
+    let d = t
+        .devices
+        .iter()
+        .find(|d| slot >= d.base && slot < d.base + d.pages)?;
+    Some((Arc::clone(&d.disk), (slot - d.base) * PAGE))
+}
+
+impl SwapSpace for Space {
+    fn alloc(&self) -> Option<u64> {
+        let mut t = TABLE.lock();
+        t.devices.iter_mut().find_map(Device::take)
+    }
+
+    fn free(&self, slot: u64) {
+        let mut t = TABLE.lock();
+        if let Some(d) = t
+            .devices
+            .iter_mut()
+            .find(|d| slot >= d.base && slot < d.base + d.pages)
+        {
+            d.give(slot);
+        }
+    }
+
+    fn write(&self, slot: u64, page: &[u8]) -> Result<(), PagerError> {
+        let (disk, offset) = locate(slot).ok_or(PagerError)?;
+        // SAFETY: called by the page daemon, a thread that may sleep.
+        let s = unsafe { Sleepable::assume() };
+        disk.write(&s, offset, page).map_err(|_| PagerError)
+    }
+
+    fn read(&self, slot: u64, page: &mut [u8]) -> Result<(), PagerError> {
+        let (disk, offset) = locate(slot).ok_or(PagerError)?;
+        // SAFETY: called from a fault or a page lookup in thread context
+        // with no lock held that a sleep may not hold (`Object::fill`).
+        let s = unsafe { Sleepable::assume() };
+        let bytes = disk.read(&s, offset, page.len()).map_err(|_| PagerError)?;
+        page.copy_from_slice(&bytes);
+        Ok(())
+    }
+}
+
+/// `swapon(2)`: adds the disk or partition `path` names (`/dev/gpt/swap0`,
+/// `/dev/ada0p3`) to the swap space.
+pub(crate) fn swapon(path: &str) -> Result<(), Errno> {
+    let name = path.strip_prefix("/dev/").ok_or(Errno::ENOENT)?;
+    let disk = storage::disk::find(name).ok_or(Errno::ENOENT)?;
+    let claim = disk.claim_for_mount().ok_or(Errno::EBUSY)?;
+    let pages = disk.bytes() / PAGE;
+    if pages == 0 {
+        return Err(Errno::ENXIO);
+    }
+    let words = usize::try_from(pages.div_ceil(64)).map_err(|_| Errno::ENOMEM)?;
+    let mut bitmap = Vec::new();
+    bitmap.try_reserve_exact(words).map_err(|_| Errno::ENOMEM)?;
+    bitmap.resize(words, 0);
+    let mut t = TABLE.lock();
+    if t.devices.iter().any(|d| d.name == name) {
+        return Err(Errno::EBUSY);
+    }
+    let base = t.next_base;
+    t.next_base += pages;
+    t.devices.push(Device {
+        disk,
+        _claim: claim,
+        name: String::from(name),
+        base,
+        pages,
+        used: 0,
+        bitmap,
+        hint: 0,
+    });
+    Ok(())
+}
+
+/// Pages of swap in all, and in use.
+pub(crate) fn totals() -> (u64, u64) {
+    let t = TABLE.lock();
+    t.devices
+        .iter()
+        .fold((0, 0), |(p, u), d| (p + d.pages, u + d.used))
+}
+
+/// How many swap devices there are.
+pub(crate) fn devices() -> usize {
+    TABLE.lock().devices.len()
+}
+
+/// Each device's name, size and use, in pages.
+pub(crate) fn info() -> Vec<(String, u64, u64)> {
+    TABLE
+        .lock()
+        .devices
+        .iter()
+        .map(|d| (d.name.clone(), d.pages, d.used))
+        .collect()
+}

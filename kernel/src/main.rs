@@ -92,6 +92,7 @@ mod softclock;
 mod statclock;
 #[cfg(not(feature = "ktest"))]
 mod stress;
+mod swap;
 mod symbols;
 mod syscall;
 mod sysctl;

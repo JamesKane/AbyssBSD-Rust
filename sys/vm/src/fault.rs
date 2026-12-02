@@ -115,7 +115,7 @@ pub fn resolve(map: &mut VmMap, va: VirtAddr, access: Access) -> Result<Outcome,
     let write = matches!(access, Access::Write | Access::Copy);
     let object = entry
         .object
-        .get_or_insert_with(|| Held::new(Object::anonymous(pages)));
+        .get_or_insert_with(|| Held::new(Object::process_anonymous(pages)));
     if write && entry.needs_copy {
         // The entry's own copy: a shadow over the shared object, from
         // this entry's offset on.

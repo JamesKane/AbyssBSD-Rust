@@ -1171,16 +1171,24 @@ struct Inner {
 }
 
 impl Inner {
-    /// Takes the swap slots of pages `[start, end)` out of the list, for the
-    /// caller to give back (`Object::release_slots`).
-    fn take_swapped(&mut self, start: PageIndex, end: PageIndex) -> Vec<u64> {
+    /// Takes up to `out.len()` swap slots of pages `[start, end)` out of
+    /// the list, into `out`, and returns how many (no allocation: it runs
+    /// when an exiting process gives memory back).
+    fn take_swapped(&mut self, start: PageIndex, end: PageIndex, out: &mut [u64]) -> usize {
         if self.swapped.is_empty() {
-            return Vec::new();
+            return 0;
         }
-        let keys: Vec<PageIndex> = self.swapped.range(start..end).map(|(&k, _)| k).collect();
-        keys.into_iter()
-            .filter_map(|k| self.swapped.remove(&k))
-            .collect()
+        let mut n = 0;
+        while n < out.len() {
+            let Some((&k, _)) = self.swapped.range(start..end).next() else {
+                break;
+            };
+            if let Some(slot) = self.swapped.remove(&k) {
+                out[n] = slot;
+                n += 1;
+            }
+        }
+        n
     }
 
     /// Whether page `index` is out on the swap device.
@@ -1361,7 +1369,7 @@ impl Object {
     /// An empty anonymous object.
     #[must_use]
     pub fn anonymous(ops: &'static dyn PageOps) -> Arc<Self> {
-        let o = Arc::new(Self {
+        Arc::new(Self {
             inner: PreemptLock::new(Inner::new(None)),
             walked: sched::WaitQueue::new(),
             pages_ops: ops,
@@ -1379,7 +1387,17 @@ impl Object {
             ahead: PreemptLock::new(VecDeque::new()),
             device: None,
             attr: core::sync::atomic::AtomicU8::new(0),
-        });
+        })
+    }
+
+    /// [`Self::anonymous`] for a process's own memory (`mmap` of anonymous
+    /// memory): its pages may go to a swap device, which the kernel's own
+    /// anonymous objects (the shared page, tmpfs and shared memory files,
+    /// graphics buffers) may not, since the kernel reaches those through
+    /// pointers or hands them to devices.
+    #[must_use]
+    pub fn process_anonymous(ops: &'static dyn PageOps) -> Arc<Self> {
+        let o = Self::anonymous(ops);
         register_anon(&o);
         o
     }
@@ -1814,12 +1832,33 @@ impl Object {
     /// by [`Self::fill`]: out on the swap device, or on its way there.
     fn needs_fill(&self, index: PageIndex) -> bool {
         if self.swapped_n.load(Ordering::Acquire) == 0
-            && !self.inner.lock().pages.get(&index).is_some_and(|p| p.paging)
+            && !self
+                .inner
+                .lock()
+                .pages
+                .get(&index)
+                .is_some_and(|p| p.paging)
         {
             return false;
         }
         let inner = self.inner.lock();
         inner.is_swapped(index) || inner.pages.get(&index).is_some_and(|p| p.paging)
+    }
+
+    /// Gives back the swap slots of pages `[start, end)` (a batch at a
+    /// time, with no allocation).
+    fn drop_swapped(&self, start: PageIndex, end: PageIndex) {
+        if self.swapped_n.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        loop {
+            let mut batch = [0u64; 64];
+            let n = self.inner.lock().take_swapped(start, end, &mut batch);
+            if n == 0 {
+                break;
+            }
+            self.release_slots(&batch[..n]);
+        }
     }
 
     /// Gives swap `slots` back.
@@ -1959,7 +1998,9 @@ impl Object {
             if inner.is_swapped(index) {
                 drop(inner);
                 if fill {
-                    return self.page_or_fill(index, true).map(|p| p.map_or(Found::Absent, Found::Top));
+                    return self
+                        .page_or_fill(index, true)
+                        .map(|p| p.map_or(Found::Absent, Found::Top));
                 }
                 return Ok(Found::Fill(Arc::clone(self), index));
             }
@@ -2030,15 +2071,28 @@ impl Object {
         if let Some(d) = self.device {
             return Self::device_page(d, index).ok();
         }
-        if let Some(&Page { pfn, paging, .. }) = self.inner.lock().pages.get(&index) {
-            return (!paging).then_some(pfn);
+        {
+            let inner = self.inner.lock();
+            if let Some(&Page { pfn, paging, .. }) = inner.pages.get(&index) {
+                return (!paging).then_some(pfn);
+            }
+            // Out on the swap device: what is below is older.
+            if inner.is_swapped(index) {
+                return None;
+            }
         }
         let mut next = self.backing();
         let mut index = index;
         while let Some((object, off)) = next {
             index += off;
-            if let Some(&Page { pfn, paging, .. }) = object.inner.lock().pages.get(&index) {
-                return (!paging).then_some(pfn);
+            {
+                let inner = object.inner.lock();
+                if let Some(&Page { pfn, paging, .. }) = inner.pages.get(&index) {
+                    return (!paging).then_some(pfn);
+                }
+                if inner.is_swapped(index) {
+                    return None;
+                }
             }
             next = object.backing();
         }
@@ -2449,8 +2503,8 @@ impl Object {
         if self.io.load(Ordering::SeqCst) != 0 {
             return;
         }
+        self.drop_swapped(start, end);
         let mut inner = self.inner.lock();
-        let gone = inner.take_swapped(start, end);
         let tail = inner.pages.split_off(&start);
         let mut keep = tail;
         let mut doomed = keep.split_off(&end);
@@ -2462,7 +2516,6 @@ impl Object {
             inner.cleaned(gone);
         }
         drop(inner);
-        self.release_slots(&gone);
         for page in doomed.into_values() {
             self.pages_ops.free(page.pfn);
         }
@@ -2633,8 +2686,16 @@ impl Object {
         let mut object = Arc::clone(self);
         let mut index = index;
         loop {
-            if object.inner.lock().pages.contains_key(&index) {
-                return object.tracks_dirty().then_some((object, index));
+            {
+                let inner = object.inner.lock();
+                if inner.pages.contains_key(&index) {
+                    drop(inner);
+                    return object.tracks_dirty().then_some((object, index));
+                }
+                // Out on the swap device: this object has it, not the file.
+                if inner.is_swapped(index) {
+                    return None;
+                }
             }
             let (next, off) = object.backing()?;
             index = index.checked_add(off)?;
@@ -2964,21 +3025,19 @@ impl Object {
             }
             inner.cleaned(cleaned);
             // What went to the swap device past the end reads as zeros again.
-            let slots = inner.take_swapped(pages, PageIndex::MAX);
             drop(inner);
-            self.release_slots(&slots);
+            self.drop_swapped(pages, PageIndex::MAX);
             self.zero_from(pages);
             return;
         }
         let doomed = inner.pages.split_off(&pages);
-        let slots = inner.take_swapped(pages, PageIndex::MAX);
         // The dirty ones among them are no longer counted.
         if inner.dirty_n != 0 {
             let gone = doomed.values().filter(|p| p.dirty).count();
             inner.cleaned(gone);
         }
         drop(inner);
-        self.release_slots(&slots);
+        self.drop_swapped(pages, PageIndex::MAX);
         for page in doomed.into_values() {
             self.pages_ops.free(page.pfn);
         }
@@ -2993,8 +3052,7 @@ impl Object {
             self.free_range(start, end);
             return;
         }
-        let slots = self.inner.lock().take_swapped(start, end);
-        self.release_slots(&slots);
+        self.drop_swapped(start, end);
         let kept: Vec<Pfn> = self
             .inner
             .lock()
@@ -3070,6 +3128,9 @@ impl Object {
             for (index, mut page) in core::mem::take(&mut below.pages) {
                 page.dirty = false;
                 page.mapped_writable = false;
+                // Not on its way out any more: the daemon's claim was on the
+                // backing object, which is going.
+                page.paging = false;
                 // Only the window this object sees moves up; the rest of
                 // the backing object is unreachable.
                 let moved = index
@@ -3084,8 +3145,8 @@ impl Object {
             }
             // What the backing object had out on the swap device moves up the
             // same way.
-            let mut freed_slots = alloc::vec::Vec::new();
             let mut moved_slots = 0;
+            let mut released = 0;
             for (index, slot) in core::mem::take(&mut below.swapped) {
                 let moved = index
                     .checked_sub(offset)
@@ -3095,15 +3156,22 @@ impl Object {
                         inner.swapped.insert(i, slot);
                         moved_slots += 1;
                     }
-                    None => freed_slots.push(slot),
+                    None => {
+                        // Out of the window: gone with the backing object.
+                        if let Some(swap) = swap_space() {
+                            swap.free(slot);
+                        }
+                        released += 1;
+                    }
                 }
             }
-            backing.swapped_n.fetch_sub(moved_slots, Ordering::AcqRel);
+            backing
+                .swapped_n
+                .fetch_sub(moved_slots + released, Ordering::AcqRel);
             self.swapped_n.fetch_add(moved_slots, Ordering::AcqRel);
             inner.backing = below.backing.take().map(|(o, off)| (o, off + offset));
             drop(below);
             drop(inner);
-            backing.release_slots(&freed_slots);
             for pfn in freed {
                 self.pages_ops.free(pfn);
             }
@@ -3119,9 +3187,8 @@ impl Drop for Object {
         for page in core::mem::take(&mut inner.pages).into_values() {
             self.pages_ops.free(page.pfn);
         }
-        let slots: Vec<u64> = core::mem::take(&mut inner.swapped).into_values().collect();
         if let Some(swap) = swap_space() {
-            for slot in slots {
+            for slot in core::mem::take(&mut inner.swapped).into_values() {
                 swap.free(slot);
             }
         }
