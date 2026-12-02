@@ -2526,6 +2526,7 @@ impl Object {
             return;
         }
         let mut lost: Vec<(Pfn, Pfn)> = Vec::new();
+        let mut old_slots: Vec<u64> = Vec::new();
         {
             let mut inner = self.inner.lock();
             for &(index, new) in pages {
@@ -2533,10 +2534,15 @@ impl Object {
                     Entry::Occupied(held) => lost.push((new, held.get().pfn)),
                     Entry::Vacant(slot) => {
                         slot.insert(Page::new(new));
+                        // The page replaces what was out on the swap device.
+                        if let Some(old) = inner.swapped.remove(&index) {
+                            old_slots.push(old);
+                        }
                     }
                 }
             }
         }
+        self.release_slots(&old_slots);
         for (new, pfn) in lost {
             let mut bytes = Vec::new();
             self.pages_ops
@@ -2591,6 +2597,19 @@ impl Object {
             // ends (or gone to the device, and then not here).
             sched::yield_now();
         }
+    }
+
+    /// Page `index` of this object if it holds it, in memory or out on the
+    /// swap device (then read back now: may sleep). A page a file system or
+    /// the kernel looks at to find out whether the object has data there.
+    pub fn page_here_or_swapped(&self, index: PageIndex) -> Result<Option<Pfn>, LookupError> {
+        if let Some(pfn) = self.page_here(index) {
+            return Ok(Some(pfn));
+        }
+        if self.swapped_n.load(Ordering::Acquire) != 0 && self.inner.lock().is_swapped(index) {
+            return self.swap_in(index).map(Some);
+        }
+        Ok(None)
     }
 
     /// Page `index` of this object to write into: held, read from the

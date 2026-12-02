@@ -134,7 +134,7 @@ pub fn read(object: &Object, size: u64, offset: u64, uio: &mut dyn Uio) -> Resul
         let n = (PAGE_BYTES - within)
             .min(uio.resid())
             .min(usize::try_from(size - at).unwrap_or(usize::MAX));
-        let page = match object.page_here(index) {
+        let page = match object.page_here_or_swapped(index).map_err(errno)? {
             Some(p) => Some(p),
             // A hole in an object with no pager: zeros, made by nobody.
             None if !object.has_pager() => None,
@@ -342,7 +342,7 @@ pub fn resize(object: &Arc<Object>, old: u64, new: u64) {
     }
     let within = offset_in_page(new.min(old));
     if within != 0
-        && let Some(pfn) = object.page_here(new.min(old) / PAGE)
+        && let Ok(Some(pfn)) = object.page_here_or_swapped(new.min(old) / PAGE)
     {
         object.forget_synced(new.min(old) / PAGE);
         object.access(pfn, &mut |p| p[within..].fill(0));

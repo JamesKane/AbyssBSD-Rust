@@ -349,7 +349,7 @@ impl Shm {
         let end = offset.saturating_add(len).min(st.size);
         // Zeros part of page `index`, `[from, to)` within it.
         let zero = |index: u64, from: usize, to: usize| {
-            if let Some(pfn) = self.object.page_here(index) {
+            if let Ok(Some(pfn)) = self.object.page_here_or_swapped(index) {
                 self.object.access(pfn, &mut |p| p[from..to].fill(0));
             }
         };

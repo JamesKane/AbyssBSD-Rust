@@ -162,3 +162,25 @@ Each step ends with its tests and a guest run. Steps 1 and 2 change no interface
   the kernel: each page is its own I/O). Written in runs of up to 32 pages to slots in a row
   (`SwapSpace::alloc_run`), it takes 19.6 s (12 s in the kernel). Wired pages (`mlock`) are
   taken as in use by the aging look, but a page wired after it is not held.
+- **Step 5 (2026-12-02): `swapon`, `swapoff`, `vm.swap_info`.** `swapoff(2)` marks the device
+  closing (nothing new goes on it), reads every page back that has a slot on it
+  (`vm::object::swap_in_range`), and removes it; `ENOMEM` if they cannot all be read back,
+  `EBUSY` if a write was still under way. With 623 MB swapped, `swapoff` emptied the device and
+  `swapon` took it again. `swapinfo(8)` reads the real device size and use. **Not done:**
+  `RLIMIT_SWAP` and `vm.overcommit` (`swap_reserve`): per-user accounting of every private writable
+  mapping, which `compat-deviations.md` keeps as "kept, not enforced".
+- **Step 6 (2026-12-02): out of memory.** A pass that frees and ages nothing, with no swap
+  slot free and free pages under `v_free_severe`, four passes running, kills the process with the
+  most resident pages (not init; `vm_pageout_oom`), with `SIGKILL` and a console line in
+  FreeBSD's words. A process waiting for memory in a fault ends its wait when it has been
+  killed. Without swap, 1,500 MiB of anonymous memory in an 863 MiB guest is killed after 6 s,
+  and the machine goes on (before: `SIGBUS` or a hang). Faults and the program loader wait
+  for the daemon for 20 passes, as long as it may take to decide that; heap allocations wait
+  where the thread may sleep. Not done: protecting a process from the kill (`procctl`
+  `PROC_SPROTECT`), and counting what a process has on swap.
+- **Step 7 (2026-12-02): `tmpfs` swap-backed.** Its files' objects join the swappable ones; file reads
+  and `ftruncate` read a swapped page back (`page_here_or_swapped`) instead of taking it for a
+  hole. A 1.3 GB file in a `tmpfs` in an 863 MiB guest, with a swap disk: written, read back with
+  the same hash, 460 MB of swap used while it was there, none after `rm`. **Not done:** `md(4)`
+  swap disks (`mdconfig -t swap`) stay in kernel memory; POSIX and System V shared memory are not
+  swapped (they stay opt-in until each is checked for kernel pointers into its pages).
