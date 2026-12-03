@@ -5,13 +5,15 @@
 # run off the board for `cargo xtask kyua-board` (docs/BUILD-AND-TEST.md).
 # Usage: kyua-board.sh fbsd16|abyss WORKDIR
 # WORKDIR holds the serial log, and the run as run-<system>/ at the end.
+# ABYSS_BOARD is the board's address, ABYSS_SSHOPT more ssh options (such
+# as -o HostKeyAlias=... when DHCP has moved it).
 # AbyssBSD's host key is kept apart from FreeBSD's, in
 # WORKDIR/abyss_known_hosts.
 sys=$1
 S=${2:?usage: kyua-board.sh fbsd16|abyss WORKDIR}
 B=${ABYSS_BOARD:-192.168.0.19}
 LOG=$S/kyua-$sys-serial.log
-SSHOPT="-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+SSHOPT="-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 ${ABYSS_SSHOPT:-}"
 mkdir -p "$S"
 fb() { timeout 300 ssh $SSHOPT jkane@$B "su root -c '$*' < /dev/null" 2>/dev/null; }
 ab() { timeout 300 ssh $SSHOPT -o UserKnownHostsFile=$S/abyss_known_hosts root@$B "$*" 2>/dev/null; }

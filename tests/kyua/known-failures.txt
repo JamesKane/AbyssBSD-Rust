@@ -149,3 +149,18 @@ sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_del[ifa_local=addr-ip
 sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_del[ifa_local=addr-ipv4_dst_inside_30] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
 sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_del[ifa_local=addr-ipv4_dst_outside_32] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
 sys/netlink/test_rtnl_iface.py:TestRtNlIface::test_create_vlan_plain # a vlan(4) interface (not planned, ROADMAP P9)
+
+# The Orange Pi 6 Plus's run (P11.6, 2026-12-03)
+lib/libarchive/functional_test:test_archive_string_conversion_fail_c       # FreeBSD 15.1's userland fails it the same way (the amd64 baseline); the board's baseline runs 16-CURRENT's
+lib/libarchive/functional_test:test_archive_string_conversion_fail_latin1  # as test_archive_string_conversion_fail_c
+sbin/mdconfig/mdconfig_test:attach_vnode_explicit_type      # timing: `mdconfig -lv` asks about each disk of a listing taken before, and another case of the directory detaches one in between (ENOENT); passes alone on the board and on amd64
+sbin/mdconfig/mdconfig_test:attach_vnode_non_explicit_type  # timing: as attach_vnode_explicit_type
+sys/posixshm/posixshm_test:largepage_basic           # no superpage objects (compat-deviations: POSIX shared memory); the amd64 baseline skips it, the board's passes
+sys/posixshm/posixshm_test:largepage_madvise         # no superpage objects (compat-deviations: POSIX shared memory); the amd64 baseline skips it, the board's passes
+sys/posixshm/posixshm_test:largepage_minherit        # no superpage objects (compat-deviations: POSIX shared memory); the amd64 baseline skips it, the board's passes
+sys/posixshm/posixshm_test:largepage_mlock           # no superpage objects (compat-deviations: POSIX shared memory); the amd64 baseline skips it, the board's passes
+sys/posixshm/posixshm_test:largepage_mmap            # no superpage objects (compat-deviations: POSIX shared memory); the amd64 baseline skips it, the board's passes
+sys/posixshm/posixshm_test:largepage_mprotect        # no superpage objects (compat-deviations: POSIX shared memory); the amd64 baseline skips it, the board's passes
+sys/posixshm/posixshm_test:largepage_msync           # no superpage objects (compat-deviations: POSIX shared memory); the amd64 baseline skips it, the board's passes
+sys/posixshm/posixshm_test:largepage_munmap          # no superpage objects (compat-deviations: POSIX shared memory); the amd64 baseline skips it, the board's passes
+sys/posixshm/posixshm_test:largepage_pipe            # no superpage objects (compat-deviations: POSIX shared memory); the amd64 baseline skips it, the board's passes
