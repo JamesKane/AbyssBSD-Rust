@@ -375,6 +375,97 @@ pub(crate) fn free_pages(pa: PhysAddr, order: Order) {
     publish(phys);
 }
 
+/// The rule that a frame is freed only once no user page table maps it
+/// (`vm::Object::free_range`, `vm::object::Evicted::free`, and every
+/// other way an object lets a page go), checked in test kernels: each
+/// frame has a count of the user page-table entries that map it, kept
+/// where an entry is written, replaced or removed and where an address
+/// space ends, and a frame that is freed with a count is a panic there.
+pub(crate) mod mapped {
+    use super::PhysAddr;
+
+    #[cfg(feature = "ktest")]
+    mod counts {
+        use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
+
+        static COUNTS: AtomicPtr<AtomicU32> = AtomicPtr::new(core::ptr::null_mut());
+        static LEN: AtomicUsize = AtomicUsize::new(0);
+
+        pub(super) fn start(frames: u64) {
+            let n = usize::try_from(frames).expect("frames");
+            let counts: alloc::vec::Vec<AtomicU32> = (0..n).map(|_| AtomicU32::new(0)).collect();
+            let counts = alloc::boxed::Box::leak(counts.into_boxed_slice());
+            // The length first: a reader that sees the pointer sees it.
+            LEN.store(n, Ordering::Release);
+            COUNTS.store(counts.as_mut_ptr(), Ordering::Release);
+        }
+
+        pub(super) fn of(frame: u64) -> Option<&'static AtomicU32> {
+            let p = COUNTS.load(Ordering::Acquire);
+            let i = usize::try_from(frame).ok()?;
+            if p.is_null() || i >= LEN.load(Ordering::Acquire) {
+                return None;
+            }
+            // SAFETY: `start` leaked a slice of `LEN` counts at `p`
+            // (stored before the pointer), and `i` is within it.
+            Some(unsafe { &*p.add(i) })
+        }
+    }
+
+    /// Starts the counting, before the first user address space (the
+    /// test runner, with the heap up).
+    #[cfg(feature = "ktest")]
+    pub(crate) fn start() {
+        counts::start(super::dma::top_of_ram() / 4096);
+    }
+
+    /// A user page-table entry now maps `pa`.
+    #[inline]
+    pub(crate) fn add(pa: PhysAddr) {
+        #[cfg(feature = "ktest")]
+        if let Some(c) = counts::of(pa.get() / 4096) {
+            c.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
+        #[cfg(not(feature = "ktest"))]
+        let _ = pa;
+    }
+
+    /// The entry at `va` that mapped `pa` is gone.
+    #[inline]
+    pub(crate) fn remove(va: u64, pa: PhysAddr) {
+        #[cfg(feature = "ktest")]
+        if let Some(c) = counts::of(pa.get() / 4096) {
+            use core::sync::atomic::Ordering::Relaxed;
+            let had = c.try_update(Relaxed, Relaxed, |n| n.checked_sub(1));
+            assert!(
+                had.is_ok(),
+                "the user mapping of frame {:#x} at {va:#x} was not counted",
+                pa.get()
+            );
+        }
+        #[cfg(not(feature = "ktest"))]
+        let _ = (va, pa);
+    }
+
+    /// An object's page at `pa` is being freed: nothing may map it. (Only
+    /// objects' pages are looked at: `/dev/mem` may map any frame, the
+    /// kernel's own among them, which come and go under such a mapping.)
+    #[inline]
+    pub(crate) fn freeing(pa: PhysAddr) {
+        #[cfg(feature = "ktest")]
+        if let Some(c) = counts::of(pa.get() / 4096) {
+            let n = c.load(core::sync::atomic::Ordering::Relaxed);
+            assert!(
+                n == 0,
+                "frame {:#x} is freed while {n} user page-table entries map it",
+                pa.get()
+            );
+        }
+        #[cfg(not(feature = "ktest"))]
+        let _ = pa;
+    }
+}
+
 /// Frame counts from the buddy allocator; cached pages count as free.
 pub(crate) fn phys_stats() -> phys::Stats {
     let mut s = PHYS

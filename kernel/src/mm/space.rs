@@ -85,6 +85,22 @@ fn device_backed(map: &VmMap, va: VirtAddr) -> bool {
 /// the allocating thread reclaims clean file pages itself (its caller may
 /// hold locks no sleep may), then has the heap give back what it caches.
 /// `None` only when neither frees a page.
+/// Maps the page at `va` to `pa` in a user's tables (`PageTable::set`),
+/// counted in test kernels (`mm::mapped`).
+fn set_leaf(
+    tables: &mut PageTable<Format>,
+    va: VirtAddr,
+    pa: PhysAddr,
+    attrs: Attrs,
+) -> Result<Option<pt::Translation>, pt::MapError> {
+    let replaced = tables.set(&mut Frames, va, pa, attrs)?;
+    if let Some(old) = &replaced {
+        super::mapped::remove(va.get(), old.pa);
+    }
+    super::mapped::add(pa);
+    Ok(replaced)
+}
+
 fn user_page() -> Option<vm::PhysAddr> {
     use vm::pageout::AllocClass::Normal;
     if let Some(pa) = alloc_pages_for(Order::ZERO, Normal) {
@@ -175,6 +191,7 @@ unsafe impl PageOps for KernelPages {
 
     fn free(&self, pfn: Pfn) {
         OBJECT_PAGES.add(-1, core::sync::atomic::Ordering::Relaxed);
+        super::mapped::freeing(pfn.addr());
         free_pages(pfn.addr(), Order::ZERO);
     }
 
@@ -505,11 +522,17 @@ impl Drop for Wired {
 /// that function in the kernel, which is what lets
 /// [`AddressSpace::with_current`] take the current space to be an
 /// [`AddressSpace`] without asking.
-pub(crate) fn install(space: Option<Arc<AddressSpace>>) -> Option<Arc<dyn sched::AddressSpace>> {
-    // SAFETY: the argument's type is the one concrete type there is.
-    // The borrows `with_current` lends end with its closure, and no
-    // caller of this is inside one (`exec`, a new thread's start, and
-    // the asynchronous I/O workers call it from their own top level).
+///
+/// # Safety
+///
+/// The caller is not inside [`AddressSpace::with_current`]'s closure (or
+/// any other borrow of the current space that the scheduler lent): the
+/// old space may be freed when the caller drops what this returns.
+pub(crate) unsafe fn install(
+    space: Option<Arc<AddressSpace>>,
+) -> Option<Arc<dyn sched::AddressSpace>> {
+    // SAFETY: the argument's type is the one concrete type there is; no
+    // borrow of the old space is live, by this function's contract.
     unsafe { sched::set_address_space(space.map(|s| s as Arc<dyn sched::AddressSpace>)) }
 }
 
@@ -716,7 +739,10 @@ impl AddressSpace {
             data: SpinLock::new((0, 0)),
         });
         let mut all = SPACES.lock();
-        if all.len() >= 64 && all.len().is_power_of_two() {
+        // (Test kernels do not prune: a dead entry there is a space that
+        // is ending, which `wait_for_ending` must see, and each one
+        // leaves the list itself.)
+        if cfg!(not(feature = "ktest")) && all.len() >= 64 && all.len().is_power_of_two() {
             all.retain(|w| w.strong_count() > 0);
         }
         all.push(Arc::downgrade(&space));
@@ -728,6 +754,20 @@ impl AddressSpace {
     /// [`Self::age_all`] expect.
     pub(crate) fn order_victims(victims: &mut [vm::object::Evicted]) {
         victims.sort_unstable_by_key(|v| (Arc::as_ptr(&v.object) as usize, v.index));
+    }
+
+    /// Test kernels: waits until no address space is between its last
+    /// reference and the end of its drop. Such a space is not in
+    /// [`Self::live_spaces`], so [`Self::revoke_all`] left its tables
+    /// alone (nothing runs on them again), and its entries are counted
+    /// out only as it drops; the count check at the free wants that done.
+    #[cfg(feature = "ktest")]
+    fn wait_for_ending(s: &Sleepable) {
+        // A sleep, not a yield: the thread that is dropping the space
+        // may have a lower priority than this one.
+        while SPACES.lock().iter().any(|w| w.strong_count() == 0) {
+            crate::time::sleep_ns(s, 1_000_000);
+        }
     }
 
     fn live_spaces() -> alloc::vec::Vec<Arc<Self>> {
@@ -752,7 +792,9 @@ impl AddressSpace {
                     .translate(&mut Frames, va)
                     .is_some_and(|t| t.pa == v.pfn.addr())
                 {
-                    tables.clear(&mut Frames, va, PAGE_SIZE, |_, _| {});
+                    tables.clear(&mut Frames, va, PAGE_SIZE, |va, pa| {
+                        super::mapped::remove(va.get(), pa);
+                    });
                     true
                 } else {
                     false
@@ -761,6 +803,8 @@ impl AddressSpace {
             // Flushed in `each_mapping` with the map locked, as `unmap`
             // does; the pages are not freed until every space has.
         }
+        #[cfg(feature = "ktest")]
+        Self::wait_for_ending(s);
     }
 
     /// Reads and clears the referenced bit of every mapping of `victims`'
@@ -1120,11 +1164,13 @@ impl AddressSpace {
             let in_page = (at % PAGE_SIZE) as usize;
             let n = (PAGE_BYTES - in_page).min(bytes.len() - done);
             let (map, r) = self.resolve(s, VirtAddr::new(at), Access::Write)?;
-            let replaced = self
-                .tables
-                .lock()
-                .set(&mut Frames, r.page, r.pfn.addr(), attrs(r.prot, r.attr))
-                .map_err(|_| FaultError::OutOfMemory)?;
+            let replaced = set_leaf(
+                &mut self.tables.lock(),
+                r.page,
+                r.pfn.addr(),
+                attrs(r.prot, r.attr),
+            )
+            .map_err(|_| FaultError::OutOfMemory)?;
             if replaced.is_some() {
                 self.flush(r.page, PAGE_SIZE);
             }
@@ -1160,7 +1206,10 @@ impl AddressSpace {
             let mut cleared = false;
             self.tables
                 .lock()
-                .clear(&mut Frames, range.start, len, |_, _| cleared = true);
+                .clear(&mut Frames, range.start, len, |va, pa| {
+                    super::mapped::remove(va.get(), pa);
+                    cleared = true;
+                });
             if cleared {
                 self.flush(range.start, len);
             }
@@ -1199,7 +1248,10 @@ impl AddressSpace {
         if prot == Prot::NONE {
             self.tables
                 .lock()
-                .clear(&mut Frames, range.start, len, |_, _| changed = true);
+                .clear(&mut Frames, range.start, len, |va, pa| {
+                    super::mapped::remove(va.get(), pa);
+                    changed = true;
+                });
         } else {
             self.tables.lock().protect(
                 &mut Frames,
@@ -1411,12 +1463,11 @@ impl AddressSpace {
         // page and its new neighbors in one batch.
         sync_code(&map, core::iter::once(&r).chain(near.iter()));
         let mut tables = self.tables.lock();
-        let replaced = tables
-            .set(&mut Frames, r.page, r.pfn.addr(), attrs(r.prot, r.attr))
+        let replaced = set_leaf(&mut tables, r.page, r.pfn.addr(), attrs(r.prot, r.attr))
             .map_err(|_| FaultError::OutOfMemory)?;
         for n in near {
             // Out of table memory: the page faults in later instead.
-            let _ = tables.set(&mut Frames, n.page, n.pfn.addr(), attrs(n.prot, n.attr));
+            let _ = set_leaf(&mut tables, n.page, n.pfn.addr(), attrs(n.prot, n.attr));
         }
         drop(tables);
         if replaced.is_some() {
@@ -1451,7 +1502,7 @@ impl AddressSpace {
         let mut tables = self.tables.lock();
         for n in run {
             // Out of table memory: the page faults in later instead.
-            let _ = tables.set(&mut Frames, n.page, n.pfn.addr(), attrs(n.prot, n.attr));
+            let _ = set_leaf(&mut tables, n.page, n.pfn.addr(), attrs(n.prot, n.attr));
         }
     }
 
@@ -1521,8 +1572,8 @@ impl AddressSpace {
             if write {
                 // The page may have been replaced by its copy: what is
                 // mapped there now must be it.
-                let replaced = self.tables.lock().set(
-                    &mut Frames,
+                let replaced = set_leaf(
+                    &mut self.tables.lock(),
                     r.page,
                     r.pfn.addr(),
                     attrs(r.prot, r.attr),
@@ -1678,12 +1729,27 @@ impl Drop for AddressSpace {
         // does), so no TLB holds its entries but under its ASID. The leaf
         // entries need no clearing: the tables holding them go, and the
         // pages they map belong to the map's objects.
+        #[cfg(feature = "ktest")]
+        {
+            // Test kernels count each one out (`mm::mapped`).
+            table.clear(&mut frames, VirtAddr::ZERO, USER_END, |va, pa| {
+                super::mapped::remove(va.get(), pa);
+            });
+        }
         table.free_tables(&mut frames, VirtAddr::ZERO, USER_END);
         pt::Memory::free_frame(&mut frames, table.root());
         #[cfg(target_arch = "aarch64")]
         free_asid(self.asid);
         // Its System V segments are detached (`shmexit`).
         crate::sysv::shm_exited(core::mem::take(self.sysv_shm.get_mut()));
+        // Test kernels: the page daemon, which cannot revoke the mappings
+        // of a space that is ending, waits for the entries to be counted
+        // out above (`wait_for_ending`).
+        #[cfg(feature = "ktest")]
+        {
+            let me: *const Self = self;
+            SPACES.lock().retain(|w| !core::ptr::eq(w.as_ptr(), me));
+        }
         // The map drops after this, freeing the pages no table maps now.
     }
 }

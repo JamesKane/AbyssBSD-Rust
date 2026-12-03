@@ -513,7 +513,8 @@ fn daemon(s: &Sleepable) {
             continue;
         }
         // Back in no process's space while idle.
-        drop(crate::mm::space::install(None));
+        // SAFETY: the worker's own loop, with no borrow of a space.
+        drop(unsafe { crate::mm::space::install(None) });
         crate::mm::space::unload();
         let seen = DAEMON_GEN.load(Ordering::Acquire);
         DAEMONS.lock().idle += 1;
@@ -574,7 +575,8 @@ fn schedule(job: &Arc<Job>) {
 
 /// Runs `job` in its process's address space.
 fn run(s: &Sleepable, job: &Arc<Job>) {
-    drop(crate::mm::space::install(Some(Arc::clone(&job.space))));
+    // SAFETY: called from the worker's loop, with no borrow of a space.
+    drop(unsafe { crate::mm::space::install(Some(Arc::clone(&job.space))) });
     match job.op {
         Op::Read | Op::Write => process_rw(s, job),
         Op::Sync => {
@@ -868,7 +870,8 @@ fn soaio_loop(s: &Sleepable) {
         if did {
             continue;
         }
-        drop(crate::mm::space::install(None));
+        // SAFETY: the worker's own loop, with no borrow of a space.
+        drop(unsafe { crate::mm::space::install(None) });
         crate::mm::space::unload();
         let seen = SOAIO_GEN.load(Ordering::Acquire);
         SOAIO.lock().1 += 1;
@@ -939,7 +942,8 @@ fn process_side(s: &Sleepable, sa: &Arc<SockAio>, side: Side) {
 /// `soaio_process_job`: one transfer without blocking; a request a
 /// blocking socket could not finish goes back to the head of its queue.
 fn socket_job(s: &Sleepable, sa: &Arc<SockAio>, side: Side, job: &Arc<Job>, f: &Arc<File>) {
-    drop(crate::mm::space::install(Some(Arc::clone(&job.space))));
+    // SAFETY: called from the worker's loop, with no borrow of a space.
+    drop(unsafe { crate::mm::space::install(Some(Arc::clone(&job.space))) });
     let Some(mut io) = job.io.lock().take() else {
         complete(job, -1, Some(Errno::EINVAL));
         return;

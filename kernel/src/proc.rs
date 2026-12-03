@@ -2074,7 +2074,9 @@ impl Process {
         crate::umtx::exec(s, &me);
         // No way back from here.
         let old = self.replace_space(Arc::clone(&space));
-        crate::mm::space::install(Some(space));
+        // SAFETY: `exec` works on the new space by its `Arc` and holds
+        // the old one in `old`; it is in no borrow of the current space.
+        unsafe { crate::mm::space::install(Some(space)) };
         if self.vforked.load(Ordering::Acquire) {
             // The old space is the parent's. A child that asked to be
             // traced takes its signals to the debugger from now on
@@ -2542,7 +2544,10 @@ impl Process {
         let vforked = self.vforked.load(Ordering::Acquire);
         // This CPU lets go of the space too (others it ran on hold it
         // until they load another).
-        crate::mm::space::install(None);
+        // SAFETY: the exiting thread's last steps, in no borrow of the
+        // space (the process holds its own reference until it is reaped
+        // or replaced).
+        unsafe { crate::mm::space::install(None) };
         space::unload();
         // The process keeps an empty space; the old one goes now. Dropping
         // its last reference frees the tables and pages at once; if some
@@ -3162,7 +3167,8 @@ fn enter(s: &Sleepable, arg: usize) -> ! {
         let start = unsafe { alloc::boxed::Box::from_raw(arg as *mut Start) };
         *start
     };
-    crate::mm::space::install(Some(thread.process().space()));
+    // SAFETY: a new thread's first step: it has borrowed nothing yet.
+    unsafe { crate::mm::space::install(Some(thread.process().space())) };
     // Signals posted from here on interrupt the thread; ones posted before,
     // and a stop or single-threading under way, are looked at below.
     thread.set_sched(Some(sched::current_thread()));

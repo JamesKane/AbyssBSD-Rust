@@ -54,8 +54,9 @@ pub(crate) fn record_gave_up(cc: u32, command: u16) {
 }
 
 /// The controller's configuration register and the function's PCI
-/// command register as the last failed attach left them, read back from
-/// the hardware; `None` if no attach failed since [`fail_next_attach`].
+/// command register as the driver last left a controller it turned off
+/// (a failed attach, or a stop), read back from the hardware; `None` if
+/// it turned none off since [`fail_next_attach`].
 pub fn gave_up() -> Option<(u32, u16)> {
     let v = GAVE_UP.load(Ordering::Relaxed);
     (v >> 63 != 0).then_some((v as u32, (v >> 32) as u16))

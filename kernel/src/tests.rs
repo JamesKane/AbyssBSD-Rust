@@ -116,6 +116,7 @@ pub(crate) fn run(_s: &sched::Sleepable) -> ! {
             .any(|p| !p.is_empty() && name.starts_with(p))
     };
     let keep = |name: &str| !under(skip, name) && (only.is_empty() || under(only, name));
+    crate::mm::mapped::start();
     let _ = ktest::run_selected(&mut crate::console::Writer, Some(&clock), &keep);
     crate::panic::EXPECT_FATAL_TRAP.store(true, Ordering::Relaxed);
     kprintln!("ktest: taking a deliberate fatal page fault on the stack guard page");
@@ -5652,11 +5653,13 @@ mod user_memory {
     }
 
     fn enter(space: &Arc<AddressSpace>) {
-        crate::mm::space::install(Some(Arc::clone(space)));
+        // SAFETY: a test's own steps, outside any borrow of a space.
+        unsafe { crate::mm::space::install(Some(Arc::clone(space))) };
     }
 
     fn leave() {
-        crate::mm::space::install(None);
+        // SAFETY: as `enter`.
+        unsafe { crate::mm::space::install(None) };
         space::unload();
     }
 

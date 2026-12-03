@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* sendrace: the pages `sendfile` lends to a socket, and the pages the page cache copies from
  * and to, are changed underneath at the same time: by `pwrite`, by stores through a shared
- * mapping, and (a second file) by truncation while it is read, written and mapped. The kernel
+ * mapping, and (a second file) by truncation while it is read, written, mapped and sent. The kernel
  * must come through it, every byte a receiver sees must be one that the file held at that
  * offset at some time (one of the two patterns), and the counts must add up.
  * The parties are processes that share the files, the mapping and the counters. */
@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -21,17 +22,19 @@
 
 #define SIZE (2u << 20)
 #define ROUNDS 24
+#define N 6
 
-static int fd, tfd, sv[2];
+static int fd, tfd, sv[2], sv2[2];
 static unsigned char *map;
 static struct shared {
 	atomic_int done;
-	atomic_ullong sent, got, bad;
+	atomic_ullong sent, got, bad, cut_sent;
 } *sh;
 #define done (sh->done)
 #define sent (sh->sent)
 #define got (sh->got)
 #define bad (sh->bad)
+#define cut_sent (sh->cut_sent)
 
 static unsigned char a_at(size_t o) { return (unsigned char)(o % 251); }
 static unsigned char b_at(size_t o) { return (unsigned char)(a_at(o) ^ 0xff); }
@@ -80,8 +83,17 @@ static void *receiver(void *arg) {
 	return NULL;
 }
 
+/* Takes what the sender sends of the second file, whatever it is. */
+static void *drain(void *arg) {
+	static unsigned char buf[65536];
+	(void)arg;
+	while (read(sv2[1], buf, sizeof buf) > 0)
+		;
+	return NULL;
+}
+
 static sigjmp_buf past_end;
-static int in_touch;
+static volatile sig_atomic_t in_touch;
 static void bus(int sig) { (void)sig; if (in_touch) siglongjmp(past_end, 1); _exit(9); }
 
 /* The second file: cut to nothing and grown again while it is written, read, and touched
@@ -115,8 +127,8 @@ static void *toucher(void *arg) {
 int main(void) {
 	char path[] = "/tmp/sendrace.XXXXXX", tpath[] = "/tmp/sendrace.XXXXXX";
 	static unsigned char buf[65536];
-	void *(*party[5])(void *) = { receiver, writer, storer, cutter, toucher };
-	pid_t pid[5];
+	void *(*party[N])(void *) = { receiver, drain, writer, storer, cutter, toucher };
+	pid_t pid[N];
 	struct sigaction sa;
 
 	memset(&sa, 0, sizeof sa);
@@ -132,18 +144,30 @@ int main(void) {
 	}
 	map = mmap(NULL, SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	if (map == MAP_FAILED) { perror("mmap"); return 1; }
-	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) { perror("socketpair"); return 1; }
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, sv2) != 0) {
+		perror("socketpair");
+		return 1;
+	}
+	/* A receiver that died is an error from sendfile, not a signal. */
+	signal(SIGPIPE, SIG_IGN);
 	sh = mmap(NULL, sizeof *sh, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED, -1, 0);
 	if (sh == MAP_FAILED) { perror("mmap"); return 1; }
-	for (int i = 0; i < 5; i++) {
-		if ((pid[i] = fork()) < 0) { perror("fork"); return 1; }
+	for (int i = 0; i < N; i++) {
+		if ((pid[i] = fork()) < 0) { perror("fork"); done = 1; return 1; }
 		if (pid[i] == 0) {
+			/* Each keeps only its own end, so that a party that dies is seen; and
+			 * none outlives a parent that was killed. */
+			alarm(600);
 			close(sv[0]);
+			close(sv2[0]);
+			if (i != 0) close(sv[1]);
+			if (i != 1) close(sv2[1]);
 			party[i](NULL);
 			_exit(0);
 		}
 	}
 	close(sv[1]);
+	close(sv2[1]);
 	for (int r = 0; r < ROUNDS; r++) {
 		off_t off = 0;
 		while (off < (off_t)SIZE) {
@@ -155,15 +179,26 @@ int main(void) {
 			}
 			off += n;
 			sent += (unsigned long long)n;
+			/* And the file that is being cut, for as much as is there. */
+			if ((off & 0x3ffff) == 0) {
+				off_t m = 0;
+				/* Short, or nothing, when the cut came first; never an error. */
+				if (sendfile(tfd, sv2[0], 0, 1 << 18, NULL, &m, 0) != 0 && errno != EINTR && errno != EAGAIN) {
+					perror("sendfile of the file being cut");
+					bad++;
+				}
+				cut_sent += (unsigned long long)m;
+			}
 		}
 	}
 	done = 1;
 	close(sv[0]);
-	for (int i = 0; i < 5; i++) {
+	close(sv2[0]);
+	for (int i = 0; i < N; i++) {
 		int st;
 		if (waitpid(pid[i], &st, 0) != pid[i] || !WIFEXITED(st) || WEXITSTATUS(st) != 0) bad++;
 	}
-	if (bad || sent != got || sent != (unsigned long long)ROUNDS * SIZE) {
+	if (bad || sent != got || sent != (unsigned long long)ROUNDS * SIZE || cut_sent == 0) {
 		printf("sendrace: sent %llu, received %llu, %llu wrong\n", (unsigned long long)sent,
 		    (unsigned long long)got, (unsigned long long)bad);
 		return 1;
@@ -177,6 +212,7 @@ int main(void) {
 				return 1;
 			}
 	}
-	printf("sendrace: ok (%llu bytes)\n", (unsigned long long)sent);
+	printf("sendrace: ok (%llu bytes, and %llu of the file being cut)\n", (unsigned long long)sent,
+	    (unsigned long long)cut_sent);
 	return 0;
 }

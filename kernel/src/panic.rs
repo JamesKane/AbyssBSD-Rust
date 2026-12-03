@@ -10,6 +10,8 @@ use crate::arch;
 use crate::symbols::Symbolized;
 
 static PANICKING: AtomicBool = AtomicBool::new(false);
+/// The CPU that panicked first.
+static PANIC_CPU: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
 
 /// `kern.panic_reboot_wait_time`: seconds from a panic's report to the
 /// reboot; 0 reboots at once, -1 never (FreeBSD's `PANIC_REBOOT_WAIT_TIME`
@@ -36,6 +38,14 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     arch::cpu::disable_interrupts();
     // A panic inside an NMI's report is a panic: it may force the lock.
     NMI_REPORT[hal::cpu_id().index()].store(false, Ordering::Relaxed);
+    // The first to panic names itself; one that panics in the same
+    // moment leaves the name alone.
+    let _ = PANIC_CPU.compare_exchange(
+        u32::MAX,
+        hal::cpu_id().0,
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    );
     if PANICKING.swap(true, Ordering::Relaxed) {
         out!("\nnested panic: {info}\n");
         arch::cpu::halt_forever();
@@ -81,6 +91,14 @@ pub(crate) fn spin_stuck(lock: usize, since: &mut u64) {
 pub(crate) fn fatal_trap(report: &arch::TrapReport) -> ! {
     arch::cpu::disable_interrupts();
     NMI_REPORT[hal::cpu_id().index()].store(false, Ordering::Relaxed);
+    // The first to panic names itself; one that panics in the same
+    // moment leaves the name alone.
+    let _ = PANIC_CPU.compare_exchange(
+        u32::MAX,
+        hal::cpu_id().0,
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    );
     if PANICKING.swap(true, Ordering::Relaxed) {
         out!("\nfatal trap while panicking:\n{report}");
         arch::cpu::halt_forever();
@@ -119,6 +137,11 @@ pub(crate) fn nmi(report: &arch::TrapReport) {
         .is_ok()
     {
         TEST_NMIS.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    // During a panic only the panicking CPU reports: another CPU's report
+    // would print through the console's lock while the panic forces it.
+    if PANICKING.load(Ordering::Relaxed) && PANIC_CPU.load(Ordering::Relaxed) != hal::cpu_id().0 {
         return;
     }
     // One CPU's report at a time: an NMI sent to all of them lands at
@@ -165,6 +188,11 @@ fn nmi_report(report: &arch::TrapReport) {
     if hal::cpu_id().0 == 0 {
         crate::mm::pageout::debug_state();
         crate::mm::zone_report();
+        // The NMI may have landed inside a look at a lock's owner, which
+        // a thread's last reference waits for when it is dropped: then no
+        // reference taken here (a thread's, or a process's, which owns
+        // its threads') is dropped; they are leaked.
+        let in_section = sched::in_lock_owner_section();
         for p in crate::proc::all() {
             p.each_thread(|ut| {
                 if let Some(t) = ut.sched() {
@@ -178,9 +206,15 @@ fn nmi_report(report: &arch::TrapReport) {
                         r.wmesg,
                         r.wchan
                     );
+                    if in_section {
+                        core::mem::forget(t);
+                    }
                 }
                 true
             });
+            if in_section {
+                core::mem::forget(p);
+            }
         }
     }
 }

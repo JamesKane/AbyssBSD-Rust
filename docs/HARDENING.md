@@ -147,14 +147,27 @@ off); with the fix taken out it fails with `CC 0x460001`. `ptrace`'s second muta
 to a stopped thread's trap frame, open after the second review, is gone (the frame is copied
 out and back through the pointer).
 
-What stays open is where an interface is unsound by Rust's rules for references and no memory
-error follows:
+The fourth review read the third pass's fixes and additions: 4 defects, all in test code (two
+in the first form of the mapping check below, two in the race test's handling of a party that
+dies), and three unsound items, closed: an NMI's report that lands inside a look at a lock's
+owner no longer drops what may be a thread's last reference; an NMI on a CPU that did not panic
+prints nothing once a panic has begun; `mm::space::install` is an `unsafe fn` with its rule as
+the contract. A fifth review read what those fixes changed: three more faults in the
+test-kernel check (false alarms, each closed) and two in the NMI report (it could still drop
+a last reference in two narrow cases; closed).
+
+What stays open is where an interface is unsound by Rust's rules for references. Each has a
+test that would fail if a memory error followed:
 
 | Open | What shows it is not a memory error |
 |---|---|
-| `sendfile` and the page cache's `PageOps::access` lend a slice over a page that a write, or a store through a shared mapping, can change meanwhile | The page is held, so the slice is always mapped memory of the right size; a changed byte is a byte the file held. FreeBSD lends the page the same way. `tests/user/sendrace.c` races `sendfile` with `pwrite`, stores through a shared mapping and `msync`, and a second file's truncation with reads, writes and mapped touches: 48 MiB sent, every byte one the file held, on both architectures and on stock FreeBSD 15.1 |
-| `Object::free_range` and `Evicted::free` rest on the rule that no page table maps the pages | Every caller unmaps first (read at each, UNSAFE-REVIEW.md); the same test's truncation under a mapping, and kyua's `sys/vm` (23 of FreeBSD's 24 passes; the other, `mlock__superpage_fault`, is skipped for want of user superpages) |
-| A leaked `sched::Current` lends a `&'static Thread` | No code leaks one (none is passed to `mem::forget`, `ManuallyDrop` or `Box::leak`) |
+| `sendfile` and the page cache's `PageOps::access` lend a slice over a page that a write, or a store through a shared mapping, can change meanwhile | The page is held, so the slice is always mapped memory of the right size; a changed byte is a byte the file held. FreeBSD lends the page the same way. `tests/user/sendrace.c` races `sendfile` with `pwrite`, stores through a shared mapping and `msync`, and a second file's truncation with reads, writes, mapped touches and `sendfile`: 48 MiB sent, every byte one the file held, on both architectures and on stock FreeBSD 15.1 |
+| `Object::free_range`, `Evicted::free` and every other way an object frees a page rest on the rule that no page table maps it | Checked in every test kernel (`mm::mapped`): each frame has a count of the user page-table entries that map it, kept where an entry is written, replaced or removed and where an address space ends, and an object's page freed with a count is a panic. All kernel tests and user test programs pass under it on both architectures; with the unmap's clearing of the tables taken out it stops at once (`frame 0x83aa000 is freed while 1 user page-table entries map it`) |
+| A leaked `sched::Current` lends a `&'static Thread` | A policy rule (`cargo xtask check`): outside the scheduler no line names the type or hands `sched::current()` to something that keeps or leaks it. A check of the idioms, not a proof |
+
+Not done, because the Orange Pi is not to be touched: `panthor`'s detach on the board (the
+fix was read by two reviews and has no test off the board), and a new reading of the board's
+`sysctl`s (the capture of 2026-11-09 is what §3 has).
 
 ### Seen before P11.5
 

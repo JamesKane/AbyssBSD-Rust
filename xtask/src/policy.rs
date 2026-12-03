@@ -53,6 +53,7 @@ pub(crate) fn check() -> Result<()> {
     }
     violations.extend(crate::abicheck::unchecked(&sources));
     violations.extend(vendor_violations(&sources));
+    violations.extend(current_violations(&sources));
     violations.extend(crate::unsafereview::check()?);
     if violations.is_empty() {
         println!("policy: ok");
@@ -63,6 +64,48 @@ pub(crate) fn check() -> Result<()> {
         }
         Err(format!("{} policy violation(s)", violations.len()).into())
     }
+}
+
+/// `sched::Current` lends the running thread for as long as the value
+/// lives, and a leaked one would lend it for ever (docs/HARDENING.md §5).
+/// Outside the scheduler no line names the type by its path (so no field
+/// or static is declared to hold one), and none hands `sched::current()`
+/// straight to something that keeps or leaks it. A check of the idioms,
+/// not a proof: a value bound first and kept on a later line passes.
+fn current_violations(sources: &[(String, String)]) -> Vec<String> {
+    const KEEPERS: &[&str] = &[
+        "leak(",
+        "forget(",
+        "ManuallyDrop::new(",
+        "Box::new(",
+        "Arc::new(",
+        ".push(",
+    ];
+    let mut out = Vec::new();
+    for (path, text) in sources {
+        if path.starts_with("sys/sched/src/") || path.starts_with("xtask/") {
+            continue;
+        }
+        for (n, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            if code.contains("sched::Current") {
+                out.push(format!(
+                    "{path}:{}: names `sched::Current` (it must not be stored)",
+                    n + 1
+                ));
+            }
+            // The handle itself, not something read from it.
+            if let Some(at) = code.find("sched::current())")
+                && KEEPERS.iter().any(|k| code[..at].trim_end().ends_with(k))
+            {
+                out.push(format!(
+                    "{path}:{}: `sched::current()` is kept or leaked (take `sched::current_thread()`)",
+                    n + 1
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// The crates that must name no vendor (ADR-0020): platform knowledge
@@ -282,5 +325,57 @@ mod tests {
                  [target.'cfg(unix)'.build-dependencies]\ncc = { version = \"1\" }\n";
         let v = dependency_violations(m);
         assert_eq!(v.len(), 3, "{v:?}");
+    }
+}
+
+#[cfg(test)]
+mod current_tests {
+    use super::current_violations;
+
+    fn check(path: &str, text: &str) -> usize {
+        current_violations(&[(path.to_string(), text.to_string())]).len()
+    }
+
+    #[test]
+    fn the_current_thread_handle_is_not_kept() {
+        assert_eq!(
+            check("kernel/src/a.rs", "let t = sched::current();\nt.name();\n"),
+            0
+        );
+        assert_eq!(
+            check("kernel/src/a.rs", "struct S { t: sched::Current }\n"),
+            1
+        );
+        assert_eq!(
+            check(
+                "kernel/src/a.rs",
+                "Box::leak(Box::new(sched::current()));\n"
+            ),
+            1
+        );
+        assert_eq!(
+            check("kernel/src/a.rs", "core::mem::forget(sched::current());\n"),
+            1
+        );
+        assert_eq!(check("kernel/src/a.rs", "v.push(sched::current());\n"), 1);
+        assert_eq!(
+            check("kernel/src/a.rs", "v.push(sched::current().tid());\n"),
+            0
+        );
+        assert_eq!(
+            check("kernel/src/a.rs", "ManuallyDrop::new(sched::current());\n"),
+            1
+        );
+        assert_eq!(
+            check("kernel/src/a.rs", "// Box::new(sched::current())\n"),
+            0
+        );
+        assert_eq!(
+            check(
+                "sys/sched/src/lib.rs",
+                "pub struct Current(sched::Current);\n"
+            ),
+            0
+        );
     }
 }

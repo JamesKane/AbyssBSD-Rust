@@ -20,12 +20,16 @@ what its `unsafe` code relies on and what the review found.
 - **The second review** (the last section of this file) read the 64 files whose `unsafe` code the
   fixes changed: 3 more BUG, 6 UNSOUND, 10 COMMENT, resolved the same way. The fixes for those
   (in `epoch.rs`, `ptrace.rs`, `thread.rs`, `console.rs`, `fixup.rs`, `time.rs`, `lock/mod.rs`)
-  were then read by a third review (the last section): 5 more BUG, 3 UNSOUND, 8 COMMENT.
-- **Open after all three** (each with its reason at the finding, and what shows it in
-  HARDENING.md §5; none is a memory error that today's code can reach): `sendfile` and the page cache's `PageOps::access` lend slices over pages that
-  user programs or a file write can change meanwhile; `Object::free_range` and `Evicted::free`
-  rest on the rule that no page table maps the pages; a leaked `sched::Current` lends a
-  `&'static Thread`. Each needs a change of an interface across crates.
+  were then read by a third review: 5 more BUG, 3 UNSOUND, 8 COMMENT; and its fixes by a
+  fourth: 4 BUG (all in test code), 3 UNSOUND, 14 COMMENT; and those by a fifth (the last
+  section): 1 BUG and 2 UNSOUND in the test-kernel check, 2 UNSOUND in the NMI report. The
+  fifth review's fixes, a few lines each, are tested and were read by the lead alone.
+- **Open after all five** (each with its reason at the finding, and the test that covers it
+  in HARDENING.md §5; none is a memory error that today's code can reach): `sendfile` and the
+  page cache's `PageOps::access` lend slices over pages that user programs or a file write can
+  change meanwhile (the race test); the rule that an object frees no page a page table maps
+  (counted and checked in test kernels); a leaked `sched::Current` (a policy rule). Each needs
+  a change of an interface across crates to close in the types.
 - **What a review is not:** the reviewers read; they did not run Miri or a model checker, and
   the largest files with few sites were read around each site, not from top to bottom (each
   group's notes said which; they are kept with the session's working files, not here).
@@ -2581,12 +2585,11 @@ wrote sections for the files that had none. A section below adds to the file's s
 
 ## The third review: the lead's own fixes
 
-A further review agent read the fixes the lead had written alone (the lock-owner epoch, the
+A third review agent read the fixes the lead had written alone (the lock-owner epoch, the
 guarded access to a stopped thread's registers, the trap frame accessor, the console lock in an
 NMI's report, the execute probe, the timer assertion, the address-space setter, `nvme`'s failed
 attach, `panthor`'s register window, and the smaller ones), item by item, on 2026-12-02. It found
-five more defects, fixed below; the fixes for those are small and were tested, and stand
-unreviewed.
+five more defects, fixed below; the fourth review read those fixes.
 
 Read-only review of the working tree (diff base 46646038). Nothing was built or run.
 BUG = can go wrong with today's callers. UNSOUND = a safe interface or a SAFETY claim that
@@ -2817,3 +2820,488 @@ UNSOUND:
 3. drivers/block/nvme/src/lib.rs:2045: `stop` (detach, failed `start`) frees DMA memory after `CC = 0` with no wait for not-ready and bus mastering on.
 
 Sound: items 3, 5, 6, 9 (4 of 10); item 10 has a comment finding only.
+
+## The fourth review: the third pass's fixes and the new checks
+
+A fourth review agent read the fixes for the third review's findings, and what the third pass
+added (the count of user mappings per frame that test kernels keep, the policy rule for
+`sched::Current`, `tests/user/sendrace.c`), on 2026-12-02: 4 BUG (two in the test-kernel check
+as it first stood, two in the race test's handling of a party that dies), 3 UNSOUND, 14 COMMENT.
+
+Read-only review of the working tree (`git diff d2842718`, committed or not). Nothing was built
+or run. BUG = can go wrong with today's callers. UNSOUND = a safe interface or a SAFETY claim
+that does not hold, with no caller found that trips it today (or only a diagnostic path).
+COMMENT = text that is wrong, or a weakness that is not a defect of the kernel.
+
+#### 1. sys/sched/src/thread.rs `OwnersSection`, `Thread::drop`; lock/mutex.rs `lock_slow`, `propagate`; lock/rw.rs `writer_running`
+- Verdict: findings (the masking itself is sound; one hole left, in NMI context)
+- Findings:
+  - UNSOUND sys/sched/src/thread.rs:366 (with kernel/src/panic.rs:170): NMI context is still a
+    hole. Masking interrupts does not keep an NMI out of a section, and the NMI report on CPU 0
+    takes and drops `Arc<Thread>` clones (`ut.sched()` for every thread of every process). If
+    the NMI landed inside an `OwnersSection` on CPU 0 and one of those clones is the last
+    reference (the thread exited and was reaped while the report ran), `Thread::drop` spins in
+    `OWNERS.synchronize` on its own CPU's slot for ever, inside the NMI. Operator-injected NMIs
+    only, and the same report already takes `inner` (`t.report()`) and the process list's locks
+    in NMI context, which can hang it sooner. Fix: the report must not hold thread references
+    (read through the process's thread list without cloning, or skip the thread list when
+    `OWNERS`' own slot is in a section), or say in the comment that NMI context is excluded.
+    - Resolution: fixed (the NMI report leaks a thread reference it took when the NMI landed inside a look at a lock's owner, `sched::in_lock_owner_section`).
+  - COMMENT sys/sched/src/lock/epoch.rs:86: `synchronize` still says "Thread context only (it
+    sleeps)"; `Thread::drop` now calls it from any context with `hal::spin_hint`, and its own
+    comment says so. One of the two is wrong.
+    - Resolution: comment corrected.
+  - COMMENT sys/sched/src/thread.rs:365-369: the comment speaks only of the spin. A `Thread`
+    dropped in a handler also drops its fields there: the FPU area (heap free) and, for a user
+    thread that left by `thread_exit` (which never calls `install(None)`), its `space`
+    reference. That is no worse than `load_space`'s `drop(loaded)` inside a switch, and exit
+    and exec empty a shared space first (`old.clear(s)`), but it is what "any context" now
+    covers and it is not said. The lock list should also name the run queue's lock:
+    `propagate` takes it inside the section (`set_priority_locked`), so a last reference must
+    not go with a run-queue lock held either (none does today).
+    - Resolution: comment corrected.
+  - Checked and sound: `enter` masks first, then enters (the inner `irq::disable`/`restore` of
+    `Epoch::enter` leaves the mask); `drop` ends the section first, then restores: the other
+    order would reopen the window. The `PreemptGuard` inside the section drops with interrupts
+    masked; no preemption can be owed then (nothing in the three sections sets the owed flag,
+    and no interrupt arrives). `lock_slow` and `writer_running` are two loads. `propagate` has
+    one caller, `block`, which already ran it with interrupts masked and the waiter spin lock
+    held, so nothing in it is newly masked: its thread locks and run-queue lock are spin locks,
+    `kick` is `wake_idle` or one IPI sent without waiting for an answer (xAPIC waits only for
+    its own send-pending bit). No `Arc<Thread>` is dropped inside any section. No holder of a
+    thread's `inner` or of a run-queue lock drops a `Thread`: `make_runnable`'s early return
+    drops `inner` before `t` (declaration order), its normal path drops `inner` explicitly
+    first; `set_priority_locked` moves the reference it takes off the queue back on; the
+    wait queue's wakes pop under the queue lock and call `make_runnable` after it; `reap` drops
+    with no lock. No cycle found through a handler that synchronizes while holding a driver or
+    wait-queue lock: a section waits only for `inner` and run-queue locks, whose holders take
+    nothing else.
+
+#### 2. sys/sched/src/thread.rs `while_asleep` (accepts `Runnable` with `on_cpu` false)
+- Verdict: sound
+- Findings: none. The switch (sys/sched/src/lib.rs:1305-1319) does, for the incoming thread:
+  wait for `on_cpu` clear, `on_cpu.store(true)`, then at once `next.inner.lock()` (state,
+  `pct`, `cpu`, `since`), and only after that block: the outgoing thread's `fpu::switch_out`
+  and thread pointers, `hal::switch`, and on the incoming side `finish_switch` -> `load_space`
+  (reads `tls`) and `fpu::switch_in` (reads the area). Nothing of `next` is read between the
+  store and the lock. So if `while_asleep` holds `inner` and read `on_cpu` false, a CPU that
+  then claims the thread stops at `inner.lock()` until the closure is done; if the store came
+  first, `while_asleep` returns `None`. A thread requeued by its own CPU is `Runnable` with
+  `on_cpu` true until `finish_switch` clears it, which is after its registers and thread
+  pointers were saved (`None` until then). The same-thread case (`pick_next` returns the
+  current thread) keeps `on_cpu` true throughout (`None`). `steal` and `tick` use `try_lock`
+  on `inner` and skip the thread. The new doc comment is accurate.
+
+#### 3. kernel/src/ptrace.rs `parked`, `user_tls`, `with_frame`
+- Verdict: sound (comment findings)
+- Findings:
+  - COMMENT kernel/src/ptrace.rs:1454, 1458, 1466-1469, 1490, 1494, 1930-1931, 1939: `parked`'s
+    doc and six SAFETY comments still say the thread "is asleep" or "is held asleep"; the
+    condition is now "off every CPU, asleep or queued". The argument they make (not loaded or
+    saved while `inner` is held) holds for both.
+    - Resolution: comment corrected.
+  - COMMENT kernel/src/ptrace.rs:1515-1519: with `Runnable` accepted, a failure of `parked` does
+    mean the thread ran on a CPU through all 100,000 tries, so "let go or killed" is right for
+    a stopped thread; the function still answers a success with base 0 in that case and when
+    `sched()` is `None` (`PT_GETFSBASE` returns 0 with no error). Acceptable as said; it is a
+    choice, not an invariant.
+    - Resolution: left as it reads: a choice, as the finding says.
+  - Checked: `with_frame` copies out, runs the closure on the copy, writes the whole frame
+    back. Every caller is a request on a stopped thread or the caller itself (`read_regs`:
+    ptrace.rs:910, 1579; the dump's threads are parked), so a read-only request's write-back
+    meets no writer; the one way a stopped thread runs under a request (SIGKILL) ends in exit
+    and never returns through the frame. For the caller's own frame the sequence is
+    single-threaded. A closure that fails half way (`set_regs` returning `EINVAL`) has its
+    partial changes written back, as the in-place version had.
+
+#### 4. kernel/src/panic.rs `NMI_REPORT` cleared in `panic` and `fatal_trap`; kernel/src/console.rs `print_panic`
+- Verdict: findings (the fix for the silent panic is right; review 3's UNSOUND is documented, not fixed)
+- Findings:
+  - UNSOUND kernel/src/console.rs:974: unchanged in substance. The SAFETY comment now lists the
+    case as "not covered" instead of removing it: a stopped CPU (`on_call_ipi` ->
+    `halt_forever`, interrupts masked) is woken by an NMI, `panic::nmi` runs its report, takes
+    `CONSOLE` properly by `try_lock`, and the panicking CPU's next `out!` finds it held and
+    forces: two CPUs write `Sinks` through `&mut` at once. Needs an NMI injected during a
+    panic's printing. A two-line fix exists: `panic::nmi` returns at once when
+    `smp::stopping()` and this CPU is not the one that panicked (a stopped CPU has nothing to
+    report that the panic does not), or `print_panic` waits (bounded) while any other CPU's
+    `NMI_REPORT` is set before it forces.
+    - Resolution: fixed (an NMI on a CPU that did not panic prints nothing once a panic has begun; what is left is a report already being printed when the panic begins, which the wait for the other CPUs covers as it covers any CPU that does not stop).
+  - Checked and sound: a panic or fatal trap inside an NMI's report clears this CPU's flag
+    first, so its `out!` lines take `stopping() && !in_nmi_report()`, `try_lock` fails if this
+    CPU holds the lock, and it forces: it prints. The CPU never returns to the report, so the
+    flag is not needed again; `PRINTING` stays set and later NMIs on other CPUs spin, as good
+    as stopped. Nested branch (`PANICKING` already set): one line, forced, then halt, which is
+    the "second CPU that panics" case the comment names. Faults inside the backtrace walk go
+    through fault probes, not `fatal_trap`, so the flag is not cleared under a live report.
+    `Relaxed` on a per-CPU flag written only by its CPU is enough.
+
+#### 5. drivers/block/nvme/src/lib.rs `give_up`, `attach`, `stop`; fault.rs; kernel/src/devctl.rs test
+- Verdict: sound (comment findings)
+- Findings:
+  - COMMENT drivers/block/nvme/src/lib.rs:1676, 1682, 1685, 1693: the exits before the enable
+    leave bus mastering on (attach turned it on at 1666) and, for the first three, the
+    controller as firmware left it (possibly enabled, with firmware's queue addresses, memory
+    that is free RAM after `ExitBootServices`). An idle controller does no DMA, so this is
+    hardening only: `child.set_bus_master(false)` on those returns, or turn it on after the
+    reset at 1693.
+    - Resolution: fixed (those exits turn bus mastering off too).
+  - COMMENT drivers/block/nvme/src/fault.rs:49-62: `give_up` now runs at every `stop` and records
+    there too, so `gave_up()`'s doc ("as the last failed attach left them") is no longer what
+    it holds; the test is safe only because `fail_next_attach` zeroes it after the detach.
+    - Resolution: comment corrected.
+  - COMMENT kernel/src/devctl.rs:510-513: the driver has no way to refuse a detach (no quiesce),
+    so "nvme0 is in use and does not detach" can come only from the bus, and the test detaches
+    nvme0 whatever is open or mounted on it. Confirm no ktest that runs earlier leaves a file
+    system on `nda0` mounted (later cases look `nda0` and `nvme0` up by name again, which is
+    fine). Both skips ("no nvme0", "in use") pass silently.
+    - Resolution: noted; the skip stays for a driver that learns to refuse.
+  - Checked: every exit of `attach` after `CC.EN` goes through `failed` (the ready wait, the
+    injected fault, the identify page, identify, `cx.irq(0)`, each queue's rings, queue
+    creation, the PRP lists, the admin PRP list); `failed` runs before the locals drop. Attach
+    turns bus mastering on itself (1666), so a reattach after `stop` works. `stop`: watchdog
+    joined, CAM and nodes and disks gone, in-flight waited for, the shutdown notification and
+    its wait while the controller is still enabled and mastering, then `give_up` (mask,
+    `CC = 0`, wait at most 1 s, bus mastering off), then what is left ended with `Gone`.
+    Nothing after `give_up` needs the controller or bus mastering: the completions are from
+    memory, MSI-X release and handler removal are configuration writes, a handler that still
+    runs reads registers (memory decoding stays on) and rings that live until the instance
+    drops. A user reset still in flight holds its own `Arc<Controller>` and can only re-enable
+    a controller that cannot master. The test cannot pass vacuously on the injected exit:
+    `GAVE_UP` is zeroed after the detach's `stop`, and only the failed attach's `give_up` sets
+    it before the asserts; if the fault is not consumed there, the `expect` or the last
+    `assert_eq!(.., Attached)` fails the run, so a passing run leaves the fault disarmed and
+    nvme0 attached.
+
+#### 6. sys/sched/src/lib.rs `set_address_space` contract; kernel/src/mm/space.rs `install`
+- Verdict: findings
+- Findings:
+  - UNSOUND kernel/src/mm/space.rs:508-513: `install` is still a safe function whose `unsafe`
+    block is justified by a claim about all of its callers, and `AddressSpace::with_current`
+    is safe: `AddressSpace::with_current(|a| { drop(install(None)); a.size(s) })` is still safe
+    code that uses a freed space. The contract text added to `set_address_space` is right; the
+    obligation was not passed up. Fix as review 3 said: make `install` `unsafe` with the rule
+    (seven call sites), or count `with_current` borrows per thread in debug builds and assert
+    zero in `install`.
+    - Resolution: fixed (`install` is an `unsafe fn` with the rule as its contract; each of its nine calls says why it holds).
+  - COMMENT kernel/src/mm/space.rs:510-512: the list of callers is incomplete. Callers found:
+    kernel/src/proc.rs:2077 (exec), 3165 (a new thread's start), kernel/src/aio.rs:516, 577,
+    871, 942 (the workers), and, not named, kernel/src/proc.rs:2545 (`Process::exit`) and
+    kernel/src/tests.rs:5656, 5660 (`enter`/`leave`). None is inside a `with_current` closure
+    today (the 9 `AddressSpace::with_current` closures are `map_object`, the fault handler,
+    and the `mmap`/`mprotect`/`mlock` helpers; none reaches exec, exit or a worker's loop), so
+    the claim is true once the list is completed.
+    - Resolution: fixed with the one above.
+
+#### 7. kernel/src/mm/mod.rs `mod freed`; marks in mod.rs and dma.rs; checks in space.rs; started from tests.rs
+- Verdict: findings (the marking is sound; the check in `AddressSpace::drop` is not)
+- Findings:
+  - BUG kernel/src/mm/space.rs:1706-1721 (with 733-738, 748-764): false panic. `revoke_all`
+    walks `live_spaces()`, which is `Weak::upgrade`: a space whose last reference has gone
+    (its `Drop` running, or about to) is skipped, and the page daemon then frees the victims
+    although the dying space's leaves still name them. That is harmless (no CPU has the space
+    loaded, as `Drop`'s own comment says), but the new walk in `Drop` reads those leaves and
+    `check_mapped` panics on a frame freed between the count reaching zero and the walk
+    reaching the leaf. The ordinary exit takes this path: `Process::exit` drops the space
+    without `clear` when it holds the only reference (kernel/src/proc.rs:2553-2557), so every
+    leaf is still there. A process exiting while the page daemon evicts its pages (any test
+    under memory pressure) can hit it; the window is the length of the walk, which grows with
+    the process. Fix: drop the check from `Drop` (leaves of a space nothing can load are not
+    mappings), or in test kernels call `clear` (which runs under the map lock, where the
+    daemon's revocation is serialized with it) before the last reference goes.
+    - Resolution: fixed (in test kernels an ending address space counts its entries out and leaves the registry, and the page daemon waits for one that is ending before it frees).
+  - BUG kernel/src/mm/space.rs:1710-1715: the same block collects every leaf address in a `Vec`
+    inside `Drop`: 8 bytes a mapped page, one contiguous heap block (2 MiB for a process with
+    1 GiB resident), allocated while a process exits, which is when memory is short. An
+    allocation failure there is a panic of the test kernel. `for_each_leaf` also walks the
+    kernel's half of an x86_64 root (entries 256 to 511 are the kernel's shared tables) on
+    every exit, unlocked, and throws those leaves away by `va < USER_END`: wasted time on every
+    exit in a test kernel, and reads of tables other CPUs are writing. If the check stays,
+    walk `[0, USER_END)` only and check in the callback (`clear` over the range does both
+    with no allocation).
+    - Resolution: fixed (the entries are counted out by `PageTable::clear` over the user half, with no allocation).
+  - COMMENT kernel/src/mm/mod.rs:387-393: one legitimate case of a user table mapping a frame
+    that is free: `/dev/mem`'s `mmap` (kernel/src/memdev.rs:224) maps physical pages the
+    mapper does not own. A test that maps managed RAM through it and unmaps after the owner
+    freed the page would panic. None found today (firmware tables and low memory are not
+    managed frames); say so in the module comment.
+    - Resolution: fixed (only pages that objects free are checked; the comment says why).
+  - Checked and sound: `start` stores `LEN` before `WORDS` (both `Release`) and `word` loads
+    `WORDS` first, so a non-null pointer always comes with its length; called once; the slice
+    is leaked. Order of marks against the allocator: `free_pages` marks before the frame goes
+    back, the allocating side marks after it has the frame, so for one frame a free's mark
+    always precedes the next allocation's clear; between the two the frame is not yet
+    anyone's to map. No path hands out a frame without clearing its mark: `alloc_locked` and
+    the magazine are reached only through `alloc_pages_unmarked` (one caller,
+    `alloc_pages_for`); `alloc_single_pages_block` and the DMA allocator mark; those are all
+    the users of `PHYS` (mod.rs and dma.rs only). Page-table frames come from `alloc_pages`.
+    Boot allocations and `low_pages` are never freed through `free_pages`, so never marked.
+    Frames that are not RAM (device memory, the framebuffer) are past the bitmap or never
+    marked. User tables hold 4 KiB leaves only (`clear` and `each_leaf` act at level 1), so
+    there is no superpage case in `clear`; the walk in `Drop` masks the offset. `unmap_locked`
+    clears the tables before `map.remove` frees the pages, under the map lock that
+    `each_mapping` takes, so the three `clear` checks do not race the daemon. The DMA free
+    path marks through `free_pages`.
+
+#### 8. xtask/src/policy.rs `current_violations`
+- Verdict: sound for the tree as it is (no line outside `sys/sched` and `xtask` matches either test); comment findings
+- Findings:
+  - COMMENT xtask/src/policy.rs:78: the `"ManuallyDrop"` keeper never matches its natural form:
+    the text before `sched::current()` in `ManuallyDrop::new(sched::current())` ends with
+    `ManuallyDrop::new(`, not with `ManuallyDrop`. Use `"ManuallyDrop::new("`.
+    - Resolution: fixed.
+  - COMMENT xtask/src/policy.rs:69-73: the doc claims more than the rule does. `use
+    sched::{Current, ..}` names the type without the text `sched::Current`; `Current` is
+    `Copy`, so `let c = sched::current(); v.push(c);` (the rule's own first test allows the
+    `let`) keeps one with no flagged line; `Some(..)`, `vec![..]`, `.insert(`, `.push_back(`,
+    and a call that rustfmt breaks over two lines are not seen. It is a lint for the direct
+    forms; say that.
+    - Resolution: comment corrected.
+  - COMMENT xtask/src/policy.rs:95-99: misfires to expect later: `v.push(sched::current().tid())`
+    and `Box::new(sched::current().name())` keep a value read from the thread, not the handle,
+    and are flagged; a `//` inside a string literal earlier on the line hides the rest of it.
+    - Resolution: fixed (only the handle itself, `sched::current()` followed by the closing parenthesis, is flagged).
+
+#### 9. tests/user/sendrace.c
+- Verdict: findings
+- Findings:
+  - BUG tests/user/sendrace.c:138-145: the four parties that are not the receiver keep `sv[1]`
+    open (each child closes only `sv[0]`). If the receiver dies or leaves its loop early (a
+    failed `read`, a signal: the outcomes the test is there to catch), the socket still has
+    readers that never read, the parent's `sendfile` blocks for ever once the buffer is full,
+    and the failure is a hang until the harness's timeout instead of a report. Fix: the
+    children other than the receiver `close(sv[1])`.
+    - Resolution: fixed (each party keeps only its own end).
+  - BUG tests/user/sendrace.c:139, 85, 47-63, 91, 103: children that outlive the test. A `fork`
+    that fails for the second or a later child returns without `done = 1`; the parent killed
+    by the harness's timeout, or leaving through `bus` (`_exit(9)`), never sets it either.
+    `writer`, `storer`, `cutter` and `toucher` then spin on `!done` for the rest of the run,
+    on four CPUs' worth of time and with both files held. Fix: set `done` on every exit of
+    the parent, and have the children leave when `getppid()` changes (or `alarm`).
+    - Resolution: fixed (an alarm in each party; `done` is set on every failing exit of the parent).
+  - COMMENT tests/user/sendrace.c:87-113: the second file's truncation is raced with `pwrite`,
+    `pread` and mapped touches only; no `sendfile` reads it. A lent page that truncation frees
+    is the case docs/HARDENING.md's row is about, and it is not exercised. Its contents and
+    the results of `toucher`'s `pwrite`/`pread` are never looked at, and no party counts its
+    iterations, so a run in which the racers barely ran passes the same.
+    - Resolution: fixed (the sender also sends the file that is being cut, to a second socket).
+  - COMMENT tests/user/sendrace.c:84: `in_touch` is read in a signal handler: make it
+    `volatile sig_atomic_t`. As written it works (the store precedes the `sigsetjmp` call),
+    and the handler and the flag are per process after `fork`, which is right: only `toucher`
+    sets it, any other party's SIGBUS or SIGSEGV is `_exit(9)` and counted by `waitpid`.
+    - Resolution: fixed.
+  - COMMENT: nothing under `xtask/` or `kernel/` names `sendrace`; it is built with the other
+    `tests/user` programs but only docs/HARDENING.md refers to it. Confirm a case runs it.
+  - Checked: the receiver's offset arithmetic is right (the stream is whole passes over the
+    file in order, and `n` is what `sendfile` queued); the counters and `done` are in the
+    shared anonymous mapping, so the children's `bad++` reach the parent; `sent == got ==
+    ROUNDS * SIZE` cannot hold vacuously; `sendfile` cannot return 0 bytes with success (the
+    first file is never cut); nothing is buffered in stdio before the forks.
+
+
+BUG:
+1. kernel/src/mm/space.rs:1706-1721: the test-kernel check in `AddressSpace::drop` panics falsely when the page daemon (which skips a dying space: `live_spaces` is `Weak::upgrade`) frees a page the dying space's leaves still name; the ordinary exit drops the space with every leaf in place.
+2. kernel/src/mm/space.rs:1710-1715: that check allocates a `Vec` of every leaf inside `Drop` (a large block at exit, under memory pressure: allocation failure is a panic) and walks the kernel half of an x86_64 root unlocked on every exit.
+3. tests/user/sendrace.c:138-145: the non-receiver children keep `sv[1]`, so a receiver that dies turns the failure into a parent blocked in `sendfile` for ever.
+4. tests/user/sendrace.c:139, 85: a failed `fork`, a killed parent, or the parent's `_exit(9)` leaves four children spinning on `!done` for the rest of the run.
+
+UNSOUND:
+1. sys/sched/src/thread.rs:366 / kernel/src/panic.rs:170: an NMI inside an `OwnersSection` on CPU 0 whose report drops the last `Arc<Thread>` spins in `OWNERS.synchronize` for ever (NMI context is not covered by the masking).
+2. kernel/src/console.rs:974: the panic side still forces the console lock while a woken stopped CPU's NMI report holds it; the comment now admits it instead of closing it.
+3. kernel/src/mm/space.rs:508: `install` is still safe; its SAFETY comment rests on a list of callers that nothing enforces (and that omits `Process::exit` and the tests).
+
+Sound: items 2, 3, 5, 8 (4 of 9; 3, 5 and 8 with comment findings only).
+
+## The fifth review: what the fourth review's fixes changed
+
+A fifth review agent read only what was written after the fourth review (the count of user
+mappings as it now stands, the wait for an ending address space, `install` as an `unsafe fn`
+and its nine calls, the NMI report's changes, `nvme`'s exits before the enable, the race
+test), on 2026-12-02: 1 BUG and 2 UNSOUND in the test-kernel check, 2 UNSOUND in the NMI
+report, 8 COMMENT. Its fixes are a few lines each, are tested, and were read by the lead
+alone: the reviews end here, at fixes of that size.
+
+Read-only review of the working tree (`git diff 9b8e6f4f`). Nothing was built or run. BUG = can
+go wrong with today's callers. UNSOUND = a claim or a check that does not hold, with no caller
+found that trips it today (or only under conditions named). COMMENT = wrong text, or a weakness
+that is not a defect of the kernel.
+
+#### 1. kernel/src/mm/mod.rs `mod mapped`; kernel/src/mm/space.rs `set_leaf`, the `clear` callbacks, `Drop`; `KernelPages::free`
+- Verdict: findings (the counting is complete; the check can fire falsely for a space that is ending)
+- Findings:
+  - BUG kernel/src/mm/space.rs:742 (with 762): `with_map` still prunes dead `Weak`s when the
+    list is 64, 128, ... long. In a test kernel the only dead entries are spaces between their
+    last reference and the end of their drop, which is exactly what `wait_for_ending` looks
+    for. Path: 64 or more spaces registered (zombies and CPUs' loaded spaces count); space D's
+    last reference goes on CPU 1 (not yet at `table.clear`, 1728); a fork or exec on CPU 2
+    prunes D's entry; the page daemon's `revoke_all` skipped D (no upgrade),
+    `wait_for_ending` sees nothing, `Evicted::free` -> `mapped::freeing` panics "freed while
+    N user page-table entries map it" on correct code. Narrow (needs the daemon evicting a
+    page D maps at that moment). Fix: no prune under `ktest` (the drop deregisters there).
+    - Resolution: fixed (test kernels do not prune the list; each ending space leaves it itself).
+  - UNSOUND kernel/src/mm/space.rs:1328 (with sys/vm/src/object.rs:2143, sys/vm/src/map.rs:880):
+    the same hole outside the page daemon. `Outcome::Shared` calls `revoke_all` with no
+    `wait_for_ending`; the older page stays in the object below, and the next `collapse` of
+    the shared shadow (any later fault of the writer at an index the shadow lacks: `lookup`
+    folds with `fold` true whatever the shadow's mappers; or its next fork) frees that page
+    because the shadow now holds the index. A space that shares the shadow and is ending
+    (skipped by `revoke_all`, entries still in its map, tables not yet cleared) still counts
+    the page: false panic. Needs `minherit(INHERIT_SHARE)`, a fork, a copy-on-write fault and
+    an exit racing; no test in the tree uses `minherit`, so not hit today. Fix:
+    `wait_for_ending` after that `revoke_all` too (no map lock is held there).
+    - Resolution: fixed (the wait is at the end of `revoke_all` itself, for every caller).
+  - COMMENT kernel/src/mm/mod.rs:394-418: the table is dense up to the top of RAM (4 bytes a
+    frame), built by a mapped iterator. Fine for QEMU's layouts; RAM that starts high (the
+    Orange Pi's at 0x80_0000_0000) would ask the heap for over 2 GiB in one piece if a test
+    kernel ever ran there. `start` twice would also swap in a second table; it has one caller.
+    - Resolution: noted: 4 bytes a frame up to the top of RAM, in test kernels only.
+  - Checked and sound: `counts::of`: the length is stored (Release) before the pointer and
+    read after a non-null pointer (Acquire), the slice is leaked, `i < LEN`; the reference is
+    to an atomic. Every write or removal of a user leaf is counted: `PageTable::set` is
+    called only in `set_leaf` (space.rs:96; the five former `tables.set` sites all go through
+    it), `clear` only at 790, 1200, 1242 and in `Drop`, each with the callback; `protect`
+    (1249, 1279: mprotect, fork) and `age` (829) rewrite attributes and keep the address
+    (lib/cpu/pt/src/lib.rs `protect`, `age`); `map`/`unmap` are used only on the kernel's
+    tables (mm/mod.rs); `free_tables` only in `Drop`, after the counted `clear`; fork gives
+    the child empty tables; exec and exit go through `unmap_locked` (clear, then
+    `map.remove`, so `Entry::release` -> `free_range` comes after the count is taken off).
+    `set_leaf` counts nothing when `set` fails (it fails before the slot is written) and
+    takes the replaced entry off first. Nothing is mapped before `start`: the test runner is
+    the first thing after `net::init` in a test kernel and no user space exists before it;
+    the warm-reset first boot returns before `start` and makes none. `Drop`'s `clear` over
+    `[0, USER_END)`: user root entries only on both architectures (x86's copied kernel half
+    is above), 4 KiB leaves only (the tables are made with `Size4K` and written by `set`),
+    and `each_leaf`/`walk` skip absent entries at every level, so it costs what
+    `free_tables` costs. A fault holds the map's lock from `resolve` to `set_leaf`, and
+    every free of a mapped object's page is behind that lock (`unmap_locked`), behind
+    `revoke_all` under it (page daemon), or behind "no map entry reaches the object"
+    (`truncate`/`deallocate`: reference count 1; `drop_clean_in`: `is_mapped`; `Object::drop`
+    and `collapse` of a privately held chain: the entries' maps drop after their spaces'
+    tables were cleared). Swap-out marks the page `paging` in `pick_anon`, before
+    `revoke_all`, so no fault maps it again before `swap_out_done`. Frames above the table
+    and device frames are skipped on both sides alike.
+
+#### 2. kernel/src/mm/space.rs `wait_for_ending`, the deregistration in `Drop`; kernel/src/mm/pageout.rs
+- Verdict: findings
+- Findings:
+  - UNSOUND kernel/src/mm/space.rs:762-766: the wait is `yield_now` at the daemon's `KERNEL`
+    priority, and `yield_now` gives the CPU only to an equal or better thread
+    (sys/sched/src/lib.rs:1115). A thread of lower priority that was preempted inside
+    `AddressSpace::drop` (exec's drop of the old space, an asynchronous I/O worker's, a
+    test's `leave`; the walk of a large space's tables is long enough) and sits on the
+    daemon's CPU's queue does not run there again; it is rescued only when another CPU goes
+    idle and steals it (`steal` runs only on an empty queue and never takes a bound thread).
+    With one CPU online, a thread bound to that CPU, or no CPU going idle, the daemon spins
+    for ever. Today's runs are `-smp 4` and CPUs idle under memory pressure, so not seen;
+    the daemon has a `Sleepable` at both call sites: sleep a tick between looks.
+    - Resolution: fixed (the wait sleeps a millisecond between looks).
+  - Checked and sound: no dead `Weak` stays for ever: every space is made by `with_map`,
+    which registers it right after `Arc::new` with nothing fallible between; no
+    `Arc::try_unwrap`/`into_inner` of a space exists, so `Drop::drop` runs in place and
+    `self` is the address `Weak::as_ptr` gives (also through `Arc<dyn sched::AddressSpace>`);
+    the entry stays, dead, from the count reaching zero to the `retain` at 1744, which covers
+    the window before `Drop::drop` starts. The drop takes only spin and preempt locks
+    (`Frames`, `ASIDS`, `SHM`, `SPACES`) and allocates nothing, so it never waits on the
+    daemon. A last reference dropped by the daemon itself (`live_spaces`' upgrades, at the
+    end of each turn of `revoke_all`/`age_all`) drops synchronously before the wait. The
+    `Weak` dropped under `SPACES` in `Drop` frees nothing (the `Arc`'s own weak count is
+    still held). The `while` condition's guard is released before the yield. A drop inside
+    a switch (`load_space`) has interrupts masked and holds no scheduler lock.
+
+#### 3. kernel/src/mm/space.rs `install` (`unsafe fn`) and its nine calls
+- Verdict: sound
+- Findings:
+  - COMMENT kernel/src/tests.rs:5655-5664: `enter` and `leave` are safe functions around the
+    unsafe call, justified by what their 22 callers do: the obligation is hidden again one
+    level up (test module only; no caller is inside `with_current`).
+    - Resolution: noted: the tests' own helpers, called from their top level.
+  - Checked: `AddressSpace::with_current` has eight callers (space.rs:1797 the page fault,
+    pciio.rs:271, syscall/mem.rs:218, 323, 330, 385, 407, 429); none of the closures reaches
+    exec, process exit, a thread's start, the asynchronous I/O workers' loops or the tests'
+    `enter`/`leave` (a fault that fails returns its error and the signal is taken at the
+    return to user mode; map operations sleep but return). aio.rs:517, 874 are the two
+    workers' loops, 579 and 946 are `run` and `socket_job`, called only from those loops;
+    proc.rs:2079 (exec, new space by `Arc`, old one held in `old`), 2550 (exit), 3171 (first
+    statement of a new thread). No use of `sched::with_address_space` or `address_space_at`
+    outside `with_current`. Each comment is true.
+
+#### 4. kernel/src/panic.rs `PANIC_CPU`, the early return in `nmi`, `forget` under `in_lock_owner_section`; sys/sched/src/lib.rs, lock/epoch.rs
+- Verdict: findings (review 4's two holes are narrowed, not closed)
+- Findings:
+  - UNSOUND sys/sched/src/lock/epoch.rs:88-94 (with 156-159, kernel/src/panic.rs:198): the
+    test reads `depth`, but `synchronize` waits on `observed`. `EpochGuard::drop` lowers the
+    depth first and clears `observed` after; an NMI between the two finds depth 0, so
+    `entered_here` says false, the report drops `t`, and if that is the last reference
+    `Thread::drop` spins in the NMI on this CPU's own stale `observed` for ever. Two
+    instructions wide, operator NMI on CPU 0 only. Fix: `depth != 0 || observed != 0` (the
+    entry side, depth raised before `observed` is published, is covered by the depth).
+    - Resolution: fixed (`entered_here` also takes an epoch still published).
+  - UNSOUND kernel/src/panic.rs:176 (`crate::proc::all()`): only `t` is guarded. The report's
+    own process references are dropped at the end of each turn; one that is the last (the
+    process was reaped during the report) drops the process and whatever thread references
+    it still owns, in the NMI, section or not. Same class as review 4's finding, narrower.
+    - Resolution: fixed (the processes' references are leaked under the same condition).
+  - COMMENT kernel/src/panic.rs:15, 42-44, 90-92: two CPUs that panic at once both store
+    `PANIC_CPU`; the later store wins, the earlier `swap` wins. If they differ, the CPU that
+    goes on printing is not `PANIC_CPU`, and the one that halted is: an NMI then reports
+    from the halted CPU through the lock the other forces (the case the return was written
+    for), and the doc ("either then says so and halts") is not what happens: one halts, one
+    goes on. `compare_exchange(u32::MAX, me)` decides both with one store.
+    - Resolution: fixed (compare and exchange).
+  - COMMENT kernel/src/panic.rs:133-137: a CPU that did not stop (spinning with interrupts
+    masked, "N of M other CPUs did not stop") is the one whose NMI report would say where it
+    spins; the harness's NMI to every vCPU of a hung guest (xtask/src/qemu.rs:501) now gets
+    nothing from it once any CPU has panicked.
+    - Resolution: left: a CPU that did not stop for the panic is named by the panic's own report (`report_stop`); its NMI report is given up for the console lock's rule.
+  - COMMENT kernel/src/panic.rs:198-200: inside a section every thread of every process gets
+    a leaked reference, not only one that was the last: none of them is ever freed (stack,
+    FPU area, and the address space a thread that left by `thread_exit` still holds).
+    Acceptable for an operator's NMI; say so.
+    - Resolution: left: the leak is of references, once, in a report an operator asked for on a system that is being diagnosed.
+  - Checked and sound: the kernel tests' counting is before the new return and unchanged
+    (`EXPECTED_NMIS` first). Stopping the other CPUs is the call IPI (`intc::send_call`,
+    `on_call_ipi`), not an NMI; no watchdog in the kernel sends an NMI (`send_nmi` has only
+    the test as caller) and `nmi` never panics itself, so nothing that must report is
+    silenced. `PANIC_CPU` is stored before `PANICKING` is set, so a CPU that sees the flag
+    sees a CPU number. `entered_here` reads this CPU's slot of `OWNERS`, the same index
+    `enter` writes. `preempt_disable` in an NMI: the exit can find depth 0 with a preemption
+    owed only if the NMI landed inside another exit; `owed_preempt` then clears the flag and
+    does not switch (interrupts were masked), and `need_resched` stays set for the next
+    interrupt: a late preemption, and the report's locks did the same before this change.
+
+#### 5. drivers/block/nvme/src/lib.rs `refuse`, `inspect_err`
+- Verdict: sound (one comment)
+- Findings:
+  - COMMENT drivers/block/nvme/src/lib.rs:1702, 1703, 1711: three exits before the enable
+    still leave bus mastering on (`dma_tag` twice, the admin `Rings::new`). The controller
+    was reset and confirmed not ready by then, so it masters nothing; for the stated aim add
+    the same `inspect_err`, or build `failed` before the reset.
+    - Resolution: fixed.
+  - Checked: `refuse` and the `inspect_err` closure borrow `child` (an `Arc<PciChild>`)
+    shared, as `failed` does later; `regs.stride` is a different local; `set_bus_master`
+    takes `&self`. A later attach turns bus mastering on itself (1666) before anything
+    needs it, and memory decoding is left on, which the read-all-ones case does not mind.
+
+#### 6. tests/user/sendrace.c
+- Verdict: sound (comment findings)
+- Findings:
+  - COMMENT tests/user/sendrace.c:184, 196: the new part can pass vacuously. The result of
+    `sendfile` on the file being cut is thrown away and `cut_sent` is only printed: a
+    kernel that fails every such call (or always sends nothing) prints "0 of the file being
+    cut" and passes. Fail when `cut_sent == 0` (24 tries of 256 KiB against a file that is
+    empty only between two `ftruncate` calls cannot all come to nothing), and on an error
+    other than `EPIPE`/`EINTR`/`EAGAIN`.
+    - Resolution: fixed (an error is counted, and nothing sent of that file fails the test).
+  - COMMENT tests/user/sendrace.c:182: the cut file is sent once per round when `sendfile`
+    sends all it is asked (the offset is a multiple of 256 KiB only at 2 MiB then): 24 sends
+    in the whole run against a cutter that sleeps 500 us a turn. Thin for a race test.
+    - Resolution: left: 24 sends against some 4,000 cuts.
+  - Checked: no hang found. Every child closes both sending ends and the receiving end that
+    is not its own, the parent closes both receiving ends, `SIGPIPE` is ignored: a dead
+    receiver or drain is `EPIPE` (the main loop fails with `done` set; the second is
+    ignored), and the readers see end of file when the parent closes or dies. The four
+    loopers leave on `done`, which every exit of the parent after the forks sets. Children
+    carry `alarm(600)`, so `waitpid` is bounded; a child killed by it is counted wrong. The
+    main part is not vacuous: `sent == got == ROUNDS * SIZE`, every byte checked against the
+    stream offset, the file checked after. `in_touch` is `volatile sig_atomic_t` and the
+    jump restores the mask.

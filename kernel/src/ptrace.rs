@@ -1451,11 +1451,11 @@ pub(crate) fn read_fpregs(t: &UserThread) -> Result<Fpreg, Errno> {
     }
     let st = t.sched().ok_or(Errno::EBUSY)?;
     parked(&st, || {
-        // SAFETY: `parked` runs this while `t` is asleep and off CPU.
+        // SAFETY: `parked` runs this while `t` is off CPU.
         let (ptr, len) = unsafe { st.fpu_area() }?;
         // SAFETY: the thread's state is saved in those `len` bytes, and
         // it is not switched in (which would load and later save them)
-        // while `parked` holds it asleep.
+        // while `parked` holds it off CPU.
         let area = unsafe { core::slice::from_raw_parts(ptr, len) };
         Some(machdep::fill_fpregs(area))
     })?
@@ -1463,10 +1463,10 @@ pub(crate) fn read_fpregs(t: &UserThread) -> Result<Fpreg, Errno> {
 }
 
 /// Runs `f` while `st`, a thread stopped for its debugger or for a core
-/// dump, is asleep and off CPU (`Thread::while_asleep`). Stopped threads
+/// dump, is off CPU and held there (`Thread::while_asleep`). Stopped threads
 /// sleep, but each wakeup of the stop queue (`PT_RESUME`, a signal) runs
 /// them once around their wait, which loads and saves their state: this
-/// waits for the thread to be asleep again. `EBUSY` if it does not settle
+/// waits for the thread to be off CPU again. `EBUSY` if it does not settle
 /// (it was resumed or killed meanwhile).
 fn parked<R>(st: &sched::Thread, mut f: impl FnMut() -> R) -> Result<R, Errno> {
     for _ in 0..100_000 {
@@ -1487,11 +1487,11 @@ fn write_fpregs(t: &UserThread, r: &Fpreg) -> Result<(), Errno> {
     }
     let st = t.sched().ok_or(Errno::EBUSY)?;
     parked(&st, || {
-        // SAFETY: `parked` runs this while `t` is asleep and off CPU.
+        // SAFETY: `parked` runs this while `t` is off CPU.
         let (ptr, len) = unsafe { st.fpu_area() }?;
         // SAFETY: as in `read_fpregs`; nothing else reads or writes the
         // area meanwhile (one request at a time, and the thread is held
-        // asleep); the thread loads it as it next runs.
+        // off CPU); the thread loads it as it next runs.
         let area = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
         machdep::set_fpregs(area, r);
         Some(())
@@ -1927,8 +1927,8 @@ pub(crate) fn xsave_area(t: &UserThread) -> Option<Vec<u8>> {
     }
     let st = t.sched()?;
     // The size first, then a copy into memory made beforehand: nothing
-    // allocates while the thread is held asleep.
-    // SAFETY: `parked` runs this while `t` is asleep and off CPU.
+    // allocates while the thread is held off CPU.
+    // SAFETY: `parked` runs this while `t` is off CPU.
     let len = parked(&st, || unsafe { st.fpu_area() }.map(|(_, len)| len)).ok()??;
     let mut out = alloc::vec![0u8; len];
     parked(&st, || {
@@ -1936,7 +1936,7 @@ pub(crate) fn xsave_area(t: &UserThread) -> Option<Vec<u8>> {
         let (ptr, len) = unsafe { st.fpu_area() }?;
         let n = len.min(out.len());
         // SAFETY: the thread's state is saved in those `len` bytes and is
-        // not loaded or saved while it is held asleep; `out` has `n`.
+        // not loaded or saved while it is held off CPU; `out` has `n`.
         unsafe { core::ptr::copy_nonoverlapping(ptr, out.as_mut_ptr(), n) };
         Some(())
     })

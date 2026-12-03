@@ -584,6 +584,14 @@ pub unsafe fn run_idle() -> ! {
     unreachable!("the idle loop returned")
 }
 
+/// Whether this CPU is inside one of the lock code's looks at a lock's
+/// owner. Code that an NMI may have run there must not drop what may be
+/// a thread's last reference: the drop waits for that look to end.
+#[must_use]
+pub fn in_lock_owner_section() -> bool {
+    thread::OWNERS.entered_here()
+}
+
 /// The running thread, as [`current`] lends it to the code it runs: a
 /// borrow with no reference count, good for as long as the thread runs,
 /// so it is neither `Send` nor `Sync` and what it lends (`&Thread`, by

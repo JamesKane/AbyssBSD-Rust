@@ -1671,18 +1671,24 @@ impl Driver for Nvme {
             intx: false,
             masks: SpinLock::new(1),
         };
+        // An exit before the controller is ours leaves it unable to
+        // master the bus, in whatever state the firmware left it.
+        let refuse = |why: &'static str| {
+            child.set_bus_master(false);
+            AttachError::Device(why)
+        };
         let cap = regs.read64(reg::CAP);
         if cap == u64::MAX {
-            return Err(AttachError::Device("registers read all ones"));
+            return Err(refuse("registers read all ones"));
         }
         regs.stride = 4 << ((cap >> 32) & 0xf);
         let mqes = (cap & 0xffff) as u16;
         let timeout_ms = ((cap >> 24) & 0xff).max(1) * 500;
         if (cap >> 37) & 1 == 0 {
-            return Err(AttachError::Device("no NVM command set"));
+            return Err(refuse("no NVM command set"));
         }
         if (cap >> 48) & 0xf != 0 {
-            return Err(AttachError::Device("4 KiB pages not supported"));
+            return Err(refuse("4 KiB pages not supported"));
         }
         let version = regs.mmio.read32(reg::VS);
         let (io_period, admin_period) = timeout::periods();
@@ -1690,19 +1696,24 @@ impl Driver for Nvme {
 
         // Reset, then the admin queue.
         regs.mmio.write32(reg::CC, 0);
-        wait_ready(&regs, s, false, timeout_ms)?;
+        wait_ready(&regs, s, false, timeout_ms).inspect_err(|_| child.set_bus_master(false))?;
         // Queues and PRP lists: contiguous memory. Data: PRP-shaped
         // segments, each within one page, dword-aligned.
-        let rings_tag = cx.dma_tag(DmaConstraints::UNLIMITED)?;
-        let tag = cx.dma_tag(DmaConstraints {
-            addr_bits: 64,
-            align: 4,
-            boundary: Some(PAGE as u64),
-            max_segment: PAGE as u64,
-            ..DmaConstraints::UNLIMITED
-        })?;
+        let rings_tag = cx
+            .dma_tag(DmaConstraints::UNLIMITED)
+            .inspect_err(|_| child.set_bus_master(false))?;
+        let tag = cx
+            .dma_tag(DmaConstraints {
+                addr_bits: 64,
+                align: 4,
+                boundary: Some(PAGE as u64),
+                max_segment: PAGE as u64,
+                ..DmaConstraints::UNLIMITED
+            })
+            .inspect_err(|_| child.set_bus_master(false))?;
         let admin_entries = ADMIN_ENTRIES.min(mqes.saturating_add(1));
-        let rings = Rings::new(&rings_tag, admin_entries)?;
+        let rings =
+            Rings::new(&rings_tag, admin_entries).inspect_err(|_| child.set_bus_master(false))?;
         regs.set_admin(&rings);
         // Interrupts stay masked while admin commands are polled.
         regs.mmio.write32(reg::INTMS, u32::MAX);

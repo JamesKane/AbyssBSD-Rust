@@ -82,8 +82,20 @@ impl Epoch {
         }
     }
 
-    /// Waits until every section that began before this call has ended.
-    /// Thread context only (it sleeps).
+    /// Whether this CPU is inside a section now (for code that an NMI
+    /// may have run inside one: it must not then wait for the sections).
+    #[must_use]
+    pub fn entered_here(&self) -> bool {
+        let _preempt = crate::preempt_disable();
+        // The depth, or an epoch still published (a section's end lowers
+        // the depth first): `synchronize` waits for the second.
+        let slot = &self.cpus[hal::cpu_id().index()];
+        slot.depth.load(Ordering::Relaxed) != 0 || slot.observed.load(Ordering::Relaxed) != 0
+    }
+
+    /// Waits until every section that began before this call has ended,
+    /// calling `wait` between looks (a spin or a sleep, as the caller's
+    /// context allows). Never from inside a section on this CPU.
     pub fn synchronize(&self, mut wait: impl FnMut()) {
         let target = self.global.fetch_add(1, Ordering::SeqCst) + 1;
         core::sync::atomic::fence(Ordering::SeqCst);

@@ -967,8 +967,9 @@ pub(crate) fn print_panic(args: fmt::Arguments<'_>) {
             // a panic. (As in FreeBSD's panic, a CPU that spins with
             // interrupts masked and did not stop within the wait is not
             // covered, and `panic::report_stop` says when there is one;
-            // nor is a stopped CPU that an NMI woke and that is printing
-            // the NMI's report through this lock at this moment;
+            // nor is a CPU that was printing an NMI's report when the
+            // panic began and has not finished within that wait (one
+            // that takes an NMI after the panic began prints nothing);
             // nor is a second CPU that panics in the same moment, which
             // prints one line and halts.)
             let c = unsafe { CONSOLE.force() };
