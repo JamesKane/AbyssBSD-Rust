@@ -67,21 +67,33 @@ abyss_trap_vectors:
 
     /*
      * NMI, double fault, machine check: they can arrive anywhere, even
-     * between `syscall` and its `swapgs`, so the privilege level does not
-     * say which GS is live. Kernel GS bases are upper-half addresses.
-     * These have no error code of their own (a double fault's is 0); the
-     * slot records whether to swap back.
+     * between `syscall` and its `swapgs`, so in kernel mode the privilege
+     * level does not say which GS is live. Nor does the base's value say
+     * whose it is: user mode sets its own with `wrgsbase`, to any
+     * address. So each of these vectors' stacks holds this CPU's kernel
+     * GS base above its top (`gdt::load`; FreeBSD keeps its per-CPU
+     * pointer there the same way, `nmi_stack`), and the live base is
+     * compared with it. From user mode the user's GS is live whatever
+     * its value. These have no error code of their own (a double fault's
+     * is 0); the slot records whether to swap back.
+     *
+     * The stack here: rdx, rcx, rax, the vector, the error code, and the
+     * five words the CPU pushed below the word that holds the base.
      */
 abyss_trap_paranoid:
     push rax
     push rcx
     push rdx
+    test byte ptr [rsp + 48], 3
+    jnz 5f
     mov ecx, {gs_base}
     rdmsr
-    xor eax, eax
-    test edx, edx
-    js 1f
-    swapgs
+    shl rdx, 32
+    or rax, rdx
+    cmp rax, [rsp + 80]
+    mov eax, 0
+    je 1f
+5:  swapgs
     mov eax, 1
 1:  mov [rsp + 32], rax
     pop rdx
@@ -92,8 +104,26 @@ abyss_trap_paranoid:
 abyss_trap_common:
     /* From user mode: switch to the kernel's GS. */
     test byte ptr [rsp + 24], 3
-    jz abyss_trap_saved
-    swapgs
+    jnz 7f
+    /*
+     * From the `iretq` below, which could not load the user frame it was
+     * given (a return address that is no address, from `sigreturn`, a
+     * new thread's entry, or a `syscall` at the very top of user memory):
+     * the user's GS is live already, in kernel mode. Back to the
+     * kernel's; `dispatch` makes this the user's trap (FreeBSD's
+     * `doreti_iret_fault`).
+     */
+    push rax
+    lea rax, [rip + abyss_iretq]
+    cmp rax, [rsp + 24]
+    jne 6f
+    mov rax, [rsp + 48]
+    test byte ptr [rax + 8], 3
+    jz 6f
+    pop rax
+7:  swapgs
+    jmp abyss_trap_saved
+6:  pop rax
 abyss_trap_saved:
     push rax
     push rbx
@@ -112,7 +142,16 @@ abyss_trap_saved:
     push r15
     mov rdi, rsp
     cld
-    call {dispatch}
+    /*
+     * A trap inside the copy routines' window (`stac`) must not run its
+     * handler, nor a thread it switches to, with the kernel free to touch
+     * user pages (FreeBSD clears `PSL_AC` on every entry). `iretq` puts
+     * the interrupted code's flag back.
+     */
+    cmp byte ptr [rip + {smap}], 0
+    je 8f
+    clac
+8:  call {dispatch}
     .global abyss_trap_exit
 abyss_trap_exit:
     pop r15
@@ -142,6 +181,8 @@ abyss_trap_exit:
     jz 2f
     swapgs
 2:  add rsp, 16
+    .global abyss_iretq
+abyss_iretq:
     iretq
 3:  cmp qword ptr [rsp + 8], 0
     je 2b
@@ -211,6 +252,7 @@ abyss_syscall_entry:
     dispatch = sym dispatch,
     syscall_dispatch = sym syscall_dispatch,
     gs_base = const crate::cpu::MSR_GS_BASE,
+    smap = sym crate::user::SMAP,
     scratch = const crate::gdt::SCRATCH_OFFSET,
     kstack = const crate::gdt::KSTACK_OFFSET,
     user_ds = const crate::gdt::USER_DS,
@@ -351,6 +393,11 @@ fn device_not_available() -> bool {
     handler()
 }
 
+unsafe extern "C" {
+    /// The `iretq` that returns from every trap.
+    fn abyss_iretq();
+}
+
 fn handle(frame: &mut TrapFrame) {
     if frame.vector == 7 && device_not_available() {
         return;
@@ -370,6 +417,22 @@ fn handle(frame: &mut TrapFrame) {
         return;
     }
     let trap = Trap::decode(frame);
+    if frame.cs & 3 == 0
+        && frame.rip == abyss_iretq as *const () as u64
+        && !matches!(trap, Trap::Nmi)
+    {
+        // The return to user mode faulted on the frame it was given: the
+        // registers are the user's already, and the frame is where the
+        // stack pointer was. This is that frame's trap, taken as if in
+        // user mode at the address it could not return to (the entry
+        // code has put the kernel's GS back).
+        // SAFETY: the stack pointer at `iretq` points at the five words
+        // it pops, on this thread's kernel stack, above this frame.
+        let failed = unsafe { (frame.rsp as *const [u64; 5]).read() };
+        if failed[1] & 3 != 0 {
+            [frame.rip, frame.cs, frame.rflags, frame.rsp, frame.ss] = failed;
+        }
+    }
     let user = frame.cs & 3 != 0;
     if trap == Trap::Nmi {
         let report = TrapReport {
@@ -378,12 +441,36 @@ fn handle(frame: &mut TrapFrame) {
             cr3: crate::cpu::cr3(),
             user_gs: false,
         };
-        // SAFETY: defined by the kernel through `kernel_hooks!`.
-        unsafe { crate::abyss_nmi(&report) };
+        // A second NMI inside this one (see `nmi_enter`) is dropped: the
+        // first one's report is still being written.
+        // SAFETY: the NMI handler, before and after everything in it
+        // that can fault.
+        if unsafe { crate::gdt::nmi_enter() } {
+            // SAFETY: defined by the kernel through `kernel_hooks!`.
+            unsafe { crate::abyss_nmi(&report) };
+            // SAFETY: as above.
+            unsafe { crate::gdt::nmi_leave() };
+        }
         return;
     }
     let fixup = (!user).then(|| crate::fixup::lookup(frame.rip)).flatten();
     if let Trap::PageFault { address, cause } = trap {
+        if !user && cause.fetch && address == frame.rip {
+            // The kernel jumped to code it may not run. `probe_exec`'s
+            // call left its return address on the stack: drop it and
+            // resume at its fixup.
+            // SAFETY: a trap from kernel mode in long mode saves the
+            // interrupted stack pointer, which pointed at the return
+            // address the `call` had just pushed on a kernel stack; a
+            // corrupt one fails the lookup at worst after a nested fault
+            // that is fatal as this one would have been.
+            let ret = unsafe { (frame.rsp as *const u64).read() };
+            if let Some(fixup) = crate::fixup::exec_fixup(ret) {
+                frame.rip = fixup;
+                frame.rsp += 8;
+                return;
+            }
+        }
         let fault = hal::PageFault {
             address,
             access: if cause.fetch {
@@ -394,7 +481,7 @@ fn handle(frame: &mut TrapFrame) {
                 hal::FaultAccess::Read
             },
             user,
-            in_copy: fixup.is_some(),
+            in_copy: fixup.is_some() && !crate::fixup::is_probe(frame.rip),
             interrupts_enabled: frame.rflags & (1 << 9) != 0,
         };
         // SAFETY: defined by the kernel through `kernel_hooks!`.

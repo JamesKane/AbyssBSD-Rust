@@ -46,11 +46,18 @@ pub(crate) fn slice<T>(t: Table<T>) -> &'static [T] {
 }
 
 /// Bytes of physical memory in the DMAP.
+///
+/// Only the start of `r` is checked. The caller must pass a range that is
+/// wholly RAM in the DMAP and that nothing writes or frees afterwards:
+/// boot data the loader described, or a range checked against the memory
+/// map (`firmware`'s `read_kept`).
 pub(crate) fn phys_bytes(r: addr::PhysRange) -> &'static [u8] {
     let (Some(va), Ok(len)) = (dmap(r.start), usize::try_from(r.len())) else {
         return &[];
     };
-    // SAFETY: callers pass boot-data ranges the loader described.
+    // SAFETY: callers pass boot-data ranges the loader described, or
+    // ranges of memory the firmware keeps, checked against the memory map
+    // (the rule above).
     unsafe { core::slice::from_raw_parts(va.get() as *const u8, len) }
 }
 

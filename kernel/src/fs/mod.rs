@@ -704,11 +704,13 @@ fn start_at(
                     caps: (capmode || limited).then(|| slot.caps()),
                 })
             };
-            if p.sole_user_of_files() {
-                // SAFETY: only the process's threads reach its table, this
-                // is the only one, and it does nothing else with the table
-                // while `start` runs (as `syscall::io::with_file`): no
-                // lock, and no reference to the file (FreeBSD's
+            let own = crate::proc::Process::with_current(|c| core::ptr::eq(c, p)) == Some(true);
+            if own && p.sole_user_of_files() {
+                // SAFETY: `p` is the caller's own process (checked above),
+                // only threads that share its table write it, this is the
+                // only one, and it does nothing else with the table while
+                // `start` runs (as `syscall::io::with_file`): no lock, and
+                // no reference to the file (FreeBSD's
                 // `fgetvp_lookup_smr`).
                 let table = unsafe { p.files.get_unlocked() };
                 start(table.slot(fd)?)

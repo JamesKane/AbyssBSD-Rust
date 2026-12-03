@@ -46,13 +46,13 @@ static TABLE: &[Erratum] = &[
         id: "Cortex-A520 2966298",
         summary: "speculatively executed unprivileged loads may leak data",
         affects: |i| arm(0xd80)(i),
-        action: Action::Deferred("matters once user mode exists (Phase 4)"),
+        action: Action::Deferred("FreeBSD 15.1 has no workaround (arm64/cpu_errata.c)"),
     },
     Erratum {
         id: "Cortex-A76 1165522",
         summary: "speculative address translation can use stale entries",
         affects: |i| arm(0xd0b)(i),
-        action: Action::Deferred("matters once address spaces switch (Phase 4)"),
+        action: Action::Deferred("FreeBSD 15.1 has no workaround (arm64/cpu_errata.c)"),
     },
 ];
 

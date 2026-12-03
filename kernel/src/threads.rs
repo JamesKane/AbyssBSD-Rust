@@ -83,6 +83,16 @@ pub(crate) fn init() {
 pub(crate) fn init_fpu(boot: bool) {
     // SAFETY: once per CPU, before threads with FP state run here.
     unsafe { arch::fpu::init_cpu(boot) };
+    // Every thread's save area is laid out for the boot CPU's vector
+    // length. FreeBSD takes the shortest of all CPUs' (`sve_init`); no
+    // machine in hand has CPUs that differ, and one that did must not
+    // run threads on the odd CPU.
+    #[cfg(target_arch = "aarch64")]
+    assert!(
+        boot || arch::fpu::vector_length_matches(),
+        "cpu {}: its SVE vector length differs from the boot CPU's",
+        hal::cpu_id().0
+    );
     if boot {
         // The first FP/SIMD instruction of a thread whose registers are not
         // loaded (FreeBSD's `fpudna`).

@@ -30,6 +30,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use core::mem::ManuallyDrop;
 
 use acpi_tables::iort::Iort;
 use acpi_tables::madt::MadtEntry;
@@ -325,11 +326,18 @@ fn setup() -> Result<Its, ItsError> {
         },
         crate::mm::dma::top_of_ram(),
     );
-    let mut tables = Vec::new();
+    // The redistributors keep the addresses of the configuration and
+    // pending tables from `enable_lpis` on, whatever happens later here
+    // (LPIs cannot be disabled again once enabled), so an error return
+    // must not free them: both are leaked on every path but the last,
+    // which moves them into the `Its` (kept for good). The ITS's own
+    // tables share the list; the memory an error leaks is lost once, at
+    // boot.
+    let mut tables = ManuallyDrop::new(Vec::new());
 
     // The LPI configuration table (every LPI disabled), then each
     // redistributor's pending table.
-    let config = small.coherent::<u8>(LPIS).map_err(|_| ItsError::NoMemory)?;
+    let config = ManuallyDrop::new(small.coherent::<u8>(LPIS).map_err(|_| ItsError::NoMemory)?);
     let cpus = sched::online_cpus();
     let mut rds = Vec::new();
     for i in 0..u32::try_from(cpus).unwrap_or(0) {
@@ -338,15 +346,19 @@ fn setup() -> Result<Its, ItsError> {
         let pending = tag
             .coherent::<u8>(LPI_END as usize / 8)
             .map_err(|_| ItsError::NoMemory)?;
+        let pending_addr = pending.bus_addr();
+        // In the list that is never dropped before the redistributor
+        // hears of it.
+        tables.push(pending);
         // SAFETY: a mapped redistributor; both tables are ours, zeroed,
-        // and handed to the GIC for good.
-        let snooped =
-            unsafe { gic::enable_lpis(gicr, config.bus_addr(), ID_BITS, pending.bus_addr()) }
-                .map_err(ItsError::Lpis)?;
+        // and the GIC's for good: `config` and `tables` are not dropped
+        // on any return from this function (see above), and the `Its`
+        // that takes them is stored in a static and never dropped.
+        let snooped = unsafe { gic::enable_lpis(gicr, config.bus_addr(), ID_BITS, pending_addr) }
+            .map_err(ItsError::Lpis)?;
         if !snooped {
             return Err(ItsError::NotCoherent);
         }
-        tables.push(pending);
         rds.push((gicr, gicr_pa));
     }
 
@@ -376,6 +388,8 @@ fn setup() -> Result<Its, ItsError> {
             TYPE_COLLECTIONS => hal::MAX_CPUS * entry,
             _ => continue,
         };
+        // (A table `set_baser` gives up on is freed with the ITS off,
+        // and an error leaves it off: it reads no table then.)
         tables.push(set_baser(regs, n, &tag, bytes)?);
     }
     let queue = small
@@ -389,6 +403,7 @@ fn setup() -> Result<Its, ItsError> {
             | BASER_INNER_SHAREABLE,
     );
     if regs.read(Gits::CBASER).field(BASER_SHAREABILITY) == 0 {
+        // The ITS is still off: it does not read the queue freed here.
         return Err(ItsError::NotCoherent);
     }
     regs.write(Gits::CWRITER, 0);
@@ -415,19 +430,27 @@ fn setup() -> Result<Its, ItsError> {
         events,
         itt_bytes: (events as usize * itt_entry).max(256),
         targets,
-        config,
+        config: ManuallyDrop::into_inner(config),
         lpis: alloc::vec![0; LPIS / 64],
         devices: BTreeMap::new(),
         routes: BTreeMap::new(),
         iort,
         tag: small,
-        _tables: tables,
+        _tables: ManuallyDrop::into_inner(tables),
     };
     // A collection per CPU, numbered as the CPUs are.
     for icid in 0..its.targets.len() {
         let rd = its.targets[icid];
-        its.command([0x09, 0, (1 << 63) | rd << 16 | icid as u64, 0])?;
-        its.sync(icid)?;
+        let mapped = its
+            .command([0x09, 0, (1 << 63) | rd << 16 | icid as u64, 0])
+            .and_then(|()| its.sync(icid));
+        if let Err(e) = mapped {
+            // The ITS is on and reads its queue and tables, and the
+            // redistributors have theirs: off again, and nothing freed.
+            regs.modify(Gits::CTLR, |c| c.with(CTLR_ENABLED, 0));
+            core::mem::forget(its);
+            return Err(e);
+        }
     }
     kprintln!(
         "its: GICv3 ITS at {:#x} (IIDR {:#010x}), {} LPIs, {device_bits}-bit devices, {} collection(s){}",

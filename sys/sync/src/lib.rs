@@ -24,6 +24,7 @@ mod percpu;
 pub use percpu::{PerCpuCounter, PerCpuStats, PerCpuU64, set_possible};
 
 use core::cell::UnsafeCell;
+use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, Ordering};
 
@@ -112,6 +113,7 @@ impl<T> SpinLock<T> {
         SpinGuard {
             lock: self,
             irq: Some(irq),
+            _not_send: PhantomData,
         }
     }
 
@@ -134,6 +136,7 @@ impl<T> SpinLock<T> {
             Ok(_) => Some(SpinGuard {
                 lock: self,
                 irq: Some(irq),
+                _not_send: PhantomData,
             }),
             Err(_) => {
                 hal::irq::restore(irq);
@@ -161,7 +164,14 @@ impl<T> SpinLock<T> {
 pub struct SpinGuard<'a, T> {
     lock: &'a SpinLock<T>,
     irq: Option<hal::irq::Saved>,
+    /// Not `Send`: the interrupt state is restored on the CPU that saved
+    /// it.
+    _not_send: PhantomData<*const ()>,
 }
+
+// SAFETY: a shared guard gives out `&T` only, so sharing it between threads
+// needs `T: Sync` (the lock itself asks only for `T: Send`).
+unsafe impl<T: Sync> Sync for SpinGuard<'_, T> {}
 
 impl<T> Deref for SpinGuard<'_, T> {
     type Target = T;
@@ -264,7 +274,10 @@ impl<T> PreemptLock<T> {
         while self.serving.load(Ordering::Acquire) != ticket {
             spins.spin(self);
         }
-        PreemptLockGuard { lock: self }
+        PreemptLockGuard {
+            lock: self,
+            _not_send: PhantomData,
+        }
     }
 
     /// Takes the lock only if nobody holds or waits for it.
@@ -278,7 +291,10 @@ impl<T> PreemptLock<T> {
             Ordering::Acquire,
             Ordering::Relaxed,
         ) {
-            Ok(_) => Some(PreemptLockGuard { lock: self }),
+            Ok(_) => Some(PreemptLockGuard {
+                lock: self,
+                _not_send: PhantomData,
+            }),
             Err(_) => {
                 hal::critical::exit();
                 None
@@ -296,7 +312,14 @@ impl<T> PreemptLock<T> {
 #[derive(Debug)]
 pub struct PreemptLockGuard<'a, T> {
     lock: &'a PreemptLock<T>,
+    /// Not `Send`: the critical section is left by the thread that entered
+    /// it.
+    _not_send: PhantomData<*const ()>,
 }
+
+// SAFETY: a shared guard gives out `&T` only, so sharing it between threads
+// needs `T: Sync` (the lock itself asks only for `T: Send`).
+unsafe impl<T: Sync> Sync for PreemptLockGuard<'_, T> {}
 
 impl<T> Deref for PreemptLockGuard<'_, T> {
     type Target = T;
@@ -389,7 +412,10 @@ impl<T> DelayLock<T> {
                     .min(DELAY_MAX.load(Ordering::Relaxed));
             }
         }
-        DelayLockGuard { lock: self }
+        DelayLockGuard {
+            lock: self,
+            _not_send: PhantomData,
+        }
     }
 
     /// The value, through exclusive access to the lock (no locking needed).
@@ -402,7 +428,13 @@ impl<T> DelayLock<T> {
 #[derive(Debug)]
 pub struct DelayLockGuard<'a, T> {
     lock: &'a DelayLock<T>,
+    /// Not `Send`: the lock is released by the thread that took it.
+    _not_send: PhantomData<*const ()>,
 }
+
+// SAFETY: a shared guard gives out `&T` only, so sharing it between threads
+// needs `T: Sync` (the lock itself asks only for `T: Send`).
+unsafe impl<T: Sync> Sync for DelayLockGuard<'_, T> {}
 
 impl<T> Deref for DelayLockGuard<'_, T> {
     type Target = T;

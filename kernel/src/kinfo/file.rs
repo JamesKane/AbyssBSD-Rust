@@ -33,7 +33,11 @@ use crate::proc::Process;
 use crate::uaccess::{Plain, bytes_of};
 
 // SAFETY: integers, byte arrays, and padding fields, no implicit padding
-// (each member's size is asserted in abi; `abi-check` the layout).
+// (each member's size is asserted in abi; `abi-check` the layout). That
+// holds only for a `U` aligned to 8 bytes and a multiple of 8 bytes long,
+// as the eleven `Kf*` types below are (304 bytes each): `kf_un` lies
+// between an `i64` and a `u16`, so another `U` would leave padding.
+// `KinfoFile` must be given no other `U` than those.
 unsafe impl<U: Plain> Plain for KinfoFile<U> {}
 // SAFETY: as above.
 unsafe impl Plain for KfFile {}

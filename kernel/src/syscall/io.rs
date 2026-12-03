@@ -63,9 +63,11 @@ pub(super) fn file(
 pub(super) fn current_file(s: &Sleepable, fd: u64, need: &CapRights) -> Result<Arc<File>, Errno> {
     Process::with_current(|p| {
         if p.sole_user_of_files() {
-            // SAFETY: only the process's threads reach its table, this is
-            // the only one, and it does nothing else with the table
-            // before the borrow ends, here.
+            // SAFETY: only threads that share the table write it, and
+            // this is the only one (`sole_user_of_files`); it does nothing
+            // else with the table before the borrow ends, here. Other
+            // processes (`kern.proc.filedesc`, `kcmp`) take the lock, but
+            // only to read the table, so no write overlaps this read.
             let table = unsafe { p.files.get_unlocked() };
             table.get_checked(int(fd), need)
         } else {
@@ -90,9 +92,12 @@ fn with_file<R>(
 ) -> Result<R, Errno> {
     Process::with_current(|p| {
         if p.sole_user_of_files() {
-            // SAFETY: only the process's threads reach its table, this is
-            // the only one, and it does nothing else with the table until
-            // `f` returns, which the borrow cannot outlive.
+            // SAFETY: only threads that share the table write it, and
+            // this is the only one (`sole_user_of_files`); it does nothing
+            // else with the table until `f` returns (`f` is a transfer on
+            // the file), which the borrow cannot outlive. Other processes
+            // (`kern.proc.filedesc`, `kcmp`) take the lock, but only to
+            // read the table, so no write overlaps this read.
             let table = unsafe { p.files.get_unlocked() };
             f(&table.checked(int(fd), need)?.file)
         } else {

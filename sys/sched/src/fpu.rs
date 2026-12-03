@@ -261,7 +261,9 @@ pub(crate) unsafe fn inherit(area: *mut u8) -> u8 {
 
 /// `t`'s area, holding its state, for a debugger to read or change while
 /// it is stopped: an `INIT` thread's initial state is put there first, and
-/// a thread that is the caller with live registers saves them.
+/// a thread that is the caller with live registers saves them. `t` must
+/// be the caller or be off CPU and stay off: nothing here checks it, and
+/// the copy below races with the save and load of a thread that runs.
 pub(crate) fn materialize(t: &Thread) {
     if !hal::fpu::LAZY {
         return;
@@ -272,7 +274,10 @@ pub(crate) fn materialize(t: &Thread) {
         INIT => {
             let init = initial();
             if !init.is_null() {
-                // SAFETY: save areas of the HAL's size, distinct.
+                // SAFETY: save areas of the HAL's size, distinct; `t` is
+                // the caller (interrupts are masked) or off CPU (this
+                // function's rule), so no CPU saves into or loads from
+                // its area meanwhile.
                 unsafe { core::ptr::copy_nonoverlapping(init, f.as_ptr(), hal::fpu::area_size()) };
                 t.fpu_state.store(AREA, Ordering::Relaxed);
             }

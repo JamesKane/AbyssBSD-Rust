@@ -688,6 +688,29 @@ pub(crate) fn ptrace(
                 crate::signal::sleep(s, p.trace_wait(), || !p.trace.lock().busy, None)?;
                 can_ptrace(&me, &p)?;
             }
+            // The request is now the only one. FreeBSD finds the thread
+            // and makes these checks under the process lock, which it
+            // holds from the lookup on (`kern_ptrace`); here the thread
+            // was found, and the stop checked, with nothing held, so both
+            // are checked again now that no other request can let the
+            // process go: it may have run meanwhile and the thread left
+            // it (`ESRCH`, as for a thread that is not there), its kernel
+            // stack, with the frame the request would read or write,
+            // freed.
+            let still = can_ptrace(&me, &p).and_then(|()| {
+                if p.thread_by_tid(td2.tid())
+                    .is_some_and(|t| Arc::ptr_eq(&t, &td2))
+                {
+                    Ok(())
+                } else {
+                    Err(Errno::ESRCH)
+                }
+            });
+            if let Err(e) = still {
+                p.trace.lock().busy = false;
+                p.trace_wait().wake_all();
+                return Err(e);
+            }
         }
     }
     // Every request holds the process for its length (`P2_PTRACEREQ`);
@@ -801,7 +824,15 @@ fn request(
             match kept {
                 Some(a) => args[..n].copy_from_slice(&a[..n]),
                 None => {
-                    let all = with_frame(td2, |f| crate::syscall::args_of(f))?;
+                    // From a copy: the arguments past the registers are
+                    // read from user memory, which is not for under the
+                    // lock `with_frame` holds.
+                    let frame = with_frame(td2, |f| *f)?;
+                    let all = crate::syscall::args_of(&frame, |va| {
+                        let mut word = [0u8; 8];
+                        (rw_memory(s, p, va, &mut word, false) == 8)
+                            .then(|| u64::from_ne_bytes(word))
+                    });
                     args[..n].copy_from_slice(&all[..n]);
                 }
             }
@@ -1301,18 +1332,60 @@ fn remote_request(s: &Sleepable, t: &UserThread) {
     t.process().trace_wait().wake_all();
 }
 
+/// Whether `t` is the calling thread.
+fn is_current(t: &UserThread) -> bool {
+    UserThread::with_current(|c| core::ptr::eq(c, t)) == Some(true)
+}
+
 /// Runs `f` on the frame thread `t` entered the kernel with, to read or
-/// change while it is stopped; `EBUSY` if it has none.
+/// change while it is stopped; `EBUSY` if it has none, `ESRCH` if it has
+/// left its process. `f` runs with the process's thread list locked
+/// (unless `t` is the caller): it must not sleep, fault, or take a lock.
 fn with_frame<R>(t: &UserThread, f: impl FnOnce(&mut TrapFrame) -> R) -> Result<R, Errno> {
-    let p = t.dbg.frame.load(Ordering::Acquire);
-    if p.is_null() {
-        return Err(Errno::EBUSY);
+    let run = |f: &mut dyn FnMut(&mut TrapFrame)| {
+        let p = t.dbg.frame.load(Ordering::Acquire);
+        if p.is_null() {
+            return Err(Errno::EBUSY);
+        }
+        // SAFETY: `t` set it as it entered the kernel from user mode, on
+        // its kernel stack, which holds the frame until it returns there,
+        // and which is not freed while `t` is the caller or is in its
+        // process's thread list (both callers below). `t` is the caller,
+        // or is stopped (the request checked, with no other request in
+        // progress to let it go), so it is not using the frame now: its
+        // own borrows of it (the system call's entry, the return to user
+        // mode) are in frames below where it sleeps, used again only when
+        // it runs. The borrow ends with `f`.
+        f(unsafe { &mut *p });
+        Ok(())
+    };
+    let mut f = Some(f);
+    let mut out = None;
+    let mut call = |frame: &mut TrapFrame| {
+        if let Some(f) = f.take() {
+            out = Some(f(frame));
+        }
+    };
+    if is_current(t) {
+        // Its own frame, on the stack it is running on.
+        run(&mut call)?;
+    } else {
+        // A thread leaves the list (with the list's lock) before it
+        // exits, and its kernel stack is freed only after that: found in
+        // the list, with the lock held for `f`, its stack is there.
+        // The frame pointer of a thread that has gone would dangle.
+        let mut found = Err(Errno::ESRCH);
+        t.process().each_thread(|o| {
+            if core::ptr::eq(Arc::as_ptr(o), t) {
+                found = run(&mut call);
+                false
+            } else {
+                true
+            }
+        });
+        found?;
     }
-    // SAFETY: `t` set it as it entered the kernel from user mode, on its
-    // kernel stack, which holds the frame until it returns there; it is
-    // stopped (the request checked), so nothing else touches the frame
-    // until the debugger lets it go, and the borrow ends with `f`.
-    Ok(f(unsafe { &mut *p }))
+    out.ok_or(Errno::EBUSY)
 }
 
 /// `ptrace_set_pc`.
@@ -1357,14 +1430,24 @@ fn write_regs(t: &UserThread, r: &Reg) -> Result<(), Errno> {
     Ok(())
 }
 
-/// `fill_fpregs`: from the thread's saved FPU state.
+/// `fill_fpregs`: from the thread's saved FPU state, or for the calling
+/// thread (a core dump's own) from its registers as they are now, as
+/// FreeBSD's saves the live state first for `curthread` (`fpugetregs`,
+/// arm64's `vfp_save_state`).
 pub(crate) fn read_fpregs(t: &UserThread) -> Result<Fpreg, Errno> {
+    if is_current(t) {
+        // The saved area is what the thread had when it last left a CPU,
+        // and a preemption may write it at any time.
+        let image = crate::signal::FpuImage::saved().ok_or(Errno::ENOMEM)?;
+        return Ok(machdep::fill_fpregs(image.bytes()));
+    }
     let st = t.sched().ok_or(Errno::EBUSY)?;
     let (ptr, len) = st.fpu_area().ok_or(Errno::EINVAL)?;
-    // SAFETY: `t` is stopped for its debugger (the request checked), so
-    // off CPU, its state saved in those `len` bytes; it stays stopped
-    // while this reads, and nothing else uses the area.
-    let area = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
+    // SAFETY: `t` is not the caller and is stopped (for its debugger: the
+    // request checked; or at the boundary for a core dump), so off CPU,
+    // its state saved in those `len` bytes; it stays stopped while this
+    // reads, and nothing writes the area meanwhile.
+    let area = unsafe { core::slice::from_raw_parts(ptr, len) };
     Ok(machdep::fill_fpregs(area))
 }
 
@@ -1372,7 +1455,13 @@ pub(crate) fn read_fpregs(t: &UserThread) -> Result<Fpreg, Errno> {
 fn write_fpregs(t: &UserThread, r: &Fpreg) -> Result<(), Errno> {
     let st = t.sched().ok_or(Errno::EBUSY)?;
     let (ptr, len) = st.fpu_area().ok_or(Errno::EINVAL)?;
-    // SAFETY: as in `read_fpregs`; the thread loads the area as it next
+    // The caller's own registers are live, not in its area; no request
+    // sets its own (`can_ptrace` is of another process).
+    if is_current(t) {
+        return Err(Errno::EBUSY);
+    }
+    // SAFETY: as in `read_fpregs`, and nothing else reads the area
+    // meanwhile (one request at a time); the thread loads it as it next
     // runs.
     let area = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
     machdep::set_fpregs(area, r);
@@ -1380,9 +1469,17 @@ fn write_fpregs(t: &UserThread, r: &Fpreg) -> Result<(), Errno> {
 }
 
 /// Thread `t`'s user thread register `which` (0: amd64's FS base or
-/// arm64's TPIDR_EL0; 1: amd64's GS base), as it stopped.
+/// arm64's TPIDR_EL0; 1: amd64's GS base), as it stopped; the calling
+/// thread's (a core dump's own) as they are now: what it keeps is from
+/// when it last left a CPU, and user mode may have set them since.
 fn user_tls(t: &UserThread, which: usize) -> u64 {
-    // SAFETY: `t` is stopped for its debugger, so off CPU.
+    if is_current(t) {
+        // The CPU's registers are this thread's wherever it runs (a
+        // switch saves and loads them).
+        return [hal::user::tls(), hal::user::tls2()][which];
+    }
+    // SAFETY: `t` is not the caller and is stopped (for its debugger, or
+    // at the boundary for a core dump), so off CPU.
     t.sched().map_or(0, |st| unsafe { st.user_tls() }[which])
 }
 
@@ -1542,7 +1639,7 @@ mod machdep {
     }
 
     /// The FXSAVE part of the thread's XSAVE area.
-    pub(super) fn fill_fpregs(area: &mut [u8]) -> Fpreg {
+    pub(super) fn fill_fpregs(area: &[u8]) -> Fpreg {
         let mut r = Fpreg::default();
         let n = size_of::<Fpreg>().min(area.len());
         crate::uaccess::bytes_of_mut(&mut r)[..n].copy_from_slice(&area[..n]);
@@ -1667,7 +1764,7 @@ mod machdep {
     /// The Q registers and FPSR/FPCR from the thread's saved state (the
     /// HAL's layout: the V registers, each the start of its Z register
     /// where there is SVE, and FPSR and FPCR after them).
-    pub(super) fn fill_fpregs(area: &mut [u8]) -> Fpreg {
+    pub(super) fn fill_fpregs(area: &[u8]) -> Fpreg {
         let mut r = Fpreg::default();
         for (i, q) in r.fp_q.iter_mut().enumerate() {
             let at = crate::arch::fpu::vreg_offset(i);
@@ -1783,13 +1880,18 @@ pub(crate) fn user_bases(t: &UserThread) -> (u64, u64) {
     (user_tls(t, 0), user_tls(t, 1))
 }
 
-/// A copy of thread `t`'s saved XSAVE area, as it stopped.
+/// A copy of thread `t`'s saved XSAVE area, as it stopped; the calling
+/// thread's (a core dump's own) state as it is now (`fpugetregs` saves
+/// the live state for `curthread`).
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn xsave_area(t: &UserThread) -> Option<Vec<u8>> {
+    if is_current(t) {
+        return Some(crate::signal::FpuImage::saved()?.bytes().to_vec());
+    }
     let (ptr, len) = t.sched()?.fpu_area()?;
-    // SAFETY: `t` is stopped (at the boundary, for a core dump), so off
-    // CPU, its state saved in those `len` bytes; nothing changes it while
-    // this copies.
+    // SAFETY: `t` is not the caller and is stopped (at the boundary, for
+    // a core dump), so off CPU, its state saved in those `len` bytes;
+    // nothing changes it while this copies.
     Some(unsafe { core::slice::from_raw_parts(ptr, len) }.to_vec())
 }
 

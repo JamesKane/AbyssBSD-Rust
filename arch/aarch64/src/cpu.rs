@@ -216,7 +216,10 @@ pub(crate) struct CpuLocal {
     interrupts: u32,
 }
 
-// Written once by `init_boot_cpu`, on the boot CPU, before anything reads it.
+// The boot CPU's block, in use for the kernel's whole life. `init_boot_cpu`
+// points `TPIDR_EL1` at it before anything reads it; from then on only the
+// CPU whose `TPIDR_EL1` holds its address touches it, with interrupts
+// masked or in one step that a preemption cannot split.
 static CPU0: Racy<CpuLocal> = Racy::new(CpuLocal {
     self_ptr: core::ptr::null(),
     cpu: 0,
@@ -325,16 +328,18 @@ pub fn current_thread() -> *const () {
     read_sysreg!("sp_el0") as *const ()
 }
 
-/// Runs `f` on this CPU's block with IRQs masked: finding the block and
+/// Runs `f` on this CPU's block with interrupts masked: finding the block and
 /// updating it take several instructions, and a preemption between them
 /// could move the thread to another CPU.
 fn with_local<R>(f: impl FnOnce(&mut CpuLocal) -> R) -> R {
     let daif = read_sysreg!("daif");
-    // SAFETY: masking IRQs on this CPU; restored below.
-    unsafe { asm!("msr daifset, #2", options(nomem, nostack)) };
+    // SAFETY: masking interrupt requests of both kinds on this CPU;
+    // restored below.
+    unsafe { asm!("msr daifset, #3", options(nomem, nostack)) };
     let p = read_sysreg!("tpidr_el1") as *mut CpuLocal;
-    // SAFETY: TPIDR_EL1 points at this CPU's block, and with IRQs masked
-    // nothing else on this CPU touches it.
+    // SAFETY: TPIDR_EL1 points at this CPU's block, which only this CPU
+    // touches, and with interrupt requests and fast interrupt requests
+    // masked no handler runs here to touch it.
     let r = f(unsafe { &mut *p });
     // SAFETY: restores the saved mask.
     unsafe { asm!("msr daif, {}", in(reg) daif, options(nomem, nostack)) };
@@ -413,6 +418,11 @@ pub(crate) fn read_sp_el0() -> u64 {
 }
 
 /// Records the running thread. Interrupts must be masked.
+///
+/// For `hal::set_current_thread` alone, whose contract is this one's:
+/// `t` is null or starts with a `hal::ThreadLocal` and stays valid while
+/// it runs here, since the critical-section counts dereference it later.
+/// It is not an `unsafe fn` only because that hook is its one caller.
 pub fn set_current_thread(t: *const ()) {
     let p = read_sysreg!("tpidr_el1") as *mut CpuLocal;
     // SAFETY: as above; only this CPU writes its block. `SP_EL0` is the
@@ -500,7 +510,9 @@ pub fn semihosting_exit(code: u64) {
     // ADP_Stopped_ApplicationExit and the exit code.
     let block: [u64; 2] = [0x2_0026, code];
     // SAFETY: the semihosting call reads the two-word block and ends the
-    // emulator; if it returns, nothing was changed.
+    // emulator, so nothing runs after it. The block declares `x0` an
+    // input only, though the call would return its result there: sound
+    // because `SYS_EXIT_EXTENDED` does not return under QEMU.
     unsafe {
         asm!(
             "hlt #0xf000",

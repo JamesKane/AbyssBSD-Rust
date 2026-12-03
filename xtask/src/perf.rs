@@ -1436,7 +1436,7 @@ const MULTIUSER_RUN: &str = "#!/bin/sh\n\
 
 /// The kernel's first console line: FreeBSD's message buffer banner, and
 /// AbyssBSD's own.
-const KERNEL_FIRST: [&str; 2] = ["---<<BOOT>>---", ") kernel at 0x"];
+const KERNEL_FIRST: [&str; 2] = ["---<<BOOT>>---", ") kernel"];
 /// The line both kernels print before mounting the root and starting
 /// init (`vfs_mountroot`).
 const MOUNTROOT: &str = "Trying to mount root from ";

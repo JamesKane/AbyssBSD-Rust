@@ -723,6 +723,46 @@ const BOOT_CASES: &[BootCase] = &[
         smbios_system: None,
         devices: &[],
     },
+    // The loader's random slide (KASLR): the same image booted three
+    // times is not at the same address each time (`boot`'s check; one
+    // quick kernel test per boot).
+    BootCase {
+        name: "x86_64-kaslr",
+        vmm: Vmm::Qemu,
+        arch: Arch::X86_64,
+        el2: false,
+        iommu: false,
+        warm_reset: false,
+        cmdline: "abyss.test.only=kernel::tests::kaslr_slide_is_aligned",
+        pass_status: 33,
+        expect: &[],
+        expect_saved: None,
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    // The loader's random slide (KASLR): the same image booted three
+    // times is not at the same address each time (`boot`'s check; one
+    // quick kernel test per boot).
+    BootCase {
+        name: "aarch64-kaslr",
+        vmm: Vmm::Qemu,
+        arch: Arch::Aarch64,
+        el2: false,
+        iommu: false,
+        warm_reset: false,
+        cmdline: "abyss.test.only=kernel::tests::kaslr_slide_is_aligned",
+        pass_status: 0,
+        expect: &[],
+        expect_saved: None,
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
 ];
 
 /// The multi-user boot (docs/MULTIUSER.md §14): the installed root boots
@@ -1385,6 +1425,33 @@ fn boot(
             }),
         other => Err(format!("{other:?}")),
     };
+    // The slide cases boot twice more: three boots at one address would
+    // be one chance in 65,536 if the slide is random.
+    let verdict = if case.name.ends_with("-kaslr") {
+        verdict.and_then(|()| {
+            let mut slides = vec![slide_of(&text)?];
+            for n in 2..=3 {
+                let again = log.with_file_name(format!("boot-{}-{n}.log", case.name));
+                let run = vm
+                    .run_captured(Duration::from_secs(secs), &again, verbose)
+                    .map_err(|e| e.to_string())?;
+                if !matches!(run.outcome, Outcome::Passed) {
+                    return Err(format!("boot {n}: {:?}", run.outcome));
+                }
+                slides.push(slide_of(
+                    &std::fs::read_to_string(&again).unwrap_or_default(),
+                )?);
+            }
+            println!("{}: slides {slides:x?}", case.name);
+            if slides.iter().all(|s| *s == slides[0]) {
+                Err(format!("three boots, one slide: {:#x}", slides[0]))
+            } else {
+                Ok(())
+            }
+        })
+    } else {
+        verdict
+    };
     // The kernel test left a UFS2 file system on its disk: on a FreeBSD
     // host, FreeBSD's own fsck_ffs must find it clean too.
     let verdict = verdict.and_then(|()| crate::fs::check_ufs_if_any(&ufsrw));
@@ -1392,6 +1459,20 @@ fn boot(
         println!("{}: serial log at {}", case.name, log.display());
     }
     Ok(verdict)
+}
+
+/// The slide in the kernel's banner ("... kernel at 0x..., slide 0x...").
+fn slide_of(log: &str) -> std::result::Result<u64, String> {
+    log.lines()
+        .filter(|l| l.contains("AbyssBSD") && l.contains("kernel at"))
+        .find_map(|l| {
+            let hex = l.split("slide 0x").nth(1)?;
+            let end = hex
+                .find(|c: char| !c.is_ascii_hexdigit())
+                .unwrap_or(hex.len());
+            u64::from_str_radix(&hex[..end], 16).ok()
+        })
+        .ok_or_else(|| "the log has no kernel banner with a slide".to_string())
 }
 
 /// For a warm-reset case: the ESP holds the first boot's log.

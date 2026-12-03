@@ -124,8 +124,36 @@ pub(crate) fn narg_of(code: u32) -> usize {
 }
 
 /// The arguments of the call `f` holds, as `syscallenter` read them.
-pub(crate) fn args_of(f: &TrapFrame) -> [u64; 8] {
-    decode(f, &mut Ok(())).args
+/// `f` is another thread's frame (a debugger asks): arguments on its stack
+/// are read with `read`, from its address space, and are zero where that
+/// fails.
+pub(crate) fn args_of(f: &TrapFrame, read: impl Fn(u64) -> Option<u64>) -> [u64; 8] {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let (number, regs): (u64, &[u64]) =
+            if f.rax == Sysno::Syscall as u64 || f.rax == Sysno::SyscallQuad as u64 {
+                (f.rdi, &[f.rsi, f.rdx, f.r10, f.r8, f.r9])
+            } else {
+                (f.rax, &[f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9])
+            };
+        decode_from(f, &mut Ok(()), number, regs, |va| {
+            read(va).ok_or(Errno::EFAULT)
+        })
+        .args
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let _ = read;
+        decode(f, &mut Ok(())).args
+    }
+}
+
+/// Reads a word of the caller's own stack.
+#[cfg(target_arch = "x86_64")]
+fn own_stack(va: u64) -> Result<u64, Errno> {
+    crate::uaccess::UserPtr::<u64>::new(va)
+        .read()
+        .map_err(|_| Errno::EFAULT)
 }
 
 /// How many arguments the call numbered `number` takes; none for one
@@ -142,12 +170,24 @@ fn narg(number: u64) -> usize {
 #[inline(always)]
 fn decode(f: &TrapFrame, fetched: &mut Result<(), Errno>) -> Call {
     if f.rax == Sysno::Syscall as u64 || f.rax == Sysno::SyscallQuad as u64 {
-        return decode_from(f, fetched, f.rdi, &[f.rsi, f.rdx, f.r10, f.r8, f.r9]);
+        return decode_from(
+            f,
+            fetched,
+            f.rdi,
+            &[f.rsi, f.rdx, f.r10, f.r8, f.r9],
+            own_stack,
+        );
     }
     // The common call: the six registers, whole, and nothing to read.
     let (live, narg) = Call::entry(f.rax);
     if narg > 6 {
-        return decode_from(f, fetched, f.rax, &[f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9]);
+        return decode_from(
+            f,
+            fetched,
+            f.rax,
+            &[f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9],
+            own_stack,
+        );
     }
     Call {
         number: f.rax,
@@ -161,14 +201,20 @@ fn decode(f: &TrapFrame, fetched: &mut Result<(), Errno>) -> Call {
 /// call `number`, whose first arguments are `regs`.
 #[cfg(target_arch = "x86_64")]
 #[cold]
-fn decode_from(f: &TrapFrame, fetched: &mut Result<(), Errno>, number: u64, regs: &[u64]) -> Call {
+fn decode_from(
+    f: &TrapFrame,
+    fetched: &mut Result<(), Errno>,
+    number: u64,
+    regs: &[u64],
+    read: impl Fn(u64) -> Result<u64, Errno>,
+) -> Call {
     let mut call = Call::numbered(number);
     call.args[..regs.len()].copy_from_slice(regs);
     for (i, arg) in call.args[regs.len()..call.narg.max(regs.len())]
         .iter_mut()
         .enumerate()
     {
-        match crate::uaccess::UserPtr::<u64>::new(f.rsp + 8 + 8 * i as u64).read() {
+        match read(f.rsp.wrapping_add(8 + 8 * i as u64)) {
             Ok(v) => *arg = v,
             Err(_) => *fetched = Err(Errno::EFAULT),
         }

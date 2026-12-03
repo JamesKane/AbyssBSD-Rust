@@ -20,9 +20,14 @@ struct Sky1Scmi;
 impl sky1_pd::Conduit for Sky1Scmi {
     fn scmi_smc(&self, page: u64, offset: u64) -> i64 {
         const SCMI_SMC: u64 = 0xC200_0001;
+        // The caller must pass the page number and offset of the shared-memory window the bus
+        // granted it, and nothing else: both go to the firmware unchecked, and it reads and
+        // writes 128 bytes wherever they point. `sky1_pd`, the one holder of this grant, takes
+        // them from that resource.
         // SAFETY: a fast SiP call to Trusted Firmware through the PSCI conduit. Its only memory
-        // effect is on the agent's shared memory (`page` and `offset` name it), which the UEFI
-        // map reserves, so no memory the kernel uses is touched; registers are as SMCCC says.
+        // effect is on the agent's shared memory (`page` and `offset` name it, by the rule
+        // above), which the UEFI map reserves, so no memory the kernel uses is touched;
+        // registers are as SMCCC says.
         unsafe {
             crate::arch::smp::psci_call(crate::smp::psci_conduit(), SCMI_SMC, page, offset, 0)
         }

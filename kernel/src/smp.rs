@@ -31,14 +31,19 @@ const START_TIMEOUT_NS: u64 = 1_000_000_000;
 static ONLINE: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 
 /// A zeroed `T` on the heap, leaked: for per-CPU blocks too large to
-/// build on a kernel stack, where all-zero is a valid value.
+/// build on a kernel stack.
+///
+/// Only for a `T` that is not zero-sized and of which all-zero bytes are
+/// a valid value: nothing checks either. Its two callers pass the two
+/// architectures' `CpuBlock`.
 fn leak_zeroed<T>() -> &'static mut T {
     let layout = Layout::new::<T>();
-    // SAFETY: `T` is not zero-sized (both per-CPU block types are large).
+    // SAFETY: `T` is not zero-sized (the rule above: both per-CPU block
+    // types are large).
     let p = unsafe { alloc_zeroed(layout) }.cast::<T>();
     assert!(!p.is_null(), "out of memory for a per-CPU block");
-    // SAFETY: freshly allocated, zeroed (valid for the callers' types),
-    // and never freed.
+    // SAFETY: freshly allocated, never freed, and zeroed, which is a
+    // value of `T` by the rule above (true of both `CpuBlock` types).
     unsafe { &mut *p }
 }
 
@@ -71,10 +76,23 @@ pub(crate) fn start_cpus() -> usize {
             kprintln!("smp: more than {MAX_CPUS} CPUs; ignoring the rest");
             break;
         }
-        if start(CpuId(next), hw) {
-            next += 1;
-        } else {
-            failed += 1;
+        match start(CpuId(next), hw) {
+            Started::Online => next += 1,
+            // It never ran: its number and the trampoline are free.
+            Started::Not => failed += 1,
+            Started::Lost => {
+                // It was started and may still come up, as `next`, on the
+                // stack and with the per-CPU block it was given: neither
+                // that number nor (on x86) the one trampoline page, whose
+                // stack and argument it may not have read yet, can go to
+                // another CPU. A hole in the numbers is not possible
+                // either (the scheduler counts CPUs as they join), so
+                // the rest stay off. (FreeBSD's `start_all_aps` panics
+                // here: "AP #%d (PHY# %d) failed!".)
+                failed += 1;
+                kprintln!("smp: not starting the CPUs after it");
+                break;
+            }
         }
     }
     let online = sched::online_cpus();
@@ -111,8 +129,18 @@ fn in_number_order(ids: Vec<u64>, _boot: Option<u64>) -> Vec<u64> {
     ids
 }
 
+/// How [`start`] went.
+enum Started {
+    /// Checked in and in the scheduler.
+    Online,
+    /// The start itself failed: the CPU runs none of our code.
+    Not,
+    /// Started, but it did not check in in time; it may yet.
+    Lost,
+}
+
 /// Starts one CPU as logical `cpu`; waits until it is up.
-fn start(cpu: CpuId, hw: u64) -> bool {
+fn start(cpu: CpuId, hw: u64) -> Started {
     let stack = KernelStack::new(crate::threads::STACK_PAGES).expect("AP stack");
     let top = stack.top().get();
     // The stack becomes the CPU's idle thread stack for good.
@@ -120,18 +148,18 @@ fn start(cpu: CpuId, hw: u64) -> bool {
     crate::intc::set_hw_id(cpu, hw);
     if !arch_start(cpu, hw, top) {
         kprintln!("smp: cpu{} (id {hw:#x}) did not start", cpu.0);
-        return false;
+        return Started::Not;
     }
     let deadline = crate::time::now_ns() + START_TIMEOUT_NS;
     // Checked in, then joined the scheduler (which publishes it).
     while !ONLINE[cpu.index()].load(Ordering::Acquire) || sched::online_cpus() <= cpu.index() {
         if crate::time::now_ns() > deadline {
             kprintln!("smp: cpu{} (id {hw:#x}) did not check in", cpu.0);
-            return false;
+            return Started::Lost;
         }
         core::hint::spin_loop();
     }
-    true
+    Started::Online
 }
 
 /// The first kernel code on a started CPU (from the arch AP entry).
@@ -172,7 +200,10 @@ fn arch_start(cpu: CpuId, hw: u64, stack_top: u64) -> bool {
     }));
     let put = |off: usize, v: u64| {
         // SAFETY: the trampoline page is ours (reserved low memory, in the
-        // DMAP); `off` is within its data area.
+        // DMAP); `off` is within its data area. No started CPU can still
+        // read it: every earlier one checked in (it runs on its own stack,
+        // past the trampoline) or was never sent a startup message, since
+        // `start_cpus` starts no CPU after one that was lost.
         unsafe { ((page.get() + off as u64) as *mut u64).write_volatile(v) };
     };
     put(smp::DATA_STACK, stack_top);
@@ -449,6 +480,12 @@ fn cross_call(_pinned: &PreemptGuard, va: VirtAddr, len: u64, targets: Targets) 
 /// Set by a panic: every other CPU stops at its next cross-call
 /// interrupt (FreeBSD's `stop_cpus_hard`).
 static STOPPING: AtomicBool = AtomicBool::new(false);
+/// Whether a panic has asked the other CPUs to stop ([`stop_others`] has
+/// run): the console's lock may be broken only then.
+pub(crate) fn stopping() -> bool {
+    STOPPING.load(Ordering::Acquire)
+}
+
 /// How many CPUs have stopped for a panic.
 static STOPPED: AtomicU32 = AtomicU32::new(0);
 

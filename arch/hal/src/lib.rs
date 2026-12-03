@@ -197,6 +197,12 @@ pub mod atomic {
     /// Records whether this CPU has FEAT_LSE: used only if the boot CPU
     /// has it and no later CPU lacks it. Called by the architecture as
     /// each CPU starts, the boot CPU first.
+    ///
+    /// For the architecture crate only, with what the CPU's identification
+    /// registers say: the instructions below are used on this word alone.
+    /// A `true` for a CPU without them is an undefined-instruction trap in
+    /// the kernel at the next contended lock (a crash, not a stray memory
+    /// access).
     pub fn cpu_has_lse(boot: bool, has: bool) {
         if boot || !has {
             LSE.store(has, Ordering::Relaxed);
@@ -222,7 +228,9 @@ pub mod atomic {
         if LSE.load(Ordering::Relaxed) {
             let mut found = old;
             // SAFETY: `CASAL` on the atomic's own word, which is valid and
-            // aligned; every CPU has the instruction (`LSE`).
+            // aligned. `LSE` says every CPU has the instruction, as far as
+            // `cpu_has_lse` was told the truth; where it was not, this
+            // traps as an undefined instruction and touches no memory.
             unsafe {
                 core::arch::asm!(
                     ".arch_extension lse",
@@ -248,7 +256,8 @@ pub mod atomic {
         if LSE.load(Ordering::Relaxed) {
             let old: usize;
             // SAFETY: `LDADDA` on the atomic's own word, which is valid and
-            // aligned; every CPU has the instruction (`LSE`).
+            // aligned; `LSE` says every CPU has the instruction (as in
+            // `cas`).
             unsafe {
                 core::arch::asm!(
                     ".arch_extension lse",
@@ -349,6 +358,10 @@ pub unsafe fn set_current_thread(p: *const ()) {
 
 /// Waits until an interrupt is pending. Call with interrupts masked; it
 /// returns with them masked, possibly after servicing the interrupt.
+///
+/// Like [`irq::enable`], it lets interrupt handlers run, so it must not be
+/// called where masked interrupts are what keeps something sound (see
+/// there). The idle loop is its caller.
 pub fn wait_for_interrupt() {
     #[cfg(target_os = "none")]
     // SAFETY: defined by the linked arch crate with this signature.
@@ -890,6 +903,15 @@ pub mod irq {
     }
 
     /// Unmasks interrupts unconditionally (a new thread's first step).
+    ///
+    /// A safe function that other code's safety rests on: wherever a
+    /// `// SAFETY:` comment in the kernel says "interrupts are masked" (a
+    /// reference to per-CPU data, `set_kernel_stack`, [`switch`](super::switch)),
+    /// nothing may call this, [`restore`] of an older state, or
+    /// [`wait_for_interrupt`](super::wait_for_interrupt) until that region
+    /// ends. Call it only where the caller itself knows no such region is
+    /// open: a new thread's first step, or the end of a region the caller
+    /// began.
     #[inline]
     pub fn enable() {
         #[cfg(target_os = "none")]

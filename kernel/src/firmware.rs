@@ -168,9 +168,10 @@ pub(crate) fn set_wakeup_time(enable: u8, t: &Time) -> Result<(), Errno> {
     status(unsafe { call(|rs| (rs.set_wakeup_time)(enable, t)) })
 }
 
-/// `GetVariable` (`efi_var_get`): `name` is NUL-terminated UCS-2 (the
-/// caller checks), `attrib` and `size` are updated as firmware leaves
-/// them; `size` starts as the room in `data`, at most `data.len()`.
+/// `GetVariable` (`efi_var_get`): `name` is NUL-terminated UCS-2
+/// (`EINVAL` if it holds no NUL), `attrib` and `size` are updated as
+/// firmware leaves them; `size` starts as the room in `data`, at most
+/// `data.len()`.
 pub(crate) fn get_variable(
     name: &[u16],
     vendor: &RawGuid,
@@ -178,15 +179,18 @@ pub(crate) fn get_variable(
     size: &mut usize,
     data: &mut [u8],
 ) -> Result<(), Errno> {
+    if !name.contains(&0) {
+        return Err(Errno::EINVAL);
+    }
     *size = (*size).min(data.len());
     let data = data.as_mut_ptr();
     // SAFETY: every pointer is to kernel memory: `name` ends in a NUL
-    // within it, and `data` holds `*size` bytes.
+    // within it (checked above), and `data` holds `*size` bytes.
     status(unsafe { call(|rs| (rs.get_variable)(name.as_ptr(), vendor, attrib, size, data)) })
 }
 
 /// `GetNextVariableName` (`efi_var_nextname`): `name` holds the previous
-/// name (NUL-terminated within it, the caller checks) and receives the
+/// name (NUL-terminated within the room, or `EINVAL`) and receives the
 /// next; `size` is the room in bytes (at most `name`'s), updated to the
 /// size needed or written.
 pub(crate) fn next_variable_name(
@@ -195,26 +199,34 @@ pub(crate) fn next_variable_name(
     vendor: &mut RawGuid,
 ) -> Result<(), Errno> {
     *size = (*size).min(name.len() * 2);
+    if !name[..*size / 2].contains(&0) {
+        return Err(Errno::EINVAL);
+    }
     let name = name.as_mut_ptr();
-    // SAFETY: kernel memory; `name` has `*size` bytes of room.
+    // SAFETY: kernel memory; `name` has `*size` bytes of room, and the
+    // previous name ends in a NUL within them (checked above).
     status(unsafe { call(|rs| (rs.get_next_variable_name)(size, name, vendor)) })
 }
 
 /// `SetVariable` (`efi_var_set`): empty `data` deletes the variable (a
-/// null data pointer, as FreeBSD passes).
+/// null data pointer, as FreeBSD passes). `EINVAL` if `name` holds no
+/// NUL.
 pub(crate) fn set_variable(
     name: &[u16],
     vendor: &RawGuid,
     attrib: u32,
     data: &[u8],
 ) -> Result<(), Errno> {
+    if !name.contains(&0) {
+        return Err(Errno::EINVAL);
+    }
     let ptr = if data.is_empty() {
         core::ptr::null()
     } else {
         data.as_ptr()
     };
-    // SAFETY: kernel memory: `name` ends in a NUL within it, `ptr` holds
-    // `data.len()` bytes or is null for none.
+    // SAFETY: kernel memory: `name` ends in a NUL within it (checked
+    // above), `ptr` holds `data.len()` bytes or is null for none.
     status(unsafe { call(|rs| (rs.set_variable)(name.as_ptr(), vendor, attrib, data.len(), ptr)) })
 }
 

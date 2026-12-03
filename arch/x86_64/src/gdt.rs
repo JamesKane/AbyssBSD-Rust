@@ -160,9 +160,15 @@ pub(crate) unsafe fn load(block: &'static mut CpuBlock, cpu: u32) {
         .into_iter()
         .zip(block.ist.iter_mut())
     {
-        // SAFETY: one past the end of the stack array.
-        let top = unsafe { stack.0.as_mut_ptr().add(IST_STACK_SIZE) } as u64;
-        block.tss.ist[usize::from(slot - 1)] = top;
+        // The stack's top two words are not stack: the first holds this
+        // CPU's kernel GS base, which the entry code for these vectors
+        // compares with the live one (`abyss_trap_paranoid`).
+        // SAFETY: inside the stack array, 16 bytes below its end, and
+        // aligned as the array is.
+        let top = unsafe { stack.0.as_mut_ptr().add(IST_STACK_SIZE - 16) };
+        // SAFETY: as above; nothing runs on this stack yet.
+        unsafe { top.cast::<u64>().write((&raw const block.local) as u64) };
+        block.tss.ist[usize::from(slot - 1)] = top as u64;
     }
     let base = (&raw const block.tss) as u64;
     let limit = (size_of::<Tss>() - 1) as u64;
@@ -223,11 +229,69 @@ pub(crate) unsafe fn load(block: &'static mut CpuBlock, cpu: u32) {
     unsafe { cpu::wrmsr(MSR_GS_BASE, (&raw const block.local) as u64) };
 }
 
+/// On entering the NMI handler: moves the stack the next NMI would be
+/// delivered on to the lower half of this one, and returns true; false
+/// if that was done already (this NMI is a second one, inside the first).
+///
+/// An NMI masks further ones until the next `iretq`, any `iretq`: a
+/// fault the handler takes and recovers from (the report's walk of a
+/// broken frame chain) lets a second NMI in, and delivered at the same
+/// stack top it would overwrite the first one's frame and all above it.
+///
+/// # Safety
+///
+/// In the NMI handler only, before anything in it can fault.
+pub(crate) unsafe fn nmi_enter() -> bool {
+    let block: *mut CpuBlock;
+    // SAFETY: `gs:[0]` is this CPU's block (`CpuLocal` is its first
+    // field).
+    unsafe { asm!("mov {}, gs:[0]", out(reg) block, options(nostack, readonly)) };
+    let slot = usize::from(IST_NMI - 1);
+    // SAFETY: this CPU's block, which only it touches; the CPU reads the
+    // field when it delivers an NMI, which it cannot be doing now.
+    unsafe {
+        let stack = (&raw mut (*block).ist[1]).cast::<u8>();
+        let whole = stack.add(IST_STACK_SIZE - 16) as u64;
+        let ist = &raw mut (*block).tss.ist[slot];
+        if ist.read_unaligned() != whole {
+            return false;
+        }
+        // The lower half's top, with the kernel GS base above it as the
+        // whole stack has (`load`).
+        let half = stack.add(IST_STACK_SIZE / 2 - 16);
+        half.cast::<u64>().write((&raw const (*block).local) as u64);
+        ist.write_unaligned(half as u64);
+    }
+    true
+}
+
+/// On leaving the NMI handler, after [`nmi_enter`] returned true: the
+/// next NMI is delivered at the stack's top again.
+///
+/// # Safety
+///
+/// In the NMI handler only, with nothing after it that can fault before
+/// the handler's `iretq`.
+pub(crate) unsafe fn nmi_leave() {
+    let block: *mut CpuBlock;
+    // SAFETY: as in `nmi_enter`.
+    unsafe { asm!("mov {}, gs:[0]", out(reg) block, options(nostack, readonly)) };
+    // SAFETY: as in `nmi_enter`.
+    unsafe {
+        let stack = (&raw mut (*block).ist[1]).cast::<u8>();
+        let ist = &raw mut (*block).tss.ist[usize::from(IST_NMI - 1)];
+        ist.write_unaligned(stack.add(IST_STACK_SIZE - 16) as u64);
+    }
+}
+
 /// The current CPU's number.
 pub fn cpu_id() -> u32 {
     let id: u32;
     // SAFETY: GS points at this CPU's `CpuLocal` from `load` on; `cpu` is
-    // at offset 8.
+    // at offset 8. Nothing checks that `load` ran: this and the other
+    // `gs:` readers here must not be called before it (the entry code
+    // calls `load` first on every CPU), or they read through whatever
+    // base the firmware left.
     unsafe { asm!("mov {:e}, gs:[8]", out(reg) id, options(nostack, readonly)) };
     id
 }

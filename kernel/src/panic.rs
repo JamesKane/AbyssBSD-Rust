@@ -98,10 +98,26 @@ pub(crate) fn fatal_trap(report: &arch::TrapReport) -> ! {
     stop(false)
 }
 
+/// NMIs a kernel test is about to send itself, and those taken.
+#[cfg(feature = "ktest")]
+pub(crate) static EXPECTED_NMIS: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "ktest")]
+pub(crate) static TEST_NMIS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 /// An NMI (`bhyvectl --inject-nmi`, QEMU's `nmi`): where this CPU is,
 /// then back to it, so a hung machine can be asked CPU by CPU.
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub(crate) fn nmi(report: &arch::TrapReport) {
+    // A kernel test's own NMIs are counted and say nothing.
+    #[cfg(feature = "ktest")]
+    if EXPECTED_NMIS
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+        .is_ok()
+    {
+        TEST_NMIS.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     // One CPU's report at a time: an NMI sent to all of them lands at
     // once. Only NMIs take it, and they do not nest.
     static PRINTING: AtomicBool = AtomicBool::new(false);

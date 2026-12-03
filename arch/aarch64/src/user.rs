@@ -92,6 +92,14 @@ pub fn e0pd1() -> bool {
     crate::cpu::read_sysreg!("tcr_el1") & TCR_E0PD1 != 0
 }
 
+/// Whether this CPU has FEAT_PAN (`ID_AA64MMFR1_EL1.PAN`): the kernel
+/// cannot read or write user pages but through the unprivileged loads and
+/// stores.
+#[must_use]
+pub fn has_pan() -> bool {
+    (crate::cpu::id_register(7, 1) >> 20) & 0xf != 0
+}
+
 /// `SCTLR_EL1.SPAN`: when clear, taking an exception to EL1 sets PAN.
 const SCTLR_SPAN: u64 = 1 << 23;
 /// `SCTLR_EL1.MSCEn`: the FEAT_MOPS instructions are enabled at EL0.
@@ -248,7 +256,10 @@ pub fn user_frame(entry: u64, sp: u64, arg: u64) -> crate::trap::TrapFrame {
 ///
 /// The thread must run in a user address space where `frame` makes
 /// sense; its kernel stack above the caller is abandoned (`SP_EL1` ends
-/// where the frame did). Interrupts must be masked.
+/// where the frame did). Interrupts must be masked. `frame` must be at a
+/// 16-byte aligned address (the type asks only for 8): it becomes the
+/// stack pointer, here and for every later exception, and a misaligned
+/// one is a stack alignment fault in the kernel.
 pub unsafe fn enter_user(frame: &crate::trap::TrapFrame) -> ! {
     // SAFETY: per the caller's contract; the exception return path pops
     // `frame`, sets SP_EL0, and `eret`s to EL0.

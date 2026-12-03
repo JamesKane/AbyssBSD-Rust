@@ -238,7 +238,9 @@ pub(crate) fn retarget(s: &Sleepable, phys: u64, width: u32, height: u32, stride
     let Some(pixels) = usize::try_from(u64::from(stride) * u64::from(height)).ok() else {
         return false;
     };
-    let size = u64::from(stride) * u64::from(height) * 4;
+    let Some(size) = (u64::from(stride) * u64::from(height)).checked_mul(4) else {
+        return false;
+    };
     let Ok(va) = crate::mm::map_device_wc(vm::PhysAddr::new(phys), size) else {
         return false;
     };

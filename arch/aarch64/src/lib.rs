@@ -152,8 +152,10 @@ unsafe extern "Rust" {
 pub(crate) struct Racy<T>(core::cell::UnsafeCell<T>);
 
 #[cfg(target_os = "none")]
-// SAFETY: every `Racy` documents why its accesses do not race; in Phase 1
-// all of them happen on the boot CPU with interrupts disabled.
+// SAFETY: every `Racy` documents at its use why its accesses do not race
+// (the one use, `cpu::CPU0`, is touched only by the CPU whose `TPIDR_EL1`
+// points at it). The impl has no `T: Send` bound: the type is private to
+// this crate, and that use holds nothing that would need one checked.
 unsafe impl<T> Sync for Racy<T> {}
 
 #[cfg(target_os = "none")]

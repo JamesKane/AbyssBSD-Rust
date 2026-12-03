@@ -53,6 +53,7 @@ pub(crate) fn check() -> Result<()> {
     }
     violations.extend(crate::abicheck::unchecked(&sources));
     violations.extend(vendor_violations(&sources));
+    violations.extend(crate::unsafereview::check()?);
     if violations.is_empty() {
         println!("policy: ok");
         Ok(())

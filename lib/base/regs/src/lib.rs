@@ -81,7 +81,9 @@ impl<B: RegisterBlock> Mmio<B> {
 
     fn reg_ptr<T>(&self, r: Reg<B, T, impl Sized>) -> *mut T {
         // In bounds and aligned: `register_block!` checked the offset
-        // against `B::SIZE` and `T`'s alignment at compile time.
+        // against `B::SIZE` and `T`'s alignment at compile time. Nothing
+        // is checked here, so that holds only for a `Reg` the macro made
+        // (the rule `Reg::new` and `RegArray::new` give their callers).
         (self.base + r.offset()) as *mut T
     }
 
@@ -125,7 +127,10 @@ impl Mmio<Bytes> {
 
     fn ptr<T>(&self, offset: usize) -> *mut T {
         assert!(
-            offset.is_multiple_of(size_of::<T>()) && offset + size_of::<T>() <= self.len,
+            offset.is_multiple_of(size_of::<T>())
+                && offset
+                    .checked_add(size_of::<T>())
+                    .is_some_and(|end| end <= self.len),
             "register offset out of range"
         );
         (self.base + offset) as *mut T

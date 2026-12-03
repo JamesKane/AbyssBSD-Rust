@@ -56,6 +56,12 @@ const _: () = assert!(PAGE as u64 == crate::PAGE_SIZE);
 /// [`PageSource::alloc_pages`] must return memory that is exclusively the
 /// caller's until passed back to [`PageSource::free_pages`], readable and
 /// writable, and aligned to its size (`PAGE_SIZE << order`).
+///
+/// [`PageSource::alloc_pages`] and [`PageSource::free_pages`] must not
+/// allocate from or free to the heap they serve (no `Vec` that grows, no
+/// formatting into a `String`): the heap calls them while it holds the
+/// calling CPU's magazines exclusively, and coming back in would make a
+/// second exclusive reference to them.
 pub unsafe trait PageSource {
     /// A block of `2^order` pages, or `None` when out of memory.
     fn alloc_pages(&self, order: Order) -> Option<NonNull<u8>>;
@@ -316,8 +322,6 @@ const fn capacity(size: usize) -> usize {
 struct CpuMags {
     loaded: *mut Mag,
     prev: *mut Mag,
-    /// Objects in both, for [`Heap::stats`] from other CPUs.
-    cached: AtomicUsize,
 }
 
 impl CpuMags {
@@ -325,7 +329,6 @@ impl CpuMags {
         Self {
             loaded: ptr::null_mut(),
             prev: ptr::null_mut(),
-            cached: AtomicUsize::new(0),
         }
     }
 }
@@ -452,6 +455,10 @@ pub struct Heap<S, const CPUS: usize> {
     classes: [SpinLock<ClassState>; NSLOTS],
     depots: [SpinLock<Depot>; NSLOTS],
     magazines: [[UnsafeCell<CpuMags>; NSLOTS]; CPUS],
+    /// Objects in each CPU's magazines, for [`Heap::stats`] from other
+    /// CPUs: outside the cells, so that reading one never overlaps the
+    /// owner's reference to its magazines.
+    cached: [[AtomicUsize; NSLOTS]; CPUS],
     /// The zones' classes (unused ones are a 16-byte class nothing maps
     /// to), names, and alignments.
     zones: [ClassSpec; MAX_ZONES],
@@ -466,8 +473,10 @@ pub struct Heap<S, const CPUS: usize> {
 }
 
 // SAFETY: class state is behind locks; a CPU's magazines are only touched
-// by that CPU with interrupts masked (see `with_magazine`), and their
-// counts, which others read for statistics, are atomics.
+// by that CPU, from thread context inside a critical section (see
+// `with_mags`): interrupts stay on, and an interrupt handler goes past
+// the magazines to the classes (`hal::interrupt::active`). Their counts,
+// which others read for statistics, are atomics.
 unsafe impl<S: Sync, const CPUS: usize> Sync for Heap<S, CPUS> {}
 // SAFETY: the raw pointers inside are owned by the heap.
 unsafe impl<S: Send, const CPUS: usize> Send for Heap<S, CPUS> {}
@@ -536,6 +545,7 @@ impl<S: PageSource, const CPUS: usize> Heap<S, CPUS> {
             }; NSLOTS],
             depots: [const { SpinLock::new(Depot::new()) }; NSLOTS],
             magazines: [const { [const { UnsafeCell::new(CpuMags::new()) }; NSLOTS] }; CPUS],
+            cached: [const { [const { AtomicUsize::new(0) }; NSLOTS] }; CPUS],
             magazine_pages: AtomicU64::new(0),
             large_pages: AtomicU64::new(0),
             mapped_pages: AtomicU64::new(0),
@@ -815,11 +825,14 @@ impl<S: PageSource, const CPUS: usize> Heap<S, CPUS> {
         assert!(cpu < CPUS, "cpu{cpu} has no heap magazines");
         // SAFETY: only this CPU uses its magazines, from thread context; in
         // the critical section no other thread runs on this CPU until `f`
-        // returns, and interrupt handlers bypass the magazines.
+        // returns, and interrupt handlers bypass the magazines. The
+        // reference is the only one as long as nothing `f` calls comes
+        // back into the heap on this CPU: `f` may call the page source
+        // (`alloc_refill`, `free_flush`, `new_mag`), which must not
+        // allocate or free heap memory there (`PageSource`'s contract).
         let m = unsafe { &mut *self.magazines[cpu][c].get() };
         let r = f(m);
-        m.cached
-            .store(mag_count(m.loaded) + mag_count(m.prev), Ordering::Relaxed);
+        self.cached[cpu][c].store(mag_count(m.loaded) + mag_count(m.prev), Ordering::Relaxed);
         hal::critical::exit();
         r
     }
@@ -973,11 +986,9 @@ impl<S: PageSource, const CPUS: usize> Heap<S, CPUS> {
             s.slabs += class.slabs as u64;
             s.slab_pages += (class.slabs as u64) << spec.order.0;
         }
-        for cpu in &self.magazines {
-            for m in cpu {
-                // SAFETY: only the atomic count is read.
-                let n = unsafe { &(*m.get()).cached }.load(Ordering::Relaxed);
-                s.cached_objects += n as u64;
+        for cpu in &self.cached {
+            for n in cpu {
+                s.cached_objects += n.load(Ordering::Relaxed) as u64;
             }
         }
         for (c, d) in self.depots.iter().enumerate() {

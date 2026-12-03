@@ -49,8 +49,11 @@ const WAITERS: usize = READ_WAITERS | WRITE_WAITERS;
 const BARRED: usize = WRITER | WRITE_WAITERS;
 const SHIFT: u32 = 3;
 const ONE_READER: usize = 1 << SHIFT;
-/// Bits of the reader count (counts, held or only tried, never reach this
-/// many: that is one per thread, at most).
+/// Bits of the reader count. The count is not checked as it is added to
+/// (the read path is one `fetch_add`), so a lock's users must keep its
+/// read holds and tries below 65,536 at once: one per thread at most, and
+/// no read guard forgotten (`mem::forget`) without bound. A count that
+/// carried out would show the lock free to a writer beside live readers.
 const COUNT_BITS: u32 = 16;
 const COUNT_MASK: usize = ((1 << COUNT_BITS) - 1) << SHIFT;
 /// Where the writer's address (divided by 8) sits.
@@ -111,16 +114,23 @@ impl RwCore {
     /// field): a few are taken as a holder that is running, so that
     /// sleeping does not cost a wakeup per handoff, many as one that is
     /// not.
-    fn writer_running(w: usize, unset: &mut u32) -> bool {
+    fn writer_running(&self, unset: &mut u32) -> bool {
+        let _owners = crate::thread::OWNERS.enter();
+        let w = self.word.load(Ordering::Relaxed);
+        if w & WRITER == 0 {
+            // Released since the caller looked: try again at once.
+            return true;
+        }
         let owner = owner_of(w);
         if w & OWNER_MASK == 0 {
             *unset += 1;
             return *unset <= OWNER_UNSET_LOOKS;
         }
         *unset = 0;
-        // SAFETY: the writer was alive while it held the lock; a released
-        // and exited writer is freed only after leaving every CPU, and the
-        // answer only steers spinning.
+        // SAFETY: the writer was alive when the word was read, in this
+        // section; if it has released and exited since, its memory waits
+        // for the section's end (`OWNERS`). The answer only steers
+        // spinning.
         unsafe { (*owner).on_cpu.load(Ordering::Relaxed) }
     }
 
@@ -163,7 +173,7 @@ impl RwCore {
                 return;
             }
             let w = self.word.load(Ordering::Relaxed);
-            if w & WRITER != 0 && Self::writer_running(w, &mut unset) {
+            if w & WRITER != 0 && self.writer_running(&mut unset) {
                 note.spins += 1;
                 for _ in 0..backoff {
                     hal::spin_hint();
@@ -271,7 +281,7 @@ impl RwCore {
             }
             let w = self.word.load(Ordering::Relaxed);
             let spin = if w & WRITER != 0 {
-                Self::writer_running(w, &mut unset)
+                self.writer_running(&mut unset)
             } else {
                 reader_spins += 1;
                 reader_spins < READER_SPINS

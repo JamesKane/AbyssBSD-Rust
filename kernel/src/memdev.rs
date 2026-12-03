@@ -130,7 +130,12 @@ fn copy_phys(pa: u64, out: &mut [u8]) -> Result<(), Errno> {
     if kind.is_ram() {
         let va = dmap(addr::PhysAddr::new(pa)).ok_or(Errno::EFAULT)?;
         // SAFETY: RAM the memory map lists, which the DMAP maps for the
-        // life of the kernel; `out.len()` bytes stay within the page.
+        // life of the kernel; `out.len()` bytes stay within the page. The
+        // page may be anyone's (the kernel's, a process's) and its owner
+        // may write it during the copy, which a shared slice does not
+        // strictly allow: the slice lasts for the one byte copy below,
+        // and a reader of `/dev/mem` expects no more than the bytes that
+        // were there at some moment during it.
         let src = unsafe { core::slice::from_raw_parts(va.get() as *const u8, out.len()) };
         out.copy_from_slice(src);
         return Ok(());

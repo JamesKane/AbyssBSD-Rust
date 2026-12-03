@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! FP/SIMD state: the 32 vector registers with FPSR/FPCR, or with SVE the
 //! scalable Z registers, P registers, and FFR at the largest vector length
-//! the CPU offers.
+//! the boot CPU offers (every CPU runs at that one length).
 //!
 //! The kernel is built soft-float and never touches these registers, so
 //! the scheduler saves and restores them only for threads that use them.
@@ -17,12 +17,16 @@
 //! Behavior reference: sys/arm64/arm64/vfp.c (Arm ARM for SVE).
 
 use core::arch::asm;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::cpu::read_sysreg;
 
 /// SVE vector length in bytes (0 without SVE).
 static VL: AtomicUsize = AtomicUsize::new(0);
+
+/// Set when a CPU other than the boot CPU cannot run SVE at [`VL`]. A
+/// flag of its own, only ever set, that orders nothing else: `Relaxed`.
+static VL_MISMATCH: AtomicBool = AtomicBool::new(false);
 
 /// `CPACR_EL1.ZEN`: `0b01` traps SVE from EL0 only, `0b11` from nowhere.
 const CPACR_ZEN: u64 = 3 << 16;
@@ -34,30 +38,77 @@ pub fn has_sve() -> bool {
     (read_sysreg!("id_aa64pfr0_el1") >> 32) & 0xf != 0
 }
 
-/// Enables FP/SIMD (and, for the kernel, SVE at its largest vector
-/// length) on this CPU. User mode's SVE stays trapped.
+/// Enables FP/SIMD (and, for the kernel, SVE) on this CPU. User mode's
+/// SVE stays trapped.
+///
+/// The boot CPU takes its largest vector length, which every save area
+/// is then laid out for. Every other CPU is given that same length, not
+/// its own largest: [`save`] stores at the CPU's live length, so a CPU
+/// left at a longer one would write past the end of an area sized for the
+/// boot CPU's. FreeBSD uses one length on every CPU too (`sve_init` in
+/// sys/arm64/arm64/vfp.c takes the shortest of the CPUs' largest, before
+/// any SVE buffer exists; here the areas exist before the other CPUs
+/// start, so the boot CPU's is the one). A CPU that cannot run at the boot
+/// CPU's length (it has no SVE, or only shorter or other lengths) is
+/// recorded: see [`vector_length_matches`].
 ///
 /// # Safety
 ///
-/// Call once per CPU, before any thread with FP state runs on it.
+/// Call once per CPU, before any thread with FP state runs on it; the
+/// boot CPU (`boot`) first.
 pub unsafe fn init_cpu(boot: bool) {
     let mut cpacr = read_sysreg!("cpacr_el1") | (3 << 20);
     if has_sve() {
         cpacr = (cpacr & !CPACR_ZEN) | CPACR_ZEN_EL1;
     }
+    let want = vector_length();
     // SAFETY: enabling FP/SIMD and SVE access at EL1 changes no memory.
     unsafe {
         asm!("msr cpacr_el1, {}", "isb", in(reg) cpacr, options(nostack));
-        if has_sve() {
-            // ZCR_EL1.LEN = max; the CPU clamps it to what it supports.
-            asm!("msr S3_0_C1_C2_0, {}", "isb", in(reg) 0x1ffu64, options(nostack));
-            if boot {
-                let vl: usize;
-                asm!(".arch_extension sve", "rdvl {}, #1", out(reg) vl, options(nomem, nostack));
-                VL.store(vl, Ordering::Relaxed);
-            }
-        }
     }
+    if !has_sve() {
+        if !boot && want != 0 {
+            // The save and restore paths would use SVE instructions this
+            // CPU does not have.
+            VL_MISMATCH.store(true, Ordering::Relaxed);
+        }
+        return;
+    }
+    // ZCR_EL1.LEN: the vector length is (LEN + 1) × 16 bytes, and the CPU
+    // gives the longest length it supports that is no longer than that.
+    // All ones asks for the CPU's largest (the boot CPU); the others ask
+    // for the boot CPU's. With no SVE on the boot CPU, the others keep
+    // the shortest: nothing uses it (`vector_length` is 0).
+    let len: u64 = if boot {
+        0x1ff
+    } else {
+        u64::try_from((want / 16).saturating_sub(1)).unwrap_or(0)
+    };
+    let vl: usize;
+    // SAFETY: ZCR_EL1 exists (SVE does) and EL1's SVE is enabled above;
+    // setting the length and reading it back changes no memory.
+    unsafe {
+        asm!("msr S3_0_C1_C2_0, {}", "isb", in(reg) len, options(nostack));
+        asm!(".arch_extension sve", "rdvl {}, #1", out(reg) vl, options(nomem, nostack));
+    }
+    if boot {
+        VL.store(vl, Ordering::Relaxed);
+    } else if want != 0 && vl != want {
+        // Never longer than asked, so [`save`] stays inside its area, but
+        // a state saved here is not laid out as the other CPUs' is.
+        VL_MISMATCH.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Whether every CPU started so far runs SVE at the boot CPU's vector
+/// length (always, without SVE on the boot CPU). `false` once some CPU
+/// could not: that CPU must not run threads with FP/SIMD state, since a
+/// state it saves has another layout than [`area_size`] and [`restore`]
+/// on the other CPUs assume (or, with no SVE at all, [`save`] is an
+/// undefined instruction there).
+#[must_use]
+pub fn vector_length_matches() -> bool {
+    !VL_MISMATCH.load(Ordering::Relaxed)
 }
 
 /// SVE vector length in bytes, 0 without SVE.
@@ -252,6 +303,11 @@ pub fn clear_sve_extra(area: &mut [u8]) {
 /// Saves this CPU's FP/SIMD registers to `area`, and whether the current
 /// thread has started SVE.
 ///
+/// The registers are left as they were (with SVE the first-fault register
+/// is read through `p0`, which is then loaded again): a caller may go on
+/// running the thread without a [`restore`], as fork and signal delivery
+/// do.
+///
 /// # Safety
 ///
 /// As for [`init_area`]; FP/SIMD is enabled on this CPU.
@@ -301,9 +357,11 @@ pub unsafe fn save(area: *mut u8) {
                 "str p10, [{p}, #10, mul vl]", "str p11, [{p}, #11, mul vl]",
                 "str p12, [{p}, #12, mul vl]", "str p13, [{p}, #13, mul vl]",
                 "str p14, [{p}, #14, mul vl]", "str p15, [{p}, #15, mul vl]",
-                // FFR goes through p0, which is already saved.
+                // FFR goes through p0, which is already saved and is
+                // loaded again afterwards.
                 "rdffr p0.b",
                 "str p0, [{p}, #16, mul vl]",
+                "ldr p0, [{p}, #0, mul vl]",
                 z = in(reg) area,
                 p = in(reg) p,
                 options(nostack),

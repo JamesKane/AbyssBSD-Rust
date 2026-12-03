@@ -23,6 +23,12 @@ const ICACHE_SYNC_RANGE_MAX: usize = 32 * 1024;
 /// cache to the point of unification and invalidates the instruction
 /// cache by address, each skipped when `CTR_EL0` says the hardware keeps
 /// them coherent (IDC, DIC).
+///
+/// The whole range must be mapped: the operations by address take a
+/// translation fault on an address that is not, which in the kernel is a
+/// fatal data abort (a crash, with no memory changed). The same holds for
+/// [`sync_icache_ranges`], [`prepare_code`], [`clean_to_poc`] and
+/// [`invalidate_to_poc`].
 pub fn sync_icache(addr: usize, len: usize) {
     sync_icache_ranges(&[addr], len);
 }
@@ -45,6 +51,8 @@ pub fn sync_icache_ranges(starts: &[usize], len: usize) {
             let mut p = addr & !(dline - 1);
             while p < end {
                 // SAFETY: cleaning a line leaves memory contents unchanged.
+                // On an address that is not mapped it faults instead (the
+                // rule at `sync_icache`), which changes nothing either.
                 unsafe { asm!("dc cvau, {}", in(reg) p, options(nostack)) };
                 p += dline;
             }
@@ -63,7 +71,7 @@ pub fn sync_icache_ranges(starts: &[usize], len: usize) {
                 let mut p = addr & !(iline - 1);
                 while p < end {
                     // SAFETY: invalidating instruction cache lines has no
-                    // effect on memory.
+                    // effect on memory; unmapped addresses as above.
                     unsafe { asm!("ic ivau, {}", in(reg) p, options(nostack)) };
                     p += iline;
                 }
@@ -85,7 +93,9 @@ pub fn prepare_code(addr: usize, len: usize) {
     let mut p = addr & !(dline - 1);
     while p < end {
         // SAFETY: cleaning a line has no architectural effect on memory
-        // contents; the range is memory the caller wrote.
+        // contents; the range is memory the caller wrote, so it is
+        // mapped (an address that is not would fault, as `sync_icache`
+        // says).
         unsafe { asm!("dc cvac, {}", in(reg) p, options(nostack)) };
         p += dline;
     }
@@ -120,7 +130,8 @@ pub fn invalidate_to_poc(addr: usize, len: usize) {
     let mut p = addr & !(dline - 1);
     while p < end {
         // SAFETY: cleaning and invalidating a line writes back dirty data
-        // first, so no memory contents are lost.
+        // first, so no memory contents are lost; the caller's range is
+        // mapped (the rule at `sync_icache`), or this faults.
         unsafe { asm!("dc civac, {}", in(reg) p, options(nostack)) };
         p += dline;
     }

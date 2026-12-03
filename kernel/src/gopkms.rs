@@ -22,9 +22,14 @@ impl FrameMemory for Memory {
         let n = data.len().min(self.len - offset);
         // SAFETY: the loader mapped `len` bytes at `base`, write
         // combining, for the kernel's lifetime; `offset + n` is inside
-        // them, `data` is a kernel slice that cannot overlap device
-        // memory, and `vt`, the only other writer, does not draw while a
-        // client holds the screen in graphics mode.
+        // them, and `data` is a kernel slice that cannot overlap device
+        // memory. `vt` holds a `&'static mut [u32]` over the same memory
+        // (`console::take_framebuffer`), which this write does not go
+        // through. What is relied on is that `vt` does not use its slice
+        // while a client holds the screen in graphics mode, so the two
+        // never touch the memory at the same time; that the slice exists
+        // meanwhile is more than a `&mut` strictly allows, and it ends
+        // only when `vt`'s display holds a raw pointer instead.
         unsafe {
             core::ptr::copy_nonoverlapping(data.as_ptr(), (self.base + offset) as *mut u8, n);
         }

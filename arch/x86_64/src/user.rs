@@ -22,7 +22,7 @@ pub const USER_END: u64 = 0x0000_8000_0000_0000;
 pub struct Fault;
 
 /// Whether SMAP is on (so the copy routines must open user access).
-static SMAP: AtomicBool = AtomicBool::new(false);
+pub(crate) static SMAP: AtomicBool = AtomicBool::new(false);
 /// Whether `rdfsbase`/`wrfsbase` work (CR4.FSGSBASE).
 static FSGSBASE: AtomicBool = AtomicBool::new(false);
 
@@ -42,6 +42,19 @@ const SYSCALL_MASK: u64 = (1 << 8) | (1 << 9) | (1 << 10) | (1 << 14) | (1 << 18
 
 unsafe extern "C" {
     fn abyss_syscall_entry();
+}
+
+/// Whether the CPU has SMEP: the kernel cannot execute user pages.
+#[must_use]
+pub fn has_smep() -> bool {
+    core::arch::x86_64::__cpuid_count(7, 0).ebx & (1 << 7) != 0
+}
+
+/// Whether the CPU has SMAP: the kernel cannot read or write user pages
+/// outside the copy routines.
+#[must_use]
+pub fn has_smap() -> bool {
+    core::arch::x86_64::__cpuid_count(7, 0).ebx & (1 << 20) != 0
 }
 
 /// Prepares this CPU for user mode: `syscall` entry, `rdfsbase` and
@@ -151,7 +164,10 @@ pub fn tls2() -> u64 {
 ///
 /// # Safety
 ///
-/// `v` must be canonical; the kernel does not use the user's GS.
+/// `v` must be canonical (the write faults in kernel mode otherwise), and
+/// callers pass a user address, below `USER_END`. The kernel does not use
+/// the user's GS, nor trust its value: with `FSGSBASE` user mode sets any
+/// base itself, so the trap entry tells the two bases apart without it.
 pub unsafe fn set_tls2(v: u64) {
     if FSGSBASE.load(Ordering::Relaxed) {
         let irq = crate::cpu::save_disable_interrupts();
@@ -256,6 +272,10 @@ pub fn user_frame(entry: u64, sp: u64, arg: u64) -> crate::trap::TrapFrame {
 /// The thread must run in a user address space where `frame` makes
 /// sense, with its kernel stack set (`hal::user::set_kernel_stack`); its
 /// kernel stack above the caller is abandoned. Interrupts must be masked.
+/// `frame.cs` and `frame.ss` must be the user selectors, and
+/// `frame.vector` must not be 2, 8 or 18: for those the exit path goes
+/// by the frame's error slot, not by the selector, to decide whether to
+/// swap GS, and user mode could be entered on the kernel's GS base.
 pub unsafe fn enter_user(frame: &crate::trap::TrapFrame) -> ! {
     // SAFETY: per the caller's contract; the trap exit path pops `frame`
     // and returns to user mode with `iretq`, swapping GS.

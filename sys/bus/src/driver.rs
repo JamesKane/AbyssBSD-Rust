@@ -540,7 +540,12 @@ impl<'a> AttachCx<'a> {
         Ok(MmioGrant {
             // SAFETY: the platform mapped `len >= B::SIZE` bytes of this
             // device's registers for us (the claim: alone, or shared as
-            // `sharing` says), until the grant unmaps them.
+            // `sharing` says), until the grant unmaps them. This trusts
+            // the address `Platform::map_device` returned, a method of a
+            // safe trait: an implementation of `Platform` must return
+            // only the address of a live mapping of the `len` bytes it
+            // was asked for, which stays until `unmap_device`. Nothing
+            // here can check it.
             regs: unsafe { Mmio::block(va) },
             va,
             len,

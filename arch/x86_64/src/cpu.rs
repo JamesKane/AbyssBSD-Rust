@@ -175,7 +175,10 @@ pub fn save_disable_interrupts() -> bool {
 
 /// Unmasks interrupts. A compiler barrier.
 pub fn enable_interrupts() {
-    // SAFETY: the caller is ready for interrupts.
+    // SAFETY: `sti` touches no memory and only sets the interrupt flag.
+    // What runs once it is set is the caller's concern, which a safe
+    // function cannot check: code that relies on masked interrupts must
+    // not call this (see `hal::irq::enable`).
     unsafe { asm!("sti", options(nostack)) };
 }
 
@@ -286,9 +289,11 @@ pub fn wait_for_interrupt() {
         // it ends the wait.
         line.0.store(1, Ordering::SeqCst);
         // SAFETY: MONITOR/MWAIT are usable (`mwait_usable`); the line is
-        // a valid, readable address; the caller is ready for interrupts
-        // while waiting. A write to the line, or any interrupt, ends the
-        // wait; the caller rechecks its condition either way.
+        // a valid, readable address. Interrupt handlers run during the
+        // wait, as with `enable_interrupts`: this function exists to let
+        // them, and is not for code that relies on masked interrupts. A
+        // write to the line, or any interrupt, ends the wait; the caller
+        // rechecks its condition either way.
         unsafe {
             asm!(
                 "monitor",
@@ -303,7 +308,8 @@ pub fn wait_for_interrupt() {
         }
         line.0.swap(0, Ordering::SeqCst);
     } else {
-        // SAFETY: the caller is ready for interrupts while halted.
+        // SAFETY: the instructions touch no memory; interrupt handlers
+        // run while halted, as above.
         unsafe { asm!("sti", "hlt", "cli", options(nostack)) };
     }
 }
@@ -415,20 +421,32 @@ impl PortBlock {
     /// # Safety
     ///
     /// Accesses to those ports must be acceptable to the device there.
+    /// The block does not know its length: [`read`](Self::read) and
+    /// [`write`](Self::write) reach any port from `base` up, so whoever is
+    /// handed the block must keep to the device's register numbers.
     pub const unsafe fn new(base: u16) -> Self {
         Self { base }
     }
 
-    /// Reads register `n`.
+    /// Reads register `n`: all ones (an empty bus) if there is no such
+    /// port number.
     pub fn read(&self, n: u16) -> u8 {
-        // SAFETY: the constructor's contract covers ports in the block.
-        unsafe { inb(self.base + n) }
+        let Some(port) = self.base.checked_add(n) else {
+            return 0xff;
+        };
+        // SAFETY: a port at or above `base`, which the constructor's
+        // contract covers as long as `n` is one of the device's registers
+        // (the rule stated there).
+        unsafe { inb(port) }
     }
 
-    /// Writes register `n`.
+    /// Writes register `n`: nothing if there is no such port number.
     pub fn write(&self, n: u16, v: u8) {
+        let Some(port) = self.base.checked_add(n) else {
+            return;
+        };
         // SAFETY: as for `read`.
-        unsafe { outb(self.base + n, v) }
+        unsafe { outb(port, v) }
     }
 }
 
@@ -451,8 +469,11 @@ pub fn hardware_random() -> Option<u64> {
     for _ in 0..10 {
         let (v, ok): (u64, u8);
         if seed {
-            // SAFETY: the CPU has RDSEED (CPUID.7.EBX[18]); it only writes
-            // the output register and the carry flag.
+            // SAFETY: RDSEED only writes the output register and the carry
+            // flag. CPUID.7.EBX[18] says the CPU has it, on every CPU whose
+            // largest basic leaf is at least 7; an older Intel one answers
+            // leaf 7 with its last leaf's data, where a set bit 18 would
+            // make this an undefined-instruction trap (no memory access).
             unsafe {
                 core::arch::asm!("rdseed {}", "setc {}", out(reg) v, out(reg_byte) ok, options(nomem, nostack))
             };
@@ -479,15 +500,18 @@ pub fn has_sse42() -> bool {
 
 /// CRC-32C continued from `crc` over `data` with the `crc32` instruction
 /// (FreeBSD's `sse42_crc32c`, with no final inversion): only on a CPU
-/// with [`has_sse42`].
+/// with [`has_sse42`]. On one without, the instruction traps as undefined
+/// (a kernel crash, with no memory touched).
 #[must_use]
 pub fn crc32c_sse42(crc: u32, data: &[u8]) -> u32 {
     let (words, tail) = data.as_chunks::<8>();
     let mut c = u64::from(crc);
     for w in words {
         let v = u64::from_le_bytes(*w);
-        // SAFETY: `crc32` reads and writes registers only; the caller
-        // checked the CPU has it.
+        // SAFETY: `crc32` reads and writes registers only, so nothing
+        // here can reach memory. That the CPU has the instruction is the
+        // documented rule for callers, which this safe function does not
+        // check; breaking it is an undefined-instruction trap.
         unsafe {
             asm!("crc32 {c}, {v}", c = inout(reg) c, v = in(reg) v, options(pure, nomem, nostack));
         }

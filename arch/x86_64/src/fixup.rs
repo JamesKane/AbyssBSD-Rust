@@ -16,15 +16,29 @@ global_asm!(
     .global abyss_probe_read_u64
 abyss_probe_read_u64:
     xor edx, edx
+    .global abyss_probe_read_fault
+abyss_probe_read_fault:
 1:  mov rax, [rdi]
     ret
 2:  xor eax, eax
     mov edx, 1
     ret
 
+    // Calls the code at `rdi`. If its first instruction cannot be
+    // fetched, the trap handler finds the return address below in the
+    // table, drops it from the stack, and resumes at the fixup.
+    .global abyss_probe_exec
+abyss_probe_exec:
+    call rdi
+5:  xor eax, eax
+    ret
+6:  mov eax, 1
+    ret
+
     .pushsection abyss_extable, "aw"
     .balign 8
     .quad 1b, 2b
+    .quad 5b, 6b
     .popsection
     "#
 );
@@ -75,6 +89,8 @@ struct Probe {
 
 unsafe extern "sysv64" {
     fn abyss_probe_read_u64(addr: u64) -> Probe;
+    fn abyss_probe_exec(addr: u64) -> u64;
+    static abyss_probe_read_fault: u8;
     fn abyss_rdmsr_safe(msr: u32, out: *mut u64) -> u64;
     fn abyss_wrmsr_safe(msr: u32, value: u64) -> u64;
 }
@@ -102,12 +118,33 @@ pub(crate) fn lookup(ip: u64) -> Option<u64> {
     entries.iter().find(|e| e.fault == ip).map(|e| e.fixup)
 }
 
+/// Whether `ip` is [`probe_read`]'s load. A probe asks what is there now:
+/// its fault is never resolved (a page brought in, or a copy made), only
+/// reported, which is also what makes it fail on a user page the kernel
+/// may not read (SMAP).
+pub(crate) fn is_probe(ip: u64) -> bool {
+    ip == (&raw const abyss_probe_read_fault) as u64
+}
+
+/// For a fault fetching the instruction at the address the kernel jumped
+/// to: where [`probe_exec`] resumes, if the call was its own (the return
+/// address on the stack is in the table).
+pub(crate) fn exec_fixup(return_address: u64) -> Option<u64> {
+    lookup(return_address)
+}
+
 /// A fault taken while probing memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fault;
 
 /// Reads the 8-byte value at `addr`, returning [`Fault`] instead of
 /// crashing if the address is not mapped readable.
+///
+/// For addresses that are ordinary memory if they are anything (the
+/// backtrace walker's frame pointers, tests). A mapped address is really
+/// read: do not pass a device register, whose read may have effects, and
+/// on a CPU without supervisor mode access prevention a user address is
+/// read as well, outside the copy routines.
 pub fn probe_read(addr: u64) -> Result<u64, Fault> {
     if !addr.is_multiple_of(8) {
         return Err(Fault);
@@ -120,6 +157,22 @@ pub fn probe_read(addr: u64) -> Result<u64, Fault> {
     } else {
         Err(Fault)
     }
+}
+
+/// Calls the code at `addr` in kernel mode, returning [`Fault`] instead
+/// of crashing if its first instruction may not be fetched (not mapped,
+/// not executable, or a user page with SMEP on).
+///
+/// # Safety
+///
+/// If the fetch succeeds the code runs: it must be a function of no
+/// arguments that returns to its caller and keeps the kernel's
+/// conventions.
+pub unsafe fn probe_exec(addr: u64) -> Result<(), Fault> {
+    // SAFETY: a fetch fault at `addr` resumes at the fixup with the stack
+    // as it was before the call; the caller vouches for the code itself.
+    let faulted = unsafe { abyss_probe_exec(addr) };
+    if faulted == 0 { Ok(()) } else { Err(Fault) }
 }
 
 /// Reads an MSR, returning [`Fault`] instead of crashing if it does not

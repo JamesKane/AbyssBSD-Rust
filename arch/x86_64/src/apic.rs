@@ -85,6 +85,14 @@ pub fn xapic_phys() -> u64 {
 /// Chooses the register interface for every CPU. `xapic_va` maps the
 /// xAPIC window and is used only if x2APIC is unavailable.
 ///
+/// The safe functions of this module read and write the registers through
+/// what this chose: none of them may be called before it.
+///
+/// # Panics
+///
+/// If the CPU has no x2APIC and `xapic_va` is `None` (or zero): there is
+/// then no way to reach the registers. `None` is for a CPU with x2APIC.
+///
 /// # Safety
 ///
 /// Call once on the boot CPU before any other function here; `xapic_va`
@@ -95,7 +103,11 @@ pub unsafe fn init(xapic_va: Option<u64>) -> Mode {
         TSC_DEADLINE.store(tsc_deadline_supported(), Ordering::Relaxed);
         Mode::X2Apic
     } else {
-        XAPIC_BASE.store(xapic_va.unwrap_or(0), Ordering::Relaxed);
+        let base = xapic_va.unwrap_or(0);
+        // Boot-time configuration, not input: without a window every
+        // register access below would go to the addresses near zero.
+        assert!(base != 0, "apic: no x2APIC and no xAPIC window");
+        XAPIC_BASE.store(base, Ordering::Relaxed);
         TSC_DEADLINE.store(tsc_deadline_supported(), Ordering::Relaxed);
         Mode::XApic
     }
@@ -115,7 +127,9 @@ fn read(reg: u32) -> u32 {
         u32::try_from(v & 0xffff_ffff).unwrap_or(0)
     } else {
         let p = (XAPIC_BASE.load(Ordering::Relaxed) + u64::from(reg)) as *const u32;
-        // SAFETY: the window maps the xAPIC registers uncached (`init`).
+        // SAFETY: the window maps the xAPIC registers uncached: `init`
+        // stored it, and refuses to go on without one in this mode. Its
+        // contract has it called before anything here.
         unsafe { p.read_volatile() }
     }
 }
@@ -193,13 +207,27 @@ pub fn send_ipi_all_but_self(vector: u8) {
     send_icr(0, u32::from(vector) | (0b11 << 18));
 }
 
+/// Sends an NMI to the CPU with APIC ID `dest` (FreeBSD's
+/// `lapic_ipi_vectored` with `APIC_DELMODE_NMI`).
+pub fn send_nmi(dest: u32) {
+    send_icr(dest, 0b100 << 8);
+}
+
 /// Sends INIT to `dest` (SMP start-up).
+///
+/// INIT resets the CPU it reaches. Only the start-up of the other
+/// processors may call this, for a CPU that is not running yet; the
+/// function is safe only because that is its one caller.
 pub fn send_init(dest: u32) {
     // INIT, level assert, edge.
     send_icr(dest, 0x0000_4500);
 }
 
 /// Sends a start-up IPI pointing at real-mode page `page` (SMP start-up).
+///
+/// The CPU starts executing at `page << 12` in real mode. Only the
+/// start-up of the other processors may call this, after [`send_init`],
+/// with the page that holds its trampoline.
 pub fn send_startup(dest: u32, page: u8) {
     send_icr(dest, 0x0000_4600 | u32::from(page));
 }

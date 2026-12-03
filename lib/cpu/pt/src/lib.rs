@@ -686,6 +686,35 @@ impl<F: Format> PageTable<F> {
         n
     }
 
+    /// Calls `f` for every leaf in the hierarchy: the address its place
+    /// in the tables gives it (48 bits, not sign-extended), its size, and
+    /// its attributes. For audits of what is mapped how.
+    pub fn for_each_leaf(&self, mem: &mut impl Memory, f: &mut dyn FnMut(u64, PageSize, Attrs)) {
+        Self::leaves_below(mem, self.root, Level::ROOT, 0, f);
+    }
+
+    fn leaves_below(
+        mem: &mut impl Memory,
+        table: PhysAddr,
+        level: Level,
+        base: u64,
+        f: &mut dyn FnMut(u64, PageSize, Attrs),
+    ) {
+        // An entry at a time, as in `free_below`.
+        for i in 0..ENTRIES {
+            let e = mem.frame(table)[i];
+            if !F::is_valid(e) {
+                continue;
+            }
+            let va = base + level.span() * i as u64;
+            if level.0 > 1 && F::is_table(e, level) {
+                Self::leaves_below(mem, F::address(e, level), Level(level.0 - 1), va, f);
+            } else if let Some(size) = PageSize::at_level(level) {
+                f(va, size, F::attrs(e, level));
+            }
+        }
+    }
+
     /// Counts the frames the hierarchy uses, root included.
     pub fn frames_used(&self, mem: &mut impl Memory) -> usize {
         Self::count(mem, self.root, Level::ROOT)

@@ -70,6 +70,7 @@ mod md;
 mod mdisk;
 mod memdev;
 mod mib;
+mod mitigations;
 mod mm;
 mod net;
 mod ntp;
@@ -134,13 +135,26 @@ fn kmain(boot_info: PhysAddr) -> ! {
         arch::cpu::halt_forever();
     };
     console::init(info);
-    kprintln!(
-        "\nAbyssBSD {} ({}) kernel at {:#x}, slide {:#x}",
-        env!("CARGO_PKG_VERSION"),
-        arch::NAME,
-        info.kernel.virt,
-        info.kernel.slide
-    );
+    // Where the image is goes to the console only in a test kernel: the
+    // message buffer is open to every user (`dmesg`,
+    // `security.bsd.unprivileged_read_msgbuf`), and the address is the
+    // loader's random slide (KASLR). The loader says it on the firmware's
+    // console, and a panic's report has it.
+    if cfg!(feature = "ktest") {
+        kprintln!(
+            "\nAbyssBSD {} ({}) kernel at {:#x}, slide {:#x}",
+            env!("CARGO_PKG_VERSION"),
+            arch::NAME,
+            info.kernel.virt,
+            info.kernel.slide
+        );
+    } else {
+        kprintln!(
+            "\nAbyssBSD {} ({}) kernel",
+            env!("CARGO_PKG_VERSION"),
+            arch::NAME
+        );
+    }
     #[cfg(target_arch = "aarch64")]
     if arch::booted_at_el2() {
         kprintln!("entered at EL2; EL2 stub installed, running at EL1");
@@ -212,6 +226,7 @@ fn kmain(boot_info: PhysAddr) -> ! {
     vmmeter::init(&s);
     ntp::sysctl_init(&s);
     rtc::sysctl_init(&s);
+    mitigations::init(&s);
     timecounter::sysctl_init(&s);
     aio::sysctl_init(&s);
     statclock::start_loadav();

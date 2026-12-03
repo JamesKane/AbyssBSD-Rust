@@ -110,6 +110,12 @@ pub struct Reg<B, T, A> {
 impl<B, T, A> Reg<B, T, A> {
     /// The register at `offset` (use
     /// [`register_block!`](crate::register_block), which checks it).
+    ///
+    /// For the macro only. `Mmio::read` and `Mmio::write` trust the offset
+    /// with no check at run time, so a caller must have `offset` aligned
+    /// for `T` and `offset + size_of::<T>() <= B::SIZE`, as the macro
+    /// asserts at compile time; anything else reads or writes outside the
+    /// mapping.
     #[doc(hidden)]
     #[must_use]
     pub const fn new(offset: usize) -> Self {
@@ -147,6 +153,11 @@ pub struct RegArray<B, T, A, const N: usize> {
 impl<B, T, A, const N: usize> RegArray<B, T, A, N> {
     /// The array at `offset` (use
     /// [`register_block!`](crate::register_block), which checks it).
+    ///
+    /// For the macro only. `Mmio::read` and `Mmio::write` trust the offset
+    /// with no check at run time, so a caller must have `offset` aligned
+    /// for `T` and `offset + N * size_of::<T>() <= B::SIZE`, as the macro
+    /// asserts at compile time.
     #[doc(hidden)]
     #[must_use]
     pub const fn new(offset: usize) -> Self {

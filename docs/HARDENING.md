@@ -1,0 +1,135 @@
+# Hardening
+
+What protects the kernel from user programs and from its own mistakes, what proves each
+protection is on, and what stock FreeBSD 15.1 does on the same machines. Written for P11.5
+(PHASE11.md); the `unsafe` review's record is [UNSAFE-REVIEW.md](UNSAFE-REVIEW.md).
+
+## 1. What is on, and the test that fails without it
+
+| Protection | Where it is turned on | The test |
+|---|---|---|
+| The kernel cannot run user pages (SMEP on amd64; on arm64 every user page is privileged execute-never) | `arch/x86_64/src/user.rs` (`CR4.SMEP`); the page-table attributes in `lib/cpu/pt` | `kernel_cannot_touch_or_run_user_pages` maps a page into a process with a `ret` in it and calls it from the kernel (`arch::fixup::probe_exec`): the call must fault |
+| The kernel cannot read or write user pages outside a copy routine (SMAP on amd64, PAN on arm64) | `arch/x86_64/src/user.rs` (`CR4.SMAP`, `stac`/`clac` in the copy routines, `clac` at every trap entry); `arch/aarch64/src/user.rs` (`PSTATE.PAN`) | the same test reads the page with `probe_read`: the read must fault where the processor has the feature (`has_smap`, `has_pan`). With the two `CR4` bits left clear the test fails (checked by hand, 2026-12-02) |
+| No kernel mapping is both writable and executable | `kernel/src/mm/mod.rs` builds the image's mappings by section; the direct map is never executable | `no_kernel_mapping_is_writable_and_executable` walks every leaf of the kernel's page table, the direct map included, and also requires that some leaf is executable and some writable (so that the walk saw the image) |
+| The kernel's image is at a random address (KASLR): 256 places 2 MiB apart, from the firmware's random number protocol | `boot/loader` | boot cases `x86_64-kaslr` and `aarch64-kaslr` boot three times and fail if the three slides are equal; `kaslr_slide_is_aligned` checks each |
+| A bad return to user mode does not fault in the kernel with the user's state (`iretq` to a non-canonical address) | `arch/x86_64/src/trap.rs` (as FreeBSD's `doreti_iret_fault`) | `tests/user/badrip.c`: `setcontext` to a non-canonical program counter kills the process with a signal, or runs its handler |
+| A non-maskable interrupt, a double fault and a machine check find the kernel's per-CPU data whatever the interrupted code had loaded | `arch/x86_64/src/trap.rs`, `gdt.rs` (the per-CPU pointer is stored above each of their stacks, as FreeBSD's `nmi_stack`) | `nmis_are_taken_and_returned_from` sends itself eight |
+
+The tests are kernel tests (`cargo xtask test --tier boot --case x86_64` or `aarch64`) unless a
+boot case is named.
+
+## 2. Kernel addresses an unprivileged program can see
+
+The slide hides where the image is. FreeBSD 15.1 on amd64 and arm64 does not move its kernel, and
+shows kernel addresses freely; the table says where AbyssBSD differs because of the slide.
+
+| Interface | FreeBSD 15.1 | AbyssBSD |
+|---|---|---|
+| The message buffer (`dmesg`; `security.bsd.unprivileged_read_msgbuf` is 1 on both) | boot messages with kernel addresses | No message has the image's address or the slide. The kernel's first line had both until P11.5; now only a test kernel prints them. The loader prints the slide on the firmware's console, which is not in the message buffer, and a panic's report has addresses |
+| `kldstat(2)` (`kldstat`) | the image's address | the link address, without the slide |
+| `kern.proc.*` (`ps`, `procstat`): `struct kinfo_proc` | `ki_paddr`, `ki_addr`, `ki_tdaddr`, `ki_pcb`, `ki_kstack`, `ki_fd`, `ki_vmspace`, `ki_wchan` and others | only `ki_wchan`, the address of what a thread sleeps on; one inside the image is reported without the slide. The others are zero |
+| `kern.proc.filedesc` (`procstat -f`, `fstat`): `struct kinfo_file` | addresses of sockets, protocol blocks, pipes, queues | the same fields, as the tools compare them: heap addresses |
+| `kern.proc.vmmap` | the object's address | `kve_type_spec` of an anonymous mapping: a heap address |
+| `net.inet.*.pcblist`, `kern.ipc.pcblist` (`netstat`): `xso_so`, `so_pcb`, `xt_inp` | socket and protocol block addresses | the same: heap addresses |
+| `/dev/mem`, `/dev/kmem` | mode 0640, `root:kmem` | the same |
+
+Heap addresses are in the direct map, which is at a fixed address on both systems. Who may see
+another user's processes and sockets is FreeBSD's rule on both (`security.bsd.see_other_uids`,
+`see_other_gids`, `see_jail_proc`).
+
+## 3. Mitigations for speculative execution
+
+Read from stock FreeBSD 15.1-RELEASE (`sysctl machdep.mitigations vm.pmap.pti`), not assumed:
+
+| Setting | i7-12700KF, bare (the build server) | The same in a bhyve guest (2026-12-02) | AbyssBSD |
+|---|---|---|---|
+| `machdep.mitigations.flush_rsb_ctxsw` | 1 | 1 | 1: the return stack buffer is filled on every context switch (`arch/x86_64/src/context.rs`, 32 calls as `rsb_flush`), where the processor has SMEP. Tunable `machdep.mitigations.cpu_flush_rsb_ctxsw`, writable sysctl, as FreeBSD |
+| `machdep.mitigations.ibrs.active` (`hw.ibrs_active`) | 0 (`ibrs.disable=1`) | 0 | 0, read-only: there is no code to turn it on |
+| `machdep.mitigations.ssb.active` | 0 | 0 | not done (no sysctl) |
+| `machdep.mitigations.mds.state` | inactive | inactive | not done |
+| `machdep.mitigations.taa.state` | TSX not present | TSX not present | not done |
+| `machdep.mitigations.rngds.state` | Not applicable | Not applicable | not done |
+| `machdep.mitigations.zenbleed.state` | Not applicable | Not applicable | not done (Zen 2 only; the X870E's processor is Zen 4) |
+| `vm.pmap.pti` | 0 | 1 | 0, read-only: there is no page-table isolation |
+
+- **The guest's `vm.pmap.pti=1` is bhyve's doing**: it does not pass `IA32_ARCH_CAPABILITIES`
+  through, so the guest cannot see that the processor is immune to Meltdown (`RDCL_NO`). The
+  performance harness has always set `vm.pmap.pti=0` in the FreeBSD guest for that reason
+  (PERFORMANCE.md §4).
+- **The X870E (Ryzen 9 7900X)** was not read for this document (the physical machines are left
+  alone during P11). From the source (`sys/x86/x86/cpu_machdep.c`, `sys/amd64/amd64/initcpu.c`,
+  `pmap.c`): an AMD processor never gets page-table isolation, IBRS is off by default, and the
+  return stack buffer flush is on with SMEP. So the same one setting applies. To confirm at the
+  P11 exit: `sysctl machdep.mitigations vm.pmap.pti` under its FreeBSD.
+- **The Orange Pi 6 Plus (Cortex-A720 and A520)** was not read either (the board is lent). From
+  the source (`sys/arm64/arm64/cpu_errata.c`, `spec_workaround.c`): FreeBSD's workarounds are a
+  firmware call on Cortex-A57, A72, A73, A75 and ThunderX2, and `SMCCC_ARCH_WORKAROUND_2` where
+  the firmware offers it for the speculative store bypass. Neither core of the board is in the
+  first list; whether its firmware offers the second is to be read on the board (`dmesg` says
+  nothing when it is absent). `machdep.mitigations` exists on arm64 and is empty, as on FreeBSD.
+  FreeBSD also repeats TLB invalidations on a list of Arm cores (`pmap_multiple_tlbi_check`);
+  neither of the board's is on it.
+
+**Not implemented, and what it means.** Everything in the table but the return stack buffer
+flush. On the reference machines stock leaves all of it off, so the posture is the same. On a
+processor that needs page-table isolation (Intel before the `RDCL_NO` generations: the Mac Pro
+2013's Ivy Bridge-EP is one) stock turns it on and AbyssBSD cannot: on such a machine a user
+program can read kernel memory through Meltdown. Likewise the MDS buffer clearing is off by
+default on stock but can be turned on; here it cannot. Both are recorded in compat-deviations.
+
+## 4. Stack canaries, pointer authentication, branch target identification
+
+Stable Rust 1.99 has none of the three: `rustc -C help` lists no stack protector and no branch
+protection option; both are `-Z` options of the nightly compiler (ADR-0003 rules nightly out).
+The kernel and the loader are therefore built without stack canaries, and on arm64 without
+pointer authentication of return addresses and without landing pads. FreeBSD's arm64 kernel
+uses pointer authentication when the processor has it (`sys/arm64/arm64/ptrauth.c`); its amd64
+kernel has stack canaries. User programs are FreeBSD's own binaries and keep what they were
+built with: the kernel hands them the pointer authentication keys' features only as far as it
+implements them (none: `ID_AA64ISAR1_EL1`'s fields read as zero to user programs). To look at
+again when a stable compiler has the options.
+
+## 5. Known defects
+
+Every open crash, hang, corruption or leak known on 2026-12-02, and whether it is a
+memory-safety bug.
+
+### Found by the `unsafe` review and fixed
+
+Twenty findings were defects; each is in UNSAFE-REVIEW.md under its module with its resolution.
+In short:
+
+| Defect | Fix |
+|---|---|
+| amd64: a non-maskable interrupt, double fault or machine check taken in the few instructions where the kernel runs with the user's GS base used the user's GS base | the handlers compare the base with the per-CPU pointer stored above their stack (`arch/x86_64/src/trap.rs`, `gdt.rs`) |
+| amd64: `iretq` to a non-canonical address faulted in the kernel on the user's GS base | the fault becomes the user's (`doreti_iret_fault`) |
+| amd64: a second non-maskable interrupt on one CPU overwrote the first's frame | the handler moves its stack pointer while it runs; a nested one is dropped |
+| amd64: the kernel's entry points called Rust with a misaligned stack | aligned |
+| amd64: no `clac` at trap entry (a trap inside a copy routine left user access open in the handler) | `clac` where the processor has SMAP |
+| A mutex or read-write lock's spinner, and priority propagation, read the owner's `Thread` after it could be freed | an epoch section covers the read; a thread's memory is freed after every section that could see it ends (`sys/sched/src/lock/epoch.rs`, `thread.rs`) |
+| A thread created before the floating point state's first image existed copied from a null pointer | creation fails instead |
+| A mount's root vnode could be reclaimed while mounted, after an `unlink` of a name for it | a root stays until its unmount |
+| A callout whose handler arms it again survived `drain`, and ran after its memory was freed | `drain` stops the handler's arming (`cc_exec_waiting`) |
+| `Timer::reset` held two mutable references to one timer's state; `Timer::drain` could miss a handler that had armed itself again | one reference; `drain` looks again |
+| arm64: the interrupt translation service's tables were freed on an error path after the hardware had been given them | they are kept |
+| A secondary CPU that started late, after the boot CPU gave up on it, ran on a stack that had been freed | it is counted lost and its stack kept; no more CPUs are started after one |
+| The panic report took the console's lock by force while its owner was still running | only once the other CPUs are stopped |
+| `ptrace` and `/proc` style memory access read device memory through the direct map | refused for a device mapping |
+| `ptrace` used a thread's trap frame after the thread could exit | the thread list's lock is held |
+| A core dump read the dumping thread's own floating point state and thread pointer from where they were last saved, not the processor | the live state is used |
+| arm64: a CPU with a longer SVE vector length than the boot CPU's would write past a thread's save area | every CPU is set to the boot CPU's length; one that cannot be is a panic at start |
+| arm64: firmware calls did not say that the firmware may change `x4` to `x17` | declared |
+
+### Seen before P11.5
+
+| Defect | Memory-safety bug? |
+|---|---|
+| `panthor` (and `sky1_gpt0`) leave a grant outstanding at shutdown; a debug kernel panics on it | No. A grant is an owned handle to a resource; one left outstanding keeps its resource reserved, and nothing is freed under it. The bus manager counts them at detach and says so (`sys/bus/src/manager.rs`, `check_ledger`); the panic is a debug assertion on that count. Open as a driver defect (it needs the board) |
+| arm64 in QEMU: an external abort during a `virtio` device's reset, once | No: QEMU's. QEMU 10.1 and 10.2 can send a guest's device access to the wrong device (BUILD-AND-TEST.md §6); none in 20 forced runs on 11.1.2 and 10 on 11.1.3, which the arm64 tests now need |
+| arm64 in QEMU: `nvme0: attach failed: controller fatal status`, three times on one day | Not shown to be ours. Seen only under QEMU 10.2, as the controller was being set up beside another PCI function, which is what the same QEMU defect produces; not in any run on QEMU 11. The driver reports the controller's status and fails the attach: no memory is used wrongly on that path. Closed with the QEMU defect; a sighting on QEMU 11 reopens it |
+| The Orange Pi 6 Plus does not come back from a reboot, four times in about 140 | No. Also from stock FreeBSD, after the system has shut down and called the firmware (PSCI `SYSTEM_RESET`): compat-deviations, "Defects seen once and not reproduced" |
+| The X870E stayed dark after one reboot at the end of a benchmark run, once | Unknown cause, no log, not seen in the reboots since; the same record applies. Nothing shows a memory-safety bug, and nothing can: a next sighting needs the persistent log |
+| `panthor` takes two locks in an order the lock-order checker reports | No: a possible deadlock, not a memory error. Open as a driver defect |
+| The first `swaymsg output enable` after a disable fails (amd and komeda) | No: an error return |
+
+No open item is a memory-safety bug.

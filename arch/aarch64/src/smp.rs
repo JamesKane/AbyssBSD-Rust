@@ -85,7 +85,12 @@ pub enum Conduit {
 pub unsafe fn psci_call(conduit: Conduit, fid: u64, a1: u64, a2: u64, a3: u64) -> i64 {
     let ret: i64;
     // SAFETY: a firmware call with the PSCI calling convention, whose
-    // effects the caller vouched for.
+    // effects the caller vouched for. The SMC Calling Convention 1.0 lets
+    // the callee change x4-x17 as well as the result registers x0-x3
+    // (1.1 and later preserve x4-x17), so all of x0-x17 are declared
+    // changed; FreeBSD makes the call from an out-of-line function
+    // (`arm_smccc_invoke`), where those registers are the caller's to save
+    // anyway. x18-x30 and the stack pointer are preserved by every version.
     unsafe {
         match conduit {
             Conduit::Smc => asm!(
@@ -94,6 +99,10 @@ pub unsafe fn psci_call(conduit: Conduit, fid: u64, a1: u64, a2: u64, a3: u64) -
                 inout("x1") a1 => _,
                 inout("x2") a2 => _,
                 inout("x3") a3 => _,
+                lateout("x4") _, lateout("x5") _, lateout("x6") _, lateout("x7") _,
+                lateout("x8") _, lateout("x9") _, lateout("x10") _, lateout("x11") _,
+                lateout("x12") _, lateout("x13") _, lateout("x14") _, lateout("x15") _,
+                lateout("x16") _, lateout("x17") _,
                 options(nostack),
             ),
             Conduit::Hvc => asm!(
@@ -102,6 +111,10 @@ pub unsafe fn psci_call(conduit: Conduit, fid: u64, a1: u64, a2: u64, a3: u64) -
                 inout("x1") a1 => _,
                 inout("x2") a2 => _,
                 inout("x3") a3 => _,
+                lateout("x4") _, lateout("x5") _, lateout("x6") _, lateout("x7") _,
+                lateout("x8") _, lateout("x9") _, lateout("x10") _, lateout("x11") _,
+                lateout("x12") _, lateout("x13") _, lateout("x14") _, lateout("x15") _,
+                lateout("x16") _, lateout("x17") _,
                 options(nostack),
             ),
         }
@@ -112,9 +125,16 @@ pub unsafe fn psci_call(conduit: Conduit, fid: u64, a1: u64, a2: u64, a3: u64) -
 /// PSCI `CPU_ON` (64-bit): starts the CPU with affinity `mpidr` at
 /// physical `entry` with `x0` = `context`. Returns the PSCI status (0 is
 /// success).
+///
+/// The CPU runs whatever is at `entry`, with the MMU off. Only the
+/// start-up of the other processors may call this, with the physical
+/// address of `abyss_ap_start` and of an `ApBoot` cleaned to the point of
+/// coherency; the function is safe only because that is its one caller.
 pub fn psci_cpu_on(conduit: Conduit, mpidr: u64, entry: u64, context: u64) -> i64 {
     const CPU_ON: u64 = 0xc400_0003;
-    // SAFETY: CPU_ON only starts another CPU.
+    // SAFETY: CPU_ON changes nothing on this CPU; the one it starts runs
+    // at `entry`, which is the entry code by the rule in this function's
+    // comment.
     unsafe { psci_call(conduit, CPU_ON, mpidr, entry, context) }
 }
 

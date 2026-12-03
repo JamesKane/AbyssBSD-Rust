@@ -211,9 +211,12 @@ pub(crate) fn to_us(bt: Bintime) -> u64 {
 fn read() -> (Bintime, Bintime) {
     let tk = timekeep();
     // SAFETY: the time keeping is in the shared page, which lives forever;
-    // its words are read atomically and the slots volatilely, and a slot
-    // read that raced its writer is detected by the generation and
-    // retried (a seqlock).
+    // its words are read atomically. The read of a slot is not atomic and
+    // may race the windup writing that slot: the race is deliberate (a
+    // seqlock, as FreeBSD's `binuptime` reads its timehands). A slot holds
+    // only plain integers, so any mix of old and new bytes is a value of
+    // its type, and a read that raced is detected by the generation and
+    // thrown away before anything depends on it.
     unsafe {
         let current = AtomicU32::from_ptr(&raw mut (*tk).tk_current);
         loop {

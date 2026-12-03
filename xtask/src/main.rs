@@ -33,6 +33,7 @@ mod rman;
 mod syscalls;
 mod test;
 mod ufsverify;
+mod unsafereview;
 mod usertests;
 mod util;
 
@@ -93,6 +94,7 @@ commands:
   rgegen      [--src DIR] [--check]                      regenerate drivers/net/rge register programs
   abi-check   [--arch <a|all>]                           verify ABI layouts on the build server
   unsafe-report                                          count unsafe per crate
+  unsafe-review [--record PATH,..|all --commit C --by WHO]  unsafe code changed since its review
 
 architectures: x86_64, aarch64
 --remote runs the command on the build server ($ABYSS_BUILD_HOST, default ssh alias abyss-build)";
@@ -154,6 +156,7 @@ fn run() -> Result<()> {
         "rgegen" => rgegen::cmd(args),
         "abi-check" => abicheck::cmd(args),
         "unsafe-report" => policy::cmd_unsafe_report(args),
+        "unsafe-review" => unsafereview::cmd(args),
         other => Err(format!("unknown command `{other}`\n\n{USAGE}").into()),
     }
 }

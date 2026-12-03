@@ -20,7 +20,7 @@
 | C3 | `sshd` reachable, `pkg install` works | Met in QEMU and bhyve (the networked boot cases install a package) | Confirm on both machines at exit |
 | C4 | AbyssBSD builds itself, with the pinned toolchain from `rustup-init` (§2) | **Not started** | P11.1, P11.2, P11.8 |
 | C5 | At least 90% of FreeBSD's kyua suite for supported subsystems, **every failure triaged** | amd64 bhyve on `feb26ffe`: the four target areas 98.4-99.3%; all areas together about 90.8% of FreeBSD's passes (8,021 of 8,835). **708 failures outside the target areas are not triaged.** arm64 last ran at P9 | P11.6 |
-| C6 | No known memory-safety bugs; all `unsafe` documented **and reviewed** | Documented: Clippy denies an `unsafe` block without `SAFETY:`. Reviewed: no record of a review. About 1,400 lines declare or open `unsafe` (arch 466, kernel 410, sys 375, boot 131, drivers, lib and platform 44; a line count, not an audit) | P11.5 |
+| C6 | No known memory-safety bugs; all `unsafe` documented **and reviewed** | **Met (P11.5, 2026-12-02).** Documented: Clippy denies an `unsafe` block without `SAFETY:`. Reviewed: every file with `unsafe` code (203) has a section in [UNSAFE-REVIEW.md](UNSAFE-REVIEW.md) and a digest in `docs/unsafe-review.tsv`; `cargo xtask check` fails when a file's `unsafe` code no longer matches its digest. The review found 20 defects, all fixed; the known-defect list ([HARDENING.md](HARDENING.md) §5) has no open memory-safety item | P11.5 |
 | C7 | Every component within 2% of FreeBSD, in bhyve and on both machines, no exceptions | P10's gates passed with exceptions that do not carry (below). The Orange Pi last gated at P9 | P11.7 |
 
 **Owed from P10:**
@@ -367,6 +367,14 @@ Open:
   the board's occasional failure to return from a reboot.
 - **Exit:** the review record covers every module with `unsafe`, and the bug list has no open
   memory-safety item.
+
+**Done 2026-12-02.** [HARDENING.md](HARDENING.md) has the tests, the list of kernel addresses, the
+mitigations read from stock (only the return stack buffer flush applies on the reference
+machines, and is implemented), the finding on canaries and pointer authentication (not in stable
+1.99), and the known defects. [UNSAFE-REVIEW.md](UNSAFE-REVIEW.md) is the review's record;
+`cargo xtask unsafe-review` is the check. Left for the P11 exit, on the machines: stock's
+`machdep.mitigations` on the X870E and the Orange Pi (read from the source here), and the
+phase's long suites.
 
 ### P11.6 kyua
 - Run the suite again first. Until the `md(4)` fix (P11.1), a file read from disk on a UFS on a

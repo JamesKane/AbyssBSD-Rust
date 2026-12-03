@@ -296,8 +296,13 @@ impl FpuArea {
         let ptr = core::ptr::NonNull::new(unsafe { alloc::alloc::alloc(layout) })?;
         // SAFETY: a fresh allocation of the right size and alignment.
         unsafe { hal::fpu::init(ptr.as_ptr()) };
-        // The image a thread dropped to the initial state loads from.
-        crate::fpu::initial();
+        // The image a thread dropped to the initial state loads from:
+        // no thread has an area without it.
+        if crate::fpu::initial().is_null() {
+            // SAFETY: allocated just above with this layout.
+            unsafe { alloc::alloc::dealloc(ptr.as_ptr(), layout) };
+            return None;
+        }
         Some(Self { ptr, layout })
     }
 
@@ -310,6 +315,26 @@ impl Drop for FpuArea {
     fn drop(&mut self) {
         // SAFETY: allocated in `new` with this layout.
         unsafe { alloc::alloc::dealloc(self.ptr.as_ptr(), self.layout) };
+    }
+}
+
+/// The sections in which a lock's waiter looks at the lock's owner: the
+/// adaptive spins ask whether it is running, and priority lending walks
+/// from owner to owner. An owner named by a lock is alive, but the look
+/// comes a moment after the lock's word was read, and by then the owner
+/// may have released, exited, and been dropped. FreeBSD's waiters do the
+/// same with nothing held (`TD_IS_RUNNING(owner)` in `__mtx_lock_sleep`):
+/// its thread structures are never returned to the allocator's pool of
+/// free memory. Here a thread's memory is freed only once every section
+/// that began before its last reference went has ended ([`Thread`]'s
+/// `Drop`).
+pub(crate) static OWNERS: crate::lock::Epoch = crate::lock::Epoch::new();
+
+impl Drop for Thread {
+    fn drop(&mut self) {
+        // The sections are a few instructions with preemption off: a
+        // spin, in any context.
+        OWNERS.synchronize(hal::spin_hint);
     }
 }
 
@@ -524,10 +549,17 @@ impl Thread {
         if self.on_cpu.load(Ordering::Acquire) {
             return None;
         }
-        // SAFETY: read-only and racy by design (a diagnostic, as
-        // `stack_save_td`): the thread is off every CPU, so the words are
-        // the last switch's; a switch starting meanwhile only makes the
-        // walk stop early, as every frame read is checked.
+        // SAFETY: the context is this thread's, alive as long as `self`.
+        // The read is of words only a switch of this thread writes, and
+        // is sound when none runs during it: the caller keeps the thread
+        // off every CPU (a stopped or sleeping thread it holds there).
+        // The check above alone does not give that: a CPU can switch the
+        // thread in and out again after it, and its write of these words
+        // is then not synchronised with this plain read. The diagnostic
+        // takes that as `stack_save_td` does (a stale value only makes
+        // the walk stop early, as every frame read is checked); a
+        // volatile read through an accessor of the context would be
+        // needed to make it defined.
         let fp = unsafe { (*self.context.get()).frame_pointer() };
         Some(fp)
     }
@@ -637,6 +669,11 @@ impl Thread {
     /// its size, if it has one: for a debugger to read or change while the
     /// thread is stopped. The state is there only while the thread is off
     /// CPU (switched out); it loads it from there as it next runs.
+    ///
+    /// The thread must be the caller, or be off CPU and stay off (stopped)
+    /// while this runs and the area is used: for a thread running on
+    /// another CPU, the initial state written here races with that CPU's
+    /// saving and loading of the same area.
     #[must_use]
     pub fn fpu_area(&self) -> Option<(*mut u8, usize)> {
         let f = self.fpu.as_ref()?;

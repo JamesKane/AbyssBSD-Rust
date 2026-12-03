@@ -62,6 +62,11 @@ pub(crate) fn text(dst: &mut [u8], src: &[u8]) {
 
 /// A thread-context token for a handler, which runs in the calling
 /// thread.
+///
+/// Only a sysctl handler may call this, in the thread that made the
+/// request, holding no spin lock: the token says so, and nothing checks.
+/// The token stays a local of the handler (see
+/// [`UserThread::current_cred`], which bounds a borrow by it).
 pub(crate) fn sleepable() -> Sleepable {
     // SAFETY: sysctl handlers run in the calling thread, which may sleep.
     unsafe { Sleepable::assume() }
@@ -430,7 +435,16 @@ fn fill_thread(p: &Process, ut: &UserThread, per_thread: bool, k: &mut KinfoProc
     };
     let r = t.report();
     text(&mut k.ki_wmesg, r.wmesg.as_bytes());
-    k.ki_wchan = u64::try_from(r.wchan).unwrap_or(0);
+    // A wait channel inside the kernel's image is reported by its link
+    // address, as `kldstat` reports the image: the field is open to every
+    // user (`ps -l`), and the loader's random slide (KASLR) is not.
+    let image = crate::boot::info().kernel;
+    let wchan = u64::try_from(r.wchan).unwrap_or(0);
+    k.ki_wchan = if wchan.wrapping_sub(image.virt.get()) < image.size {
+        wchan.wrapping_sub(image.slide)
+    } else {
+        wchan
+    };
     let stopped = p.job.lock().stopped != 0;
     if !p.is_zombie() {
         k.ki_stat = match r.state {

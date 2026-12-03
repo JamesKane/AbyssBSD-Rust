@@ -127,10 +127,20 @@ fn violation(args: core::fmt::Arguments<'_>) {
     }
 }
 
-fn held() -> &'static mut Held {
+/// Runs `f` on the current thread's held locks, with interrupts masked: a
+/// handler that interrupts the thread may take and release locks by a try
+/// (which needs no `Sleepable`), and must not do so in the middle of an
+/// update here, nor while this borrow lives.
+fn with_held<R>(f: impl FnOnce(&mut Held) -> R) -> R {
+    let irq = hal::irq::disable();
     // SAFETY: only the current thread touches its own `held`, and the
-    // thread outlives this borrow (it is running).
-    unsafe { &mut *crate::current().held.get() }
+    // thread outlives this borrow (it is running). With interrupts masked
+    // no handler runs on the thread and it is not switched out, so this is
+    // the only borrow; `f` is one of this file's closures, none of which
+    // comes back here.
+    let r = f(unsafe { &mut *crate::current().held.get() });
+    hal::irq::restore(irq);
+    r
 }
 
 /// Whether the checks are compiled in.
@@ -141,24 +151,25 @@ pub(crate) fn acquire(class: &'static LockClass, lock: usize) {
     if !ENABLED {
         return;
     }
-    let h = held();
-    for e in &h.entries[..h.len] {
-        // SAFETY: classes are statics.
-        let c = unsafe { &*e.class };
-        if c.level >= class.level && !(class.dup_ok && ptr::eq(c, class)) {
-            violation(format_args!(
-                "witness: acquiring {} (level {}) while holding {} (level {})",
-                class.name, class.level, c.name, c.level
-            ));
-            break;
+    with_held(|h| {
+        for e in &h.entries[..h.len] {
+            // SAFETY: classes are statics.
+            let c = unsafe { &*e.class };
+            if c.level >= class.level && !(class.dup_ok && ptr::eq(c, class)) {
+                violation(format_args!(
+                    "witness: acquiring {} (level {}) while holding {} (level {})",
+                    class.name, class.level, c.name, c.level
+                ));
+                break;
+            }
         }
-    }
-    if h.len == MAX_HELD {
-        violation(format_args!("witness: more than {MAX_HELD} locks held"));
-        return;
-    }
-    h.entries[h.len] = Entry { class, lock };
-    h.len += 1;
+        if h.len == MAX_HELD {
+            violation(format_args!("witness: more than {MAX_HELD} locks held"));
+            return;
+        }
+        h.entries[h.len] = Entry { class, lock };
+        h.len += 1;
+    });
 }
 
 /// Records the acquisition of `lock` (of `class`) by a try that
@@ -168,13 +179,14 @@ pub(crate) fn acquire_try(class: &'static LockClass, lock: usize) {
     if !ENABLED {
         return;
     }
-    let h = held();
-    if h.len == MAX_HELD {
-        violation(format_args!("witness: more than {MAX_HELD} locks held"));
-        return;
-    }
-    h.entries[h.len] = Entry { class, lock };
-    h.len += 1;
+    with_held(|h| {
+        if h.len == MAX_HELD {
+            violation(format_args!("witness: more than {MAX_HELD} locks held"));
+            return;
+        }
+        h.entries[h.len] = Entry { class, lock };
+        h.len += 1;
+    });
 }
 
 /// Records the release of `lock`.
@@ -182,14 +194,15 @@ pub(crate) fn release(lock: usize) {
     if !ENABLED {
         return;
     }
-    let h = held();
-    match h.entries[..h.len].iter().rposition(|e| e.lock == lock) {
-        Some(i) => {
-            h.entries.copy_within(i + 1..h.len, i);
-            h.len -= 1;
-        }
-        None => violation(format_args!("witness: releasing a lock not held")),
-    }
+    with_held(
+        |h| match h.entries[..h.len].iter().rposition(|e| e.lock == lock) {
+            Some(i) => {
+                h.entries.copy_within(i + 1..h.len, i);
+                h.len -= 1;
+            }
+            None => violation(format_args!("witness: releasing a lock not held")),
+        },
+    );
 }
 
 /// Checks that the current thread may sleep. `irqs_were_enabled` is the
@@ -204,12 +217,13 @@ pub(crate) fn check_sleep(irqs_were_enabled: bool) {
     if crate::preemption_disabled() {
         violation(format_args!("witness: sleeping with preemption disabled"));
     }
-    let h = held();
-    for e in &h.entries[..h.len] {
-        // SAFETY: classes are statics.
-        let c = unsafe { &*e.class };
-        if !c.sleepable {
-            violation(format_args!("witness: sleeping while holding {}", c.name));
+    with_held(|h| {
+        for e in &h.entries[..h.len] {
+            // SAFETY: classes are statics.
+            let c = unsafe { &*e.class };
+            if !c.sleepable {
+                violation(format_args!("witness: sleeping while holding {}", c.name));
+            }
         }
-    }
+    });
 }

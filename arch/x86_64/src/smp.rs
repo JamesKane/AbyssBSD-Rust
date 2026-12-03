@@ -114,8 +114,8 @@ abyss_ap_entry64:
     mov edx, {pat_hi}
     wrmsr
     mov cr3, r13
+    /* The stack's top is 16-byte aligned, as a `call` expects. */
     xor ebp, ebp
-    push rbp
     mov rdi, r12
     call {ap_start}
     ud2

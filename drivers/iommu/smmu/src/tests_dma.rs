@@ -71,13 +71,15 @@ impl Arena {
 
     fn bytes(&self, pa: u64, len: usize) -> Vec<u8> {
         let mut v = vec![0; len];
-        // SAFETY: arena bytes; the test is single-threaded.
+        // SAFETY: `ptr` checks that `pa` is in the arena; that `pa + len`
+        // is too is the tests' to keep (each passes a length inside what
+        // it allocated). The test is single-threaded.
         unsafe { core::ptr::copy_nonoverlapping(self.ptr(pa), v.as_mut_ptr(), len) };
         v
     }
 
     fn fill(&self, pa: u64, data: &[u8]) {
-        // SAFETY: as above.
+        // SAFETY: as above, with `data.len()` for the length.
         unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr(pa), data.len()) };
     }
 }

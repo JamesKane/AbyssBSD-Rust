@@ -255,7 +255,11 @@ impl CpuQueue {
     /// Every timer in the heap is alive, and the caller holds this queue's
     /// lock, which guards those timers' state.
     fn st(t: *const Timer) -> &'static mut TimerState {
-        // SAFETY: see above.
+        // SAFETY: see above: `t` is alive and the caller holds the lock
+        // of the queue `t` belongs to. Nothing here checks either, and
+        // the lifetime is the caller's to bound: the reference must not
+        // be used after the lock is released, nor kept across another
+        // call that reaches the same timer's state.
         unsafe { &mut *(*t).st.get() }
     }
 
@@ -367,10 +371,13 @@ impl Timer {
         let c = self.cpu.index();
         // The queue lock masks interrupts, as `reprogram` needs.
         let mut q = QUEUES[c].lock();
-        let st = CpuQueue::st(me);
-        if st.slot != NOT_QUEUED {
-            q.remove(st.slot);
+        // The slot by value: `remove` takes its own reference to the
+        // state, so none of ours may be live across it.
+        let slot = CpuQueue::st(me).slot;
+        if slot != NOT_QUEUED {
+            q.remove(slot);
         }
+        let st = CpuQueue::st(me);
         st.deadline = deadline;
         st.func = func;
         st.arg = arg;
@@ -403,16 +410,32 @@ impl Timer {
     }
 
     /// Disarms the timer and waits for a running callback to finish
-    /// (FreeBSD's `callout_drain`). Not from the timer's own callback.
+    /// (FreeBSD's `callout_drain`); returns whether it was pending. Not
+    /// from the timer's own callback. A callback that arms its own timer
+    /// again is waited for too, and what it armed is removed (as
+    /// `_callout_stop_safe` with `CS_DRAIN` looks again after its sleep):
+    /// on return the timer is neither queued nor running.
     pub(crate) fn drain(&self) -> bool {
         let me = ptr::from_ref(self);
+        let c = self.cpu.index();
+        let mut was_pending = false;
         loop {
-            if self.stop() {
-                return true;
+            // Both looks under one hold of the lock: `on_timer` takes a
+            // timer off the heap and names it as running under one hold
+            // too, and a callback's `reset` queues it under the lock, so
+            // a timer seen neither queued nor running here stays so
+            // (nobody else may arm a timer that is being drained).
+            let mut q = QUEUES[c].lock();
+            let slot = CpuQueue::st(me).slot;
+            if slot != NOT_QUEUED {
+                q.remove(slot);
+                NEXT_CALLOUT[c].store(q.first_deadline(), Ordering::Relaxed);
+                was_pending = true;
             }
-            if !ptr::eq(QUEUES[self.cpu.index()].lock().running, me) {
-                return false;
+            if !ptr::eq(q.running, me) {
+                return was_pending;
             }
+            drop(q);
             core::hint::spin_loop();
         }
     }

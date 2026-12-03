@@ -246,8 +246,11 @@ impl Drop for ClockHandle {
         // A handle dropped still enabled (a driver's instance dropped at
         // detach, which runs in thread context) withdraws its enable.
         if self.enabled {
-            // SAFETY: handles are dropped by attach failure or detach,
-            // both in thread context (DRIVER-MODEL.md §10.2).
+            // SAFETY: this relies on the driver model's rule, which the
+            // types do not enforce: instances and their grants are dropped
+            // only by attach failure or detach, both in thread context with
+            // no spin lock held (DRIVER-MODEL.md §10.2). A handle dropped
+            // anywhere else would sleep there.
             let s = unsafe { Sleepable::assume() };
             let _ = self.disable(&s);
         }
@@ -421,8 +424,11 @@ impl ResetHandle {
 impl Drop for ResetHandle {
     fn drop(&mut self) {
         if self.held {
-            // SAFETY: handles are dropped by attach failure or detach,
-            // both in thread context (DRIVER-MODEL.md §10.2).
+            // SAFETY: this relies on the driver model's rule, which the
+            // types do not enforce: instances and their grants are dropped
+            // only by attach failure or detach, both in thread context with
+            // no spin lock held (DRIVER-MODEL.md §10.2). A handle dropped
+            // anywhere else would sleep there.
             let s = unsafe { Sleepable::assume() };
             let _ = self.leave(&s);
         }
@@ -560,8 +566,11 @@ impl PowerVote {
 impl Drop for PowerVote {
     fn drop(&mut self) {
         if self.voting {
-            // SAFETY: votes are dropped by attach failure or detach, both
-            // in thread context (DRIVER-MODEL.md §10.2).
+            // SAFETY: this relies on the driver model's rule, which the
+            // types do not enforce: instances and their grants are dropped
+            // only by attach failure or detach, both in thread context with
+            // no spin lock held (DRIVER-MODEL.md §10.2). A vote dropped
+            // anywhere else would sleep there.
             let s = unsafe { Sleepable::assume() };
             let _ = self.source.vote(&s, self.id, self.voter, None);
         }

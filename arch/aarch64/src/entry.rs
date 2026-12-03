@@ -12,9 +12,13 @@
 //! Other CPUs enter at `abyss_ap_start` (from PSCI) and share the same
 //! path, then switch to their own stack and call `smp::ap_start`.
 //!
-//! The MMU-off window makes no data accesses, so no cache maintenance is
-//! needed: the table walker is coherent with the caches the loader wrote
-//! the tables through.
+//! The MMU-off window stores nothing, but it does load: the constants
+//! come from the image's literal pools, and a CPU started by PSCI reads
+//! its `ApBoot`. With caches off those loads see memory, not the caches,
+//! so they depend on the loader having cleaned the image to the point of
+//! coherency (`cache::prepare_code`) and on `smp` having cleaned the
+//! `ApBoot` (`cache::clean_to_poc`). The tables need no such care: the
+//! table walker is coherent with the caches the loader wrote them through.
 
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicBool, Ordering};

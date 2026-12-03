@@ -265,7 +265,10 @@ impl<T: Plain> UserPtr<T> {
     pub(crate) fn read(self) -> Result<T, Fault> {
         let mut v = MaybeUninit::<T>::uninit();
         // SAFETY: the buffer is the value's own storage, `size_of::<T>()`
-        // bytes.
+        // bytes. They are not initialized yet, which a slice of `u8`
+        // strictly asks for: nothing reads them through it, `copy_in`
+        // only passes it to the copy routine, which writes every byte or
+        // fails, and the value is assumed initialized only after `Ok`.
         let bytes =
             unsafe { core::slice::from_raw_parts_mut(v.as_mut_ptr().cast::<u8>(), size_of::<T>()) };
         copy_in(bytes, self.addr)?;
@@ -278,7 +281,10 @@ impl<T: Plain> UserPtr<T> {
     /// that would otherwise be copied again on its way out.
     pub(crate) fn read_into(self, v: &mut MaybeUninit<T>) -> Result<&T, Fault> {
         // SAFETY: the buffer is the value's own storage, `size_of::<T>()`
-        // bytes.
+        // bytes. They are not initialized yet, which a slice of `u8`
+        // strictly asks for: nothing reads them through it, `copy_in`
+        // only passes it to the copy routine, which writes every byte or
+        // fails, and the value is assumed initialized only after `Ok`.
         let bytes =
             unsafe { core::slice::from_raw_parts_mut(v.as_mut_ptr().cast::<u8>(), size_of::<T>()) };
         copy_in(bytes, self.addr)?;

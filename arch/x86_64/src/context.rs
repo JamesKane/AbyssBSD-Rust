@@ -7,6 +7,7 @@
 //! 0 rbx, 1 rbp, 2 r12, 3 r13, 4 r14, 5 r15, 6 rsp, 7 rip.
 
 use core::arch::global_asm;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 global_asm!(
     ".pushsection .text.abyss_context_switch, \"ax\"",
@@ -30,11 +31,32 @@ global_asm!(
     "mov r14, [rsi + 0x20]",
     "mov r15, [rsi + 0x28]",
     "mov rsp, [rsi + 0x30]",
+    // FreeBSD's `cpu_switch`: with `flush_rsb_ctxsw`, the thread coming
+    // in returns through none of the predictions the one going out left
+    // (on its own stack: a new thread's has room below its top).
+    "cmp byte ptr [rip + {flush}], 0",
+    "je 3f",
+    "call abyss_rsb_flush",
+    "3:",
     "jmp [rsi + 0x38]",
     // Resumed: the stack holds our caller's return address.
     "2:",
     "ret",
     ".size abyss_context_switch, . - abyss_context_switch",
+    // Fills the return stack buffer with 32 entries that lead nowhere
+    // (FreeBSD's `rsb_flush`, `rsb_seq 32`): each call's return address
+    // is dropped, and what follows the call is never run.
+    ".global abyss_rsb_flush",
+    ".type abyss_rsb_flush, @function",
+    "abyss_rsb_flush:",
+    ".rept 32",
+    "call 4f",
+    "nop",
+    "4:",
+    "add rsp, 8",
+    ".endr",
+    "ret",
+    ".size abyss_rsb_flush, . - abyss_rsb_flush",
     // A new thread: r12 = entry, r13 = argument. rbp = 0 ends backtraces.
     ".global abyss_thread_start",
     ".type abyss_thread_start, @function",
@@ -45,7 +67,25 @@ global_asm!(
     "ud2",
     ".size abyss_thread_start, . - abyss_thread_start",
     ".popsection",
+    flush = sym FLUSH_RSB_CTXSW,
 );
+
+/// Whether a context switch flushes the return stack buffer
+/// (`cpu_flush_rsb_ctxsw`).
+static FLUSH_RSB_CTXSW: AtomicU8 = AtomicU8::new(0);
+
+/// Whether a context switch flushes the return stack buffer, so that a
+/// thread's returns are not predicted from another's calls (FreeBSD's
+/// `machdep.mitigations.flush_rsb_ctxsw`).
+#[must_use]
+pub fn flush_rsb_ctxsw() -> bool {
+    FLUSH_RSB_CTXSW.load(Ordering::Relaxed) != 0
+}
+
+/// Turns the flush on or off, for every CPU's next switch.
+pub fn set_flush_rsb_ctxsw(on: bool) {
+    FLUSH_RSB_CTXSW.store(u8::from(on), Ordering::Relaxed);
+}
 
 unsafe extern "C" {
     fn abyss_thread_start();

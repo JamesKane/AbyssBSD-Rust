@@ -166,9 +166,12 @@ pub unsafe fn restore(area: *const u8) {
 /// FP/SIMD state must be enabled for the calling thread (the scheduler
 /// saves it across `between`); both buffers are 512 bytes.
 pub unsafe fn load_call_store(pattern: &[u8; 512], out: &mut [u8; 512], between: extern "C" fn()) {
-    // SAFETY: per the contract; `between` is soft-float kernel code, which
-    // leaves the vector registers alone, so only a context switch could
-    // change them.
+    // SAFETY: per the contract. The blocks write and read XMM/YMM0-15
+    // without declaring them, and expect the values to last from one
+    // block to the next: that holds only because the kernel is built
+    // soft-float, so the compiler keeps nothing in the vector registers
+    // and neither its code between the blocks nor `between` touches them;
+    // only a context switch could change them.
     unsafe {
         if has_avx() {
             asm!(

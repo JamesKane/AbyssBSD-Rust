@@ -501,8 +501,11 @@ impl GpioPins {
 impl Drop for GpioPins {
     fn drop(&mut self) {
         if self.held {
-            // SAFETY: claims are dropped by attach failure or detach, both
-            // in thread context (DRIVER-MODEL.md §10.2).
+            // SAFETY: this relies on the driver model's rule, which the
+            // types do not enforce: instances and their grants are dropped
+            // only by attach failure or detach, both in thread context with
+            // no spin lock held (DRIVER-MODEL.md §10.2). A claim dropped
+            // anywhere else would sleep there.
             let s = unsafe { Sleepable::assume() };
             self.leave(&s);
         }

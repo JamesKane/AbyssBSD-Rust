@@ -251,7 +251,11 @@ impl Mbuf {
 
     /// # Safety
     ///
-    /// `n` is a live node no one else owns, with no successor.
+    /// `n` is a live node no one else owns. A node still linked in a chain
+    /// (one with a successor, or that a chain's head or tail points to)
+    /// may be wrapped only for a borrow of that chain, and the value must
+    /// not be dropped (keep it in `ManuallyDrop`): dropping frees the
+    /// node alone.
     pub(crate) unsafe fn from_raw(n: NonNull<Node>) -> Self {
         Self(n)
     }
@@ -358,6 +362,11 @@ impl Mbuf {
     /// and keeps what it says it wrote: a copy-in straight into the
     /// buffer, without clearing it first. Returns that count.
     ///
+    /// The bytes `f` is given are not initialized (the copy-in path would
+    /// pay for clearing a cluster it then overwrites), so `f` must write
+    /// every byte it counts and must not read the slice: a count over what
+    /// it wrote leaves old heap contents in the data.
+    ///
     /// # Errors
     ///
     /// What `f` returns; nothing is kept then.
@@ -411,6 +420,11 @@ impl Mbuf {
 
     /// Extends its data `n` bytes at the front into its leading space,
     /// returning them; `None` if there is not that much.
+    ///
+    /// The bytes are not initialized (clearing them would cost every
+    /// header of every packet sent): the caller must write all `n` before
+    /// it reads them or the mbuf goes on, or old heap contents go out as
+    /// the header.
     pub fn prepend(&mut self, n: usize) -> Option<&mut [u8]> {
         if n > self.leading_space() {
             return None;

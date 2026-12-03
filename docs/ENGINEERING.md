@@ -110,6 +110,10 @@ early boot and init-only code.
    self-review note in the PR), plus a Miri run where the code is host-testable.
 6. `cargo xtask unsafe-report` counts `unsafe` per crate. The total is tracked in CI and
    should trend down relative to code size.
+7. Every file with `unsafe` code has a section in [UNSAFE-REVIEW.md](UNSAFE-REVIEW.md) (what its
+   `unsafe` relies on, what a review found) and a digest of that code in `docs/unsafe-review.tsv`.
+   `cargo xtask check` fails when the code and the digest differ: review the file again, update
+   its section, and record it with `cargo xtask unsafe-review --record`.
 
 ## 5. Concurrency rules
 

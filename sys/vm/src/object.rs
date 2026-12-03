@@ -69,6 +69,12 @@ pub trait PageOps: Sync {
     /// Where page `pfn`'s bytes lie for as long as it is allocated (a
     /// direct map), so a device can take them without a copy; `None` if
     /// pages have no such fixed place.
+    ///
+    /// The trait is safe, but the object trusts this address: it reads,
+    /// zeroes and writes a page through it and lends it to devices as DMA
+    /// memory. An implementation must return only the address of the
+    /// whole page `pfn`, the same and valid for reads and writes for as
+    /// long as the page is allocated.
     fn page_ptr(&self, _pfn: Pfn) -> Option<core::ptr::NonNull<u8>> {
         None
     }
@@ -391,7 +397,9 @@ pub struct Evicted {
 }
 
 impl Evicted {
-    /// Gives the frame back. Only once no page table maps it.
+    /// Gives the frame back. Only once no page table maps it: the
+    /// function is safe, but nothing here checks that, and a frame freed
+    /// while mapped is reused under its mapping.
     pub fn free(self) {
         self.object.pages_ops.free(self.pfn);
     }
@@ -821,17 +829,24 @@ impl PageRun {
     }
 
     /// The bytes, if they lie in one range (a run within one page).
+    ///
+    /// The run does not own the page alone: only a caller that knows
+    /// nothing writes the page meanwhile (no user mapping of it, no
+    /// `write` through the object) may read the slice. One that cannot
+    /// know takes the ranges by address, as [`DmaBuf`] lends them.
     #[must_use]
     pub fn contiguous(&self) -> Option<&[u8]> {
         match self.ranges.as_slice() {
             // SAFETY: `n` bytes of a page the run holds (see the type),
-            // never written through it.
+            // never written through it. That nothing else writes the page
+            // while the slice lives is the caller's to keep (see above).
             &[(p, n)] => Some(unsafe { core::slice::from_raw_parts(p.as_ptr(), n) }),
             _ => None,
         }
     }
 
-    /// The bytes, copied.
+    /// The bytes, copied. As with [`Self::contiguous`], the caller must
+    /// know that nothing writes the pages during the copy.
     #[must_use]
     pub fn to_vec(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.len());
@@ -2584,7 +2599,10 @@ impl Object {
     }
 
     /// Frees the pages in `[start, end)`, which no page table maps any
-    /// more (an unmapped range of an object nothing else shares).
+    /// more (an unmapped range of an object nothing else shares). The
+    /// function is safe, but nothing here checks that: the caller must
+    /// have removed every mapping of the range first, or a freed frame is
+    /// reused under its mapping.
     pub fn free_range(&self, start: PageIndex, end: PageIndex) {
         // Pages lent to a transfer stay; they go with the object.
         if self.io.load(Ordering::SeqCst) != 0 {
@@ -2592,6 +2610,13 @@ impl Object {
         }
         self.drop_swapped(start, end);
         let mut inner = self.inner.lock();
+        // Looked at again under the lock, as `drop_clean_in` does: a
+        // transfer takes its guard before it looks its pages up under this
+        // lock, so one that began since the test above is seen here, and a
+        // later one finds the pages gone.
+        if self.io.load(Ordering::SeqCst) != 0 {
+            return;
+        }
         let tail = inner.pages.split_off(&start);
         let mut keep = tail;
         let mut doomed = keep.split_off(&end);

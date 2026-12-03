@@ -39,6 +39,12 @@ use crate::config::ConfigSpace;
 use crate::header::{CMD_INTX_DISABLE, COMMAND};
 
 /// What message-signalled interrupts need from the platform.
+///
+/// The trait is safe, but the table writes of this module trust it:
+/// [`MsiPlatform::map`] must return only the address of a live, writable
+/// mapping of the `len` bytes asked for, which stays until
+/// [`MsiPlatform::unmap`]. An implementation that returns anything else
+/// has the domain write to memory that is not the table.
 pub trait MsiPlatform: Sync {
     /// A message from function `from` that interrupts `cpu`: (address,
     /// data, the root id dispatch will see), with the root allocated. (On
@@ -147,7 +153,10 @@ impl Source {
         match self {
             Self::MsiX { table, entry, .. } => {
                 // SAFETY: the table was mapped for its entries by
-                // `enable_msix`, and the entry is ours.
+                // `enable_msix` (trusting `MsiPlatform::map`, see the
+                // trait), and the entry is ours; the mapping stays until
+                // `MsiDomain::remove`, whose caller keeps it from running
+                // while an input of the table is in use (see there).
                 unsafe {
                     entry_ptr(table, entry, 0).write_volatile(addr as u32);
                     entry_ptr(table, entry, 1).write_volatile((addr >> 32) as u32);
@@ -228,6 +237,13 @@ impl MsiDomain {
 
     /// Forgets inputs (after their handlers are removed), unmapping an
     /// MSI-X table once its last entry goes.
+    ///
+    /// The caller must have disconnected every input in `hws` and waited
+    /// for its handlers to go first (detach does), and nothing may mask,
+    /// unmask or connect one of them at the same time: those copy the
+    /// input out of the lock before they write its table entry, so a
+    /// removal in between would have them write to an unmapped address.
+    /// Nothing here checks it.
     pub fn remove(&self, hws: &[u32]) {
         let mut v = self.sources.lock();
         let mut tables = Vec::new();

@@ -7,6 +7,12 @@ use sync::Once;
 
 /// Physical memory through the DMAP, limited to RAM the memory map lists
 /// (anything else is not mapped, and reading it would fault).
+///
+/// The check is of RAM of any kind, not only the kinds firmware keeps its
+/// tables in, and the slice is shared and for good. It is sound only for
+/// addresses the firmware's own tables name (the RSDP, the XSDT, the
+/// FADT), which are trusted to point at tables no one writes: use it for
+/// nothing else.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DmapMem;
 
@@ -22,7 +28,9 @@ impl PhysMem<'static> for DmapMem {
         }
         let va = dmap(addr::PhysAddr::new(pa))?;
         // SAFETY: the range is RAM, which the DMAP maps read/write for the
-        // life of the kernel; ACPI tables are never reclaimed while in use.
+        // life of the kernel. The address comes from firmware's tables
+        // (the rule above), so the range holds an ACPI table, which is
+        // never reclaimed while in use and which the kernel never writes.
         Some(unsafe { core::slice::from_raw_parts(va.get() as *const u8, len) })
     }
 }

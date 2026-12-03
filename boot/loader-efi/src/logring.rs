@@ -142,7 +142,10 @@ fn describe(addr: u64, recovered: u64, boots: u64) -> bootproto::LogRing {
 
 fn region(addr: u64) -> &'static mut [u8] {
     // SAFETY: the caller allocated `PAGES` pages at `addr` as log-ring
-    // memory; the loader runs identity mapped and holds no other reference.
+    // memory, and the loader runs identity mapped. The slice must be the
+    // only reference to the ring while it is used: this function cannot
+    // check that, so each caller in this file is done with one slice (and
+    // with the `Ring` made over it) before it asks for the next.
     unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, SIZE) }
 }
 

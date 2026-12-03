@@ -464,7 +464,12 @@ impl DmaTag {
         let align = self.constraints.align.max(PAGE_SIZE);
         // Sizes are multiples of the alignment, so a free can recompute
         // the block from the size alone.
-        let bytes = ((size_of::<T>() * n.max(1)) as u64).next_multiple_of(align);
+        // A count whose size does not fit is refused, so that `n` never
+        // promises more elements than the block holds.
+        let bytes = size_of::<T>()
+            .checked_mul(n.max(1))
+            .and_then(|b| (b as u64).checked_next_multiple_of(align))
+            .ok_or(DmaError::Unsatisfiable)?;
         // One allocation must also respect the boundary, if any.
         if self.constraints.boundary.is_some_and(|b| bytes > b) {
             return Err(DmaError::Unsatisfiable);
@@ -524,7 +529,12 @@ pub struct DmaCoherent<T: DeviceShared> {
 // SAFETY: the memory is ours alone (the device aside) and only reached
 // through volatile accesses of plain old data.
 unsafe impl<T: DeviceShared> Send for DmaCoherent<T> {}
-// SAFETY: as above; concurrent volatile accesses of POD are sound.
+// SAFETY: as above. The element accesses are volatile reads and writes
+// of plain old data. `copy_to_slice` and `copy_from_slice` are plain
+// copies through `&self`, so callers must serialize the CPU's accesses
+// to a byte range (one owner of a range at a time, as handing it to the
+// device and taking it back already requires); two threads copying
+// over one range at once would race.
 unsafe impl<T: DeviceShared> Sync for DmaCoherent<T> {}
 
 impl<T: DeviceShared> core::fmt::Debug for DmaCoherent<T> {
@@ -806,6 +816,13 @@ fn heap_ranges(ptr: *const u8, len: usize) -> usize {
 }
 
 /// Range `i` of `len` bytes at `ptr` (see [`heap_ranges`]).
+///
+/// A mapped heap block must start on a page boundary: each 4096-byte
+/// range is translated by its first byte, and the direct-map page after
+/// it is not the block's next page, so a range that crossed a page would
+/// run into another frame. The heap's mapped allocator gives out whole
+/// pages (`PageSource::alloc_mapped`), so a `Vec<u8>` or `Box<[u8]>` it
+/// backs is page-aligned; nothing here asserts it.
 fn heap_range(ptr: *const u8, len: usize, i: usize) -> (*mut u8, usize) {
     if len > 4096
         && let Some(_) = mapped_alias(ptr)

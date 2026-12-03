@@ -195,10 +195,12 @@ fn xinpgen(count: usize, gen_: u64) -> Xinpgen {
 }
 
 fn push<T: Copy>(out: &mut Vec<u8>, v: &T) {
-    // SAFETY: `T` is one of this module's `#[repr(C)]` records of
-    // integers and byte arrays, every field (padding included, by the
-    // explicit spare fields) initialized; viewing it as bytes reads
-    // initialized memory of its exact size.
+    // SAFETY: the condition is the callers', and the `Copy` bound does not
+    // enforce it: `T` must have no implicit padding, so that all
+    // `size_of::<T>()` bytes are initialized. Every caller (all in this
+    // module) passes `Xinpgen`, `Xinpcb` or `Xtcpcb`, `#[repr(C)]` records
+    // of integers and byte arrays whose padding is explicit spare fields.
+    // A new record type must keep that before it is passed here.
     let b =
         unsafe { core::slice::from_raw_parts(core::ptr::from_ref(v).cast::<u8>(), size_of::<T>()) };
     out.extend_from_slice(b);

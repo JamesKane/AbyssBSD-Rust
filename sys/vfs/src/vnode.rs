@@ -679,8 +679,13 @@ impl Vnode {
             node.inactive(s);
             (node.attr(s).nlink == 0, node.recycle_when_unused())
         };
-        // A use taken meanwhile keeps it.
-        if unlinked && self.uses() == 0 {
+        // A use taken meanwhile keeps it. A mount's root stays until the
+        // unmount, as in `reclaim_if_idle_held`: the vnode it covers
+        // names it (`mounted_root`) for lookups that hold no reference,
+        // and a nullfs root's lower directory can be removed under the
+        // mount (FreeBSD's mount holds its root: `mnt_rootvnode`, and
+        // nullfs's own reference from `nullfs_mount`).
+        if unlinked && self.uses() == 0 && !self.is_mount_root() {
             self.reclaim(s);
         } else if recycle && self.uses() == 0 {
             // Unless someone else holds it now (`vrecycle`'s check).
@@ -759,9 +764,11 @@ impl Drop for VnodeUse {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
         if self.0.uses.fetch_sub(1, Ordering::AcqRel) == 1 {
-            // SAFETY: use references are dropped in thread context (closing
-            // a file, changing directory, exiting), where the caller could
-            // sleep.
+            // SAFETY: this relies on a rule the types do not enforce: a use
+            // reference is dropped only in thread context where the caller
+            // could sleep (closing a file, changing directory, exiting),
+            // never under a spin lock or inside an epoch section. One
+            // dropped there would sleep there.
             let s = unsafe { Sleepable::assume() };
             self.0.inactive(&s);
         }

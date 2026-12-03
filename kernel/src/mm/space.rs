@@ -59,6 +59,26 @@ impl KernelPages {
     }
 }
 
+/// Whether the mapping at `va` has a device's memory anywhere in its
+/// object chain (a PCI BAR mapped through `/dev/pci`, a framebuffer,
+/// `/dev/mem`): the page [`AddressSpace::resolve`] gives for it may be at
+/// a physical address the direct map does not map, so the kernel does not
+/// read or write it for a debugger ([`AddressSpace::debug_rw`],
+/// [`AddressSpace::peek`]), as core dumps leave such mappings out
+/// ([`AddressSpace::entry_info`]). FreeBSD's `proc_rwmem` reaches such a
+/// page through a transient mapping (`uiomove_fromphys`); here the request
+/// fails as for an address with no page.
+fn device_backed(map: &VmMap, va: VirtAddr) -> bool {
+    let mut object = map.entry(va).and_then(Entry::object).cloned();
+    while let Some(o) = object {
+        if o.is_device() {
+            return true;
+        }
+        object = o.backing().map(|(below, _)| below);
+    }
+    false
+}
+
 /// A page for an object (`VM_ALLOC_NORMAL`): from the free pages above
 /// the reserve, waking the page daemon when they run low. At the reserve,
 /// where FreeBSD's allocation would wait in `vm_wait` for the page daemon,
@@ -128,9 +148,13 @@ impl PageOps for KernelPages {
         let pa = user_page()?;
         OBJECT_PAGES.add(1, core::sync::atomic::Ordering::Relaxed);
         let pfn = Pfn::containing(pa);
-        // SAFETY: `from` is a live page of some object (only read while
-        // its object reaches it, and no one writes it through the kernel);
-        // `pfn` is fresh. Both are in the DMAP.
+        // SAFETY: `from` is a live page of some object, which stays
+        // allocated while its object reaches it; `pfn` is fresh. Both are
+        // in the DMAP, and the copy goes through raw pointers. No one
+        // writes `from` through the kernel meanwhile, but a shared user
+        // mapping of it can be written from user mode on another CPU:
+        // the copy is then of bytes a program was changing, as a program
+        // that writes memory while it is copied may expect.
         unsafe {
             core::ptr::copy_nonoverlapping(Self::page(from), Self::page(pfn), PAGE_BYTES);
         }
@@ -153,7 +177,13 @@ impl PageOps for KernelPages {
 
     fn access(&self, pfn: Pfn, f: &mut dyn FnMut(&mut [u8])) {
         // SAFETY: a page an object holds, reached through the DMAP; the
-        // object's owner serializes writers (the vnode lock, the map).
+        // object's owner serializes the kernel's writers (the vnode lock,
+        // the map). User mappings of the page are not serialized: user
+        // mode on another CPU may write it while `f` runs, so the slice
+        // is the kernel's only reference to the page, not the only way to
+        // it. `f` only copies bytes of user-visible data in or out, and a
+        // program that writes a page during such a copy gets a mix of old
+        // and new bytes, nothing worse.
         f(unsafe { core::slice::from_raw_parts_mut(Self::page(pfn), PAGE_BYTES) });
     }
 
@@ -475,10 +505,15 @@ impl AddressSpace {
         debug_assert!(sched::with_address_space(
             |a| a.is_none_or(|a| a.as_any().is::<Self>())
         ));
-        // SAFETY: this type is the kernel's one `sched::AddressSpace`, so
-        // a pointer that is not null is to one; the thread holds it until
-        // it sets another, which `f` does not. Asking the value what it
-        // is (`as_any`, `downcast_ref`) would be two indirect calls.
+        // SAFETY: this type is the kernel's one `sched::AddressSpace`,
+        // and every call of `sched::set_address_space` (in `proc`, `aio`
+        // and the tests) passes one. That function is safe and would take
+        // any implementation, so this holds only while no other type is
+        // ever passed to it (checked above in debug builds only). A
+        // pointer that is not null is then to this type; the thread holds
+        // it until it sets another, which `f` does not. Asking the value
+        // what it is (`as_any`, `downcast_ref`) would be two indirect
+        // calls.
         unsafe { sched::address_space_at().cast::<Self>().as_ref() }.map(f)
     }
 
@@ -617,8 +652,12 @@ impl AddressSpace {
             let in_page = (at % PAGE_SIZE) as usize;
             let n = (PAGE_BYTES - in_page).min(buf.len() - done);
             let (map, r) = self.resolve(s, VirtAddr::new(at), Access::Read)?;
+            if device_backed(&map, VirtAddr::new(at)) {
+                return Err(FaultError::Protection);
+            }
             // SAFETY: the page is this space's (just resolved for reading,
-            // under the map lock), reached through the DMAP.
+            // under the map lock) and an object's own page of memory (no
+            // device's, checked above), so the direct map reaches it.
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     KernelPages::page(r.pfn).add(in_page),
@@ -1415,6 +1454,10 @@ impl AddressSpace {
     }
 
     /// How many times the map has changed (`PT_VM_TIMESTAMP`).
+    ///
+    /// Only for a caller in thread context that holds no spin lock (it
+    /// takes the map's lock, which may sleep): nothing checks. Its
+    /// callers are `ptrace` requests.
     pub(crate) fn timestamp(&self) -> u32 {
         // SAFETY: a sysctl or ptrace request reads it with no lock held,
         // which may sleep.
@@ -1457,9 +1500,13 @@ impl AddressSpace {
             let Ok((map, r)) = self.resolve(s, VirtAddr::new(at), access) else {
                 break;
             };
+            if device_backed(&map, VirtAddr::new(at)) {
+                break;
+            }
             // SAFETY: the page belongs to this space's map (resolved under
-            // its lock, for writing a private copy if `write`), reached
-            // through the DMAP while the lock is held.
+            // its lock, for writing a private copy if `write`) and is an
+            // object's own page of memory (no device's, checked above), so
+            // the direct map reaches it while the lock is held.
             unsafe {
                 let page = KernelPages::page(r.pfn).add(in_page);
                 if write {
@@ -1579,6 +1626,12 @@ impl AddressSpace {
     #[cfg_attr(not(feature = "ktest"), allow(dead_code))]
     pub(crate) fn translate(&self, va: VirtAddr) -> Option<PhysAddr> {
         self.tables.lock().translate(&mut Frames, va).map(|t| t.pa)
+    }
+
+    /// The leaf that maps `va`, with its attributes.
+    #[cfg(feature = "ktest")]
+    pub(crate) fn leaf(&self, va: VirtAddr) -> Option<pt::Translation> {
+        self.tables.lock().translate(&mut Frames, va)
     }
 }
 

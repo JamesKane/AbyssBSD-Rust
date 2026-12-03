@@ -825,10 +825,56 @@ pub(crate) fn write_bytes(bytes: &[u8]) {
     crate::klog::log_console(bytes);
 }
 
+/// How long a diagnostic report (an NMI's) waits for the console lock.
+const REPORT_LOCK_WAIT_NS: u64 = 100_000_000;
+
+/// The last diagnostic report gave up on the console lock: the next ones
+/// do not wait for it again (its holder is most likely the code the NMI
+/// interrupted, which cannot let go before the NMI returns).
+static REPORT_LOCK_LOST: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// The console lock for a diagnostic report, which runs beside the other
+/// CPUs and returns to what it interrupted, so it may not break the lock:
+/// waits a while for a holder on another CPU, then gives up.
+fn lock_for_report() -> Option<sync::SpinGuard<'static, Sinks>> {
+    use core::sync::atomic::Ordering;
+    if let Some(c) = CONSOLE.try_lock() {
+        REPORT_LOCK_LOST.store(false, Ordering::Relaxed);
+        return Some(c);
+    }
+    if REPORT_LOCK_LOST.load(Ordering::Relaxed) {
+        return None;
+    }
+    let start = crate::time::now_ns();
+    // Bounded by spins too: the clock reads 0 before it is set up.
+    for _ in 0..100_000_000u64 {
+        if let Some(c) = CONSOLE.try_lock() {
+            return Some(c);
+        }
+        if crate::time::now_ns().saturating_sub(start) > REPORT_LOCK_WAIT_NS {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    REPORT_LOCK_LOST.store(true, Ordering::Relaxed);
+    None
+}
+
 /// Prints on the panic path, breaking the console lock if its holder is
-/// the code that panicked.
+/// the code that panicked (or a CPU the panic stopped). A diagnostic
+/// report that is not a panic (`panic::nmi`) prints through this too: it
+/// never breaks the lock, and its text is dropped if the lock stays held.
 pub(crate) fn print_panic(args: fmt::Arguments<'_>) {
-    let c = match CONSOLE.try_lock() {
+    let held = if crate::smp::stopping() {
+        CONSOLE.try_lock()
+    } else {
+        let Some(c) = lock_for_report() else {
+            return;
+        };
+        Some(c)
+    };
+    let c = match held {
         Some(mut c) => {
             let on_vt = core::mem::replace(&mut c.vt, false);
             let _ = c.write_fmt(args);
@@ -836,9 +882,16 @@ pub(crate) fn print_panic(args: fmt::Arguments<'_>) {
             on_vt
         }
         None => {
-            // SAFETY: interrupts are off and there is one CPU in Phase 1, so
-            // the holder is the interrupted code on this CPU, which will not
-            // run again.
+            // SAFETY: a panic is under way (`smp::stop_others` has run,
+            // interrupts are off here), so the holder is the code on this
+            // CPU that panicked or was interrupted, or a CPU the panic
+            // stopped, and none of them runs again: nothing else uses the
+            // console's state, and the lock is never taken normally after
+            // a panic. (As in FreeBSD's panic, a CPU that spins with
+            // interrupts masked and did not stop within the wait is not
+            // covered, and `panic::report_stop` says when there is one;
+            // nor is a second CPU that panics in the same moment, which
+            // prints one line and halts.)
             let c = unsafe { CONSOLE.force() };
             let on_vt = core::mem::replace(&mut c.vt, false);
             let _ = c.write_fmt(args);

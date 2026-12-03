@@ -185,6 +185,27 @@ ktest! {
 }
 
 ktest! {
+    /// Nothing the kernel's tables map is both writable and executable,
+    /// the direct map included, and nothing in them is open to user mode
+    /// (FreeBSD: `vm.pmap.kernel_maps` shows no `rwx`). Some of it must be
+    /// executable and some writable, or the walk saw nothing.
+    fn no_kernel_mapping_is_writable_and_executable() {
+        let (mut leaves, mut exec, mut write, mut bad, mut first) = (0u64, 0u64, 0u64, 0u64, None);
+        crate::mm::kernel_leaves(&mut |va, size, attrs| {
+            leaves += 1;
+            exec += u64::from(attrs.exec);
+            write += u64::from(attrs.write);
+            if (attrs.write && attrs.exec) || attrs.user {
+                bad += 1;
+                first.get_or_insert((va, size, attrs));
+            }
+        });
+        assert!(exec > 0 && write > 0 && leaves > exec + write / 2, "{leaves} {exec} {write}");
+        assert_eq!(bad, 0, "the first of them: {first:x?}");
+    }
+}
+
+ktest! {
     /// The image up to the boot stack's guard page is in 2 MiB leaves
     /// (kernel.ld), as FreeBSD's is: a small first-level TLB holds it in
     /// a few entries.
@@ -1192,6 +1213,74 @@ impl core::fmt::Write for Buf {
             .copy_from_slice(s.as_bytes());
         self.len = end;
         Ok(())
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+ktest! {
+    /// NMIs are taken on their own stack and return, from kernel mode
+    /// (here) whichever GS base user mode last chose; the handler's
+    /// stack is back at its top after each (`gdt::nmi_enter`).
+    fn nmis_are_taken_and_returned_from() {
+        use crate::panic::{EXPECTED_NMIS, TEST_NMIS};
+        let before = TEST_NMIS.load(Ordering::Relaxed);
+        for n in 1..=8 {
+            let _pin = sched::preempt_disable();
+            EXPECTED_NMIS.fetch_add(1, Ordering::Relaxed);
+            arch::apic::send_nmi(arch::apic::id());
+            let t = crate::time::now_ns();
+            while TEST_NMIS.load(Ordering::Relaxed) != before + n {
+                assert!(crate::time::now_ns() - t < 1_000_000_000, "NMI {n} not taken");
+                core::hint::spin_loop();
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+ktest! {
+    /// FreeBSD's default on these processors (`initializecpu`): with SMEP
+    /// and IBRS off, every context switch flushes the return stack
+    /// buffer, and `machdep.mitigations.flush_rsb_ctxsw` says so. Threads
+    /// switch with it on and with it off.
+    fn return_stack_is_flushed_on_context_switch() {
+        let s = cx();
+        let read = || {
+            crate::sysctl::read(&s, |t| {
+                let oid = t
+                    .name2oid("machdep.mitigations.flush_rsb_ctxsw")
+                    .expect("machdep.mitigations.flush_rsb_ctxsw");
+                let mut v = alloc::vec::Vec::new();
+                t.read(&oid, &mut v).expect("read");
+                v
+            })
+        };
+        assert!(arch::user::has_smep());
+        assert!(arch::context::flush_rsb_ctxsw());
+        assert_eq!(read(), 1i32.to_ne_bytes());
+        // What is off says so under FreeBSD's names.
+        for name in [
+            "machdep.mitigations.ibrs.active",
+            "hw.ibrs_active",
+            "vm.pmap.pti",
+        ] {
+            let v = crate::sysctl::read(&s, |t| {
+                let oid = t.name2oid(name).expect(name);
+                let mut v = alloc::vec::Vec::new();
+                t.read(&oid, &mut v).expect("read");
+                v
+            });
+            assert_eq!(v, 0i32.to_ne_bytes(), "{name}");
+        }
+        for _ in 0..64 {
+            sched::yield_now();
+        }
+        arch::context::set_flush_rsb_ctxsw(false);
+        assert_eq!(read(), 0i32.to_ne_bytes());
+        for _ in 0..64 {
+            sched::yield_now();
+        }
+        arch::context::set_flush_rsb_ctxsw(true);
     }
 }
 
@@ -5631,6 +5720,57 @@ mod user_memory {
             // loads another: counted once every CPU has let it go.
             let after = settled_free_pages(&s);
             assert_eq!(after, before, "pages leaked: {before:?} then {after:?}");
+        }
+    }
+
+    ktest! {
+        /// The kernel cannot read a user page outside the copy routines
+        /// (SMAP on amd64, PAN on arm64), nor run one (SMEP, `PXN`): a
+        /// plain load from a page that is there, and a call into one that
+        /// user mode may run, both fault. Without the protection the load
+        /// returns the page's word and the call returns.
+        fn kernel_cannot_touch_or_run_user_pages() {
+            let s = cx();
+            let space = AddressSpace::new().unwrap();
+            enter(&space);
+            let a = space.map_anonymous(&s, None, HINT, 2 * PAGE, Prot::RW).unwrap().get();
+            // A function that only returns.
+            #[cfg(target_arch = "x86_64")]
+            let code: &[u8] = &[0xc3];
+            #[cfg(target_arch = "aarch64")]
+            let code: &[u8] = &0xd65f_03c0u32.to_le_bytes();
+            copy_out(a, code).unwrap();
+            UserPtr::<u64>::new(a + PAGE).write(&0x5a5a_0000_1111_2222).unwrap();
+            let rx = Prot::from_bits(Prot::READ.bits() | Prot::EXEC.bits()).unwrap();
+            space.protect(&s, VirtAddr::new(a)..VirtAddr::new(a + PAGE), rx, None).unwrap();
+            // Both pages are in the tables, the first one executable.
+            let mut word = [0u8; 4];
+            copy_in(&mut word[..code.len()], a).unwrap();
+            assert_eq!(read_u64(a + PAGE), Ok(0x5a5a_0000_1111_2222));
+            // (As a fetch from user mode would bring the first in.)
+            space.fault(&s, VirtAddr::new(a), vm::fault::Access::Execute).unwrap();
+            let leaf = space.leaf(VirtAddr::new(a)).expect("the code's page");
+            assert!(leaf.attrs.user && leaf.attrs.exec, "{leaf:?}");
+            let leaf = space.leaf(VirtAddr::new(a + PAGE)).expect("the data's page");
+            assert!(leaf.attrs.user, "{leaf:?}");
+            #[cfg(target_arch = "x86_64")]
+            let (data, run) = (crate::arch::user::has_smap(), crate::arch::user::has_smep());
+            #[cfg(target_arch = "aarch64")]
+            let (data, run) = (crate::arch::user::has_pan(), true);
+            // The test machines' processors have them all (but the
+            // stand-in for the 2013 Mac Pro, which has no SMAP).
+            assert!(run, "no SMEP");
+            if data {
+                assert_eq!(crate::arch::fixup::probe_read(a + PAGE), Err(crate::arch::fixup::Fault));
+            } else {
+                kprintln!("ktest: no SMAP or PAN on this processor");
+            }
+            // SAFETY: if the call is let through (the failure this test
+            // is for), the page holds one return instruction.
+            assert_eq!(unsafe { crate::arch::fixup::probe_exec(a) }, Err(crate::arch::fixup::Fault));
+            // The copy routines still reach both.
+            assert_eq!(read_u64(a + PAGE), Ok(0x5a5a_0000_1111_2222));
+            leave();
         }
     }
 

@@ -64,7 +64,8 @@ cargo xtask check                                        # rustfmt, clippy (host
 cargo xtask policy                                       # path-only dependencies, SPDX headers
 cargo xtask syscallgen [--check] [--src DIR]             # regenerate lib/base/abi syscall tables (15.1)
 cargo xtask abi-check  [--arch <a|all>]                  # layouts vs FreeBSD headers, on the build server
-cargo xtask unsafe-report
+cargo xtask unsafe-report                                # unsafe sites per crate
+cargo xtask unsafe-review [--record PATH,..|all --commit C --by WHO]   # unsafe code changed since its review (UNSAFE-REVIEW.md)
 cargo xtask --remote <command> ...                       # run any command on the build server
 ```
 
@@ -313,6 +314,7 @@ symbolized backtrace, and checks the VMM's exit status:
 | `aarch64-smmu-warm-reset` | QEMU, two boots, SMMUv3 | the first boot shut its devices down (the SMMU quiesced) before the reset |
 | `x86_64-watchdog` | QEMU, two boots | the first boot's `watchdogd` patted `ichwd` through `/dev/fido` past its timeout, and once it was killed the watchdog reset the machine |
 | `aarch64-panic-reset`, `x86_64-panic-reset` | QEMU, two boots | the first boot panicked with the other CPUs running; they stopped (no "did not stop" line), and after `kern.panic_reboot_wait_time=1` the machine rebooted on its own ("Automatic reboot in 1 seconds" in the saved log); the second boot ran the tests |
+| `aarch64-kaslr`, `x86_64-kaslr` | QEMU, three boots | only `kaslr_slide_is_aligned`; the three boots' slides (the kernel's first line) are not all equal (HARDENING.md §1) |
 | `x86_64-bhyve` | bhyve + `BHYVE_UEFI` (FreeBSD hosts only; skipped elsewhere) | power-off through UEFI runtime services |
 | `aarch64-lowmem`, `x86_64-lowmem` | QEMU with 512 MiB and a 1.5 GiB virtio disk | only `page_cache_larger_than_memory` (`abyss.test.only=`): files totalling twice RAM written to UFS2 (soft updates), each synced and checksummed, then read back; the page cache must give way to new pages and the kernel's own allocations (ARCHITECTURE.md §5.2). The `lowmem:` lines show free pages and the page daemon's counters after each file |
 

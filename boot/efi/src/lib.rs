@@ -83,7 +83,17 @@ impl SystemTable {
     /// this one.
     pub unsafe fn from_raw(ptr: *const raw::SystemTable) -> Option<Self> {
         // SAFETY: the caller guarantees `ptr` is null or the live system
-        // table, which firmware keeps valid for as long as boot services run.
+        // table, which firmware keeps mapped and initialised for as long as
+        // boot services run (and after: it is runtime data). A shared
+        // reference also needs the table not to be written while the
+        // reference lives, and firmware owns the memory: a service call may
+        // rewrite fields (`InstallConfigurationTable` by a firmware driver
+        // changes the table count, pointer and checksum; `ExitBootServices`
+        // clears the boot-time fields). This wrapper relies on firmware
+        // writing only inside a service call, while the wrapper reads fields
+        // only between calls; the language's rule (no write while the
+        // reference lives) is stricter than that, and only reading through
+        // the raw pointer at each use would meet it.
         let raw = unsafe { ptr.as_ref() }?;
         (raw.hdr.signature == raw::SystemTable::SIGNATURE).then_some(Self { raw })
     }
@@ -91,6 +101,9 @@ impl SystemTable {
     fn bs(&self) -> &raw::BootServices {
         // SAFETY: a conforming system table has a valid boot services
         // pointer while boot services run, which `self` existing implies.
+        // Firmware owns that table too; the wrapper only reads function
+        // pointers from it, which firmware does not change under a running
+        // image (the assumption `from_raw` describes).
         unsafe { &*self.raw.boot_services }
     }
 

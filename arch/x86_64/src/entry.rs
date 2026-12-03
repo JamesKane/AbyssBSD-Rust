@@ -50,9 +50,9 @@ _start:
     mov rax, [rip + 2f]
     jmp rax
 1:
+    /* The top is 16-byte aligned, as a `call` expects to find it. */
     lea rsp, [rip + __boot_stack_top]
     xor ebp, ebp
-    push rbp
     mov rdi, r12
     call {start}
     ud2

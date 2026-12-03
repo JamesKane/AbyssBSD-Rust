@@ -83,20 +83,23 @@ impl MutexCore {
         let max_backoff = super::max_backoff();
         let mut backoff = 1;
         loop {
-            let word = self.owner.load(Ordering::Relaxed);
-            if word == 0 {
+            let running = {
+                let _owners = crate::thread::OWNERS.enter();
+                let word = self.owner.load(Ordering::Relaxed);
+                let owner: *const Thread = ptr::with_exposed_provenance(word & !CONTESTED);
+                // SAFETY: the owner was alive when the word was read, in
+                // this section; if it has released and exited since, its
+                // memory waits for the section's end (`OWNERS`). The
+                // answer only steers spinning.
+                (word != 0).then(|| unsafe { (*owner).on_cpu.load(Ordering::Relaxed) })
+            };
+            let Some(running) = running else {
                 // Contended (the fast path lost): `hal::atomic::cas`.
                 if hal::atomic::cas(&self.owner, 0, me_word).is_ok() {
                     return;
                 }
                 continue;
-            }
-            let owner: *const Thread = ptr::with_exposed_provenance(word & !CONTESTED);
-            // SAFETY: the owner was alive when it owned the lock. If it has
-            // released since, it may have exited, but threads are freed
-            // only after the reaper has seen them off every CPU, and this
-            // read only steers spinning.
-            let running = unsafe { (*owner).on_cpu.load(Ordering::Relaxed) };
+            };
             if running {
                 note.spins += 1;
                 for _ in 0..backoff {
@@ -226,14 +229,16 @@ impl MutexCore {
 ///
 /// `owner` must be alive (see the caller).
 unsafe fn propagate(owner: *const Thread, prio: Priority) {
+    // The owners further along are alive when their lock names them, and
+    // their memory outlasts this section whatever they do next.
+    let _owners = crate::thread::OWNERS.enter();
     let mut t = owner;
     for _ in 0..PROPAGATE_DEPTH {
         if t.is_null() {
             return;
         }
-        // SAFETY: per the contract for the first; for the rest, a thread
-        // blocked on a mutex owned by `t` keeps that chain stable enough:
-        // owners in the chain are blocked and cannot exit.
+        // SAFETY: per the contract for the first; the rest were named
+        // by a lock inside this section (`OWNERS`).
         let th = unsafe { &*t };
         let mut inner = th.inner.lock();
         if !prio.beats(inner.priority) {
@@ -241,12 +246,14 @@ unsafe fn propagate(owner: *const Thread, prio: Priority) {
         }
         crate::set_priority_locked(th, &mut inner, prio);
         let next = inner.blocked_on;
-        drop(inner);
         if next.is_null() {
             return;
         }
-        // SAFETY: a mutex outlives the threads blocked on it.
+        // SAFETY: under the thread's lock it is still blocked on `next`
+        // (a release clears `blocked_on` under this lock before it lets
+        // the mutex go), and a mutex outlives the threads blocked on it.
         t = unsafe { (*next).owner_thread() };
+        drop(inner);
     }
 }
 

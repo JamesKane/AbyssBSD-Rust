@@ -51,6 +51,9 @@ pub(crate) struct Callout {
     timer: Timer,
     /// In [`LIST`], or about to be.
     queued: AtomicBool,
+    /// A [`Callout::drain`] is under way: [`Callout::reset`] does nothing
+    /// (FreeBSD's `cc_exec_waiting`). Written under [`LIST`]'s lock.
+    draining: AtomicBool,
     /// Guarded by [`LIST`]'s lock.
     next: UnsafeCell<*const Callout>,
     /// Guarded by [`LIST`]'s lock.
@@ -92,6 +95,7 @@ impl Callout {
         Box::pin(Self {
             timer: Timer::new(),
             queued: AtomicBool::new(false),
+            draining: AtomicBool::new(false),
             next: UnsafeCell::new(ptr::null()),
             func: UnsafeCell::new((|_, _| {}, 0)),
         })
@@ -99,11 +103,17 @@ impl Callout {
 
     /// Arms it to run `func(arg)` on the softclock thread `ns`
     /// nanoseconds from now, replacing any arming not yet run
-    /// (`callout_reset`).
+    /// (`callout_reset`). While the callout is being drained it does
+    /// nothing, so a handler that arms its own callout again does not keep
+    /// it alive past the drain (`callout_reset_sbt_on`: "Someone has
+    /// called callout_drain to kill this callout. Don't reschedule.").
     pub(crate) fn reset(self: Pin<&Self>, ns: u64, func: SoftFn, arg: usize) {
         self.unqueue();
         {
             let _l = LIST.lock();
+            if self.draining.load(Ordering::Acquire) {
+                return;
+            }
             // SAFETY: under the list lock.
             unsafe { *self.func.get() = (func, arg) };
         }
@@ -160,10 +170,28 @@ impl Callout {
     }
 
     /// Disarms it and waits for its handler to finish (`callout_drain`),
-    /// unless the handler is what calls.
+    /// unless the handler is what calls. On return it is not armed, not
+    /// queued and not running, even if its handler arms it again each
+    /// time it runs. Only the handler may call [`Callout::reset`] while
+    /// this runs.
     pub(crate) fn drain(&self) {
         let me = ptr::from_ref(self).cast_mut();
         let mine = on_softclock();
+        // From here a `reset` does nothing...
+        {
+            let _l = LIST.lock();
+            self.draining.store(true, Ordering::Release);
+        }
+        // ...except one from a handler that looked at the flag before it
+        // was set and has not armed the timer yet: that handler is still
+        // running, so wait for it. (The softclock thread itself is not
+        // inside such a `reset`.) A handler that starts later sees the
+        // flag.
+        while !mine && ptr::eq(RUNNING.load(Ordering::Acquire), me) {
+            core::hint::spin_loop();
+        }
+        // Nothing arms it any more: stop what is armed or queued, and
+        // wait for a handler that was taken off the list meanwhile.
         loop {
             // After this the interrupt half has linked what it queued.
             self.timer.drain();
@@ -171,10 +199,14 @@ impl Callout {
             let busy = self.queued.load(Ordering::Acquire)
                 || (!mine && ptr::eq(RUNNING.load(Ordering::Acquire), me));
             if !busy {
-                return;
+                break;
             }
             core::hint::spin_loop();
         }
+        // A drain that is not the drop leaves a callout that can be armed
+        // again (`callout_drain` does not end a callout's life).
+        let _l = LIST.lock();
+        self.draining.store(false, Ordering::Release);
     }
 }
 

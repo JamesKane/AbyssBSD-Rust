@@ -406,8 +406,16 @@ impl pt::Memory for Frames {
         let va = dmap(pa).expect("page-table frame outside the DMAP");
         // SAFETY: `pa` is a page-table frame (from `alloc_frame`, or a
         // root being read), RAM in the DMAP, used only by the table code
-        // while it holds the kernel map lock (or during single-threaded
-        // init).
+        // while it holds the lock of the table the frame belongs to (the
+        // kernel map's lock for the kernel's tables, an address space's
+        // `tables` lock for its own, nothing yet for a table being built)
+        // or during single-threaded init. One caller holds no such lock:
+        // `AddressSpace::with_map` reads the upper root entries of the
+        // live kernel root while another CPU may hold a reference to that
+        // root under the kernel map's lock. Those entries are set before
+        // the first address space is made and never change, so the read
+        // races no write, but the reference made here is then not the
+        // only one to the frame.
         unsafe { &mut *(va.get() as *mut Frame) }
     }
 
@@ -416,6 +424,8 @@ impl pt::Memory for Frames {
     }
 }
 
+// SAFETY: `kernel.ld` defines these symbols at the image's section
+// boundaries. Only their addresses are taken, never their values.
 unsafe extern "C" {
     static __kernel_start: u8;
     static __text_end: u8;
@@ -615,7 +625,10 @@ fn init_phys(map: &[MemoryRegion]) {
     let va = dmap(array).expect("page array outside the DMAP");
     // SAFETY: `carve` reserved these frames (free RAM in the DMAP) for the
     // array, and the boot allocator is retired below, so nothing else will
-    // ever use them.
+    // ever use them. The memory holds whatever bytes were there, which
+    // need not be values of `VmPage` (it has an enumerated field):
+    // `PhysAllocator::new` writes `VmPage::RESERVED` over every entry it
+    // keeps before it reads one, and reads nothing before that.
     let pages = unsafe {
         core::slice::from_raw_parts_mut(
             va.get() as *mut VmPage,
@@ -843,6 +856,16 @@ impl Frames {
 #[cfg_attr(not(feature = "ktest"), allow(dead_code))]
 pub(crate) fn translate(va: VirtAddr) -> Option<pt::Translation> {
     KERNEL_MAP.lock().as_ref()?.translate(&mut Frames, va)
+}
+
+/// Calls `f` for every leaf of the live kernel tables, the direct map
+/// included (`PageTable::for_each_leaf`). The kernel map's lock is held:
+/// `f` must not map or allocate.
+#[cfg(feature = "ktest")]
+pub(crate) fn kernel_leaves(f: &mut dyn FnMut(u64, pt::PageSize, Attrs)) {
+    if let Some(map) = KERNEL_MAP.lock().as_ref() {
+        map.for_each_leaf(&mut Frames, f);
+    }
 }
 
 /// The page-aligned span covering `[virt, virt + size)`.

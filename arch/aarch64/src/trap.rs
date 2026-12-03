@@ -7,6 +7,13 @@
 //! calls [`dispatch`]. A data abort at an address listed in the fixup table
 //! resumes at its fixup; everything else is reported to the kernel as
 //! fatal.
+//!
+//! The entry stores the frame at `[sp]` without checking `SP_EL1`. A
+//! kernel stack that overflowed into its guard page faults again inside
+//! the vector, each time 304 bytes lower, until the stack pointer leaves
+//! the guard page and a frame is written over what lies below it; only
+//! then is the fatal trap reported. There is no overflow check and no
+//! emergency stack (x86_64 has one for its double fault).
 
 use core::arch::{asm, global_asm};
 use core::fmt;
@@ -180,6 +187,15 @@ fn handle(frame: &mut TrapFrame) {
         return;
     }
     let fixup = same_el.then(|| crate::fixup::lookup(frame.elr)).flatten();
+    if same_el
+        && let Trap::InstructionAbort { address, .. } = trap
+        && address == frame.elr
+        && let Some(fixup) = crate::fixup::exec_fixup(frame.x[30])
+    {
+        // The kernel branched to code it may not run, from `probe_exec`.
+        frame.elr = fixup;
+        return;
+    }
     let fault = match trap {
         Trap::DataAbort {
             address,
@@ -207,7 +223,7 @@ fn handle(frame: &mut TrapFrame) {
             address,
             access,
             user,
-            in_copy: fixup.is_some(),
+            in_copy: fixup.is_some() && !crate::fixup::is_probe(frame.elr),
             // SPSR.I: IRQs were masked.
             interrupts_enabled: frame.spsr & (1 << 7) == 0,
         };

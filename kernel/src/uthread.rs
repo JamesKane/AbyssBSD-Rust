@@ -256,7 +256,11 @@ impl UserThread {
     /// `Sleepable` is not `Send`, `Sync`, `Clone` or `Copy`, and one only
     /// ever lives in a stack frame (no structure and no static holds one:
     /// every `Sleepable::assume()` is a local, or a function's result bound
-    /// to one), so `'s` ends before the frame holding the token does. A
+    /// to one), so `'s` ends before the frame holding the token does. The
+    /// types do not enforce that last rule: an owned token can be had from
+    /// safe code (`kinfo::sleepable`) and could be leaked to outlive its
+    /// frame. No code does, and review keeps it so: a `Sleepable` is never
+    /// stored, boxed or leaked. A
     /// user thread's kernel stack holds nothing from one kernel entry to
     /// the next: a system call, trap or interrupt from user mode starts on
     /// an empty stack and returns through every frame it made, and the
@@ -478,6 +482,11 @@ impl UserThread {
 
     /// Runs `f` on the current user thread, borrowed: `None` on a kernel
     /// thread.
+    ///
+    /// This and [`Self::current_cred`] take a thread's owner to be a
+    /// `UserThread` without asking. `sched::set_owner` is a safe function
+    /// that takes any type, so the rule is the kernel's to keep: nothing
+    /// but a `UserThread` is ever passed to it (`proc`'s `enter`).
     #[inline]
     pub(crate) fn with_current<R>(f: impl FnOnce(&Self) -> R) -> Option<R> {
         debug_assert!(sched::with_owner(|o| o.is_none_or(|o| o.is::<Self>())));

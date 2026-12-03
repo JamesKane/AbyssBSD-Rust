@@ -13,6 +13,8 @@ global_asm!(
     .section .text.abyss_probe, "ax"
     .global abyss_probe_read_u64
 abyss_probe_read_u64:
+    .global abyss_probe_read_fault
+abyss_probe_read_fault:
 1:  ldr x0, [x0]
     mov x1, #0
     ret
@@ -20,9 +22,25 @@ abyss_probe_read_u64:
     mov x1, #1
     ret
 
+    // Calls the code at `x0`. If its first instruction cannot be
+    // fetched, the exception handler finds the link register's address
+    // below in the table and resumes at the fixup.
+    .global abyss_probe_exec
+abyss_probe_exec:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    blr x0
+3:  mov x0, #0
+    ldp x29, x30, [sp], #16
+    ret
+4:  mov x0, #1
+    ldp x29, x30, [sp], #16
+    ret
+
     .pushsection abyss_extable, "aw"
     .balign 8
     .quad 1b, 2b
+    .quad 3b, 4b
     .popsection
     "#
 );
@@ -35,6 +53,8 @@ struct Probe {
 
 unsafe extern "C" {
     fn abyss_probe_read_u64(addr: u64) -> Probe;
+    fn abyss_probe_exec(addr: u64) -> u64;
+    static abyss_probe_read_fault: u8;
 }
 
 #[repr(C)]
@@ -60,18 +80,57 @@ pub(crate) fn lookup(pc: u64) -> Option<u64> {
     entries.iter().find(|e| e.fault == pc).map(|e| e.fixup)
 }
 
+/// Whether `pc` is [`probe_read`]'s load. A probe asks what is there now:
+/// its fault is never resolved (a page brought in, or a copy made), only
+/// reported, which is also what makes it fail on a user page the kernel
+/// may not read (PAN).
+pub(crate) fn is_probe(pc: u64) -> bool {
+    pc == (&raw const abyss_probe_read_fault) as u64
+}
+
+/// For an abort fetching the instruction at the address the kernel
+/// branched to: where [`probe_exec`] resumes, if the branch was its own
+/// (the link register's address is in the table).
+pub(crate) fn exec_fixup(link: u64) -> Option<u64> {
+    lookup(link)
+}
+
+/// Calls the code at `addr` at EL1, returning [`Fault`] instead of
+/// crashing if its first instruction may not be fetched (not mapped, or
+/// not executable by the kernel: every user page is, with `PXN`).
+///
+/// # Safety
+///
+/// If the fetch succeeds the code runs: it must be a function of no
+/// arguments that returns to its caller and keeps the kernel's
+/// conventions.
+pub unsafe fn probe_exec(addr: u64) -> Result<(), Fault> {
+    // SAFETY: a fetch abort at `addr` resumes at the fixup, which restores
+    // the frame the probe pushed; the caller vouches for the code itself.
+    let faulted = unsafe { abyss_probe_exec(addr) };
+    if faulted == 0 { Ok(()) } else { Err(Fault) }
+}
+
 /// A fault taken while probing memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fault;
 
 /// Reads the 8-byte value at `addr`, returning [`Fault`] instead of
 /// crashing if the address is not mapped readable.
+///
+/// For addresses that are ordinary memory if they are anything: its
+/// caller, the backtrace walker, passes frame pointers. A mapped address
+/// is really read, so do not pass a device register: the read may have
+/// effects, and an external abort from it arrives as a system error
+/// interrupt, which no fixup covers.
 pub fn probe_read(addr: u64) -> Result<u64, Fault> {
     if !addr.is_multiple_of(8) {
         return Err(Fault);
     }
     // SAFETY: the probe's only memory access is covered by a fixup entry,
-    // so a bad address returns `faulted` instead of trapping fatally.
+    // so an unmapped address returns `faulted` instead of trapping
+    // fatally. A mapped one is read: harmless for memory, which is what
+    // the rule above keeps callers to.
     let p = unsafe { abyss_probe_read_u64(addr) };
     if p.faulted == 0 {
         Ok(p.value)
