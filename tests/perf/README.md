@@ -272,6 +272,39 @@ unbound, and `ubench` on CPU 1.
 | `sendfile.plain` | A 64 MiB file just written (so in the page cache) sent whole with `sendfile` over one connection to the server's sink, which reads and discards. One op = 1 KiB; three rounds of 1 s, median |
 | `sendfile.ktls` | As above on a connection with kernel TLS on its transmit side (`TCP_TXTLS_ENABLE`): TLS 1.2, AES-128-GCM, a fixed key. Stock FreeBSD encrypts with `aesni` (in `GENERIC`); the sink discards the records unread |
 
+## Suite `p11`
+
+Self-hosting ([PERFORMANCE.md §5](../../docs/PERFORMANCE.md#5-benchmark-suites-by-phase)). Both
+systems boot the same disk (`xtask/src/perf/p11.rs`): FreeBSD's release image as `p6`'s, grown to
+48 GiB, with the build server's pinned Rust toolchain in `/opt/rust` and the release's `src.txz`
+in `/usr/src`. AbyssBSD's copy differs only in the loader, its boot options, and
+`/boot/kernel/kernel`. Every boot starts from a fresh copy. The bench disk carries `ubench`,
+`tree.tar` (as `p5`), and the sources of the revision under test, which both systems build.
+
+One run is two boots per system, 8 vCPUs each: one with 8 GiB, so no build swaps, and a second
+NVMe disk, running `ubench p11 build kbuild suj`; one with 2 GiB and an 8 GiB swap disk, running
+`ubench p11 swap`. `--suite p11.<part>` runs one part. A benchmark too long to repeat within a run
+is timed once per run.
+
+| Name | Operation |
+|---|---|
+| `build.clean` | `cargo xtask build --release --arch all` in the tree, `target/` removed first. Includes building `xtask`. Once per run |
+| `build.incr` | The same after `touch sys/vm/src/lib.rs`: what depends on `vm`, and the link. Once per run; release links with fat LTO, so it is most of a clean build |
+| `kbuild.toolchain` | `make -C /usr/src -j8 kernel-toolchain`, `/usr/obj` empty first. Once per run |
+| `kbuild.kernel` | `make -C /usr/src -j8 buildkernel KERNCONF=GENERIC`, modules included. Once per run |
+| `fs.suj.create`, `.rename`, `.unlink` | As `p5`'s, on UFS2 with soft updates and journaling (`newfs -j`) |
+| `fs.suj.par_create`, `.par_rename`, `.par_unlink` | The same in eight processes, each bound to a CPU, in a directory of its own. One op = one file |
+| `fs.suj.fsync` | As `p5`'s `fsync`, on the journaled file system |
+| `fs.suj.extract` | As `p5`'s `extract`, on it |
+| `fs.suj.remove` | `rm -rf` of the extracted tree. One op = one removal |
+| `swap.out` | Write one word to each page of 4 GiB of fresh anonymous memory, twice the machine's. One op = one page |
+| `swap.in` | Read them back in order, checking each. One op = one page |
+| `swap.rand` | Read 50,000 of the pages at random, checking each. One op = one page |
+
+Each name's component: `build`, `kbuild`, `fs.suj`, `swap`. Idle power and wake latency are not in
+the suite: bhyve measures neither, and on the physical machines they are recorded where they can be,
+and do not gate.
+
 ## Suite `vt`
 
 Text output to the virtual terminals ([USB.md §10](../../docs/USB.md#10-performance)), in the same

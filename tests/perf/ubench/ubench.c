@@ -9,6 +9,8 @@
  *
  *	./ubench p4
  *	./ubench p5	(as root: makes and mounts its file systems)
+ *	./ubench p11 PART...	(as root, on the p11 disk: build, kbuild,
+ *			suj, swap)
  *	./ubench vt	(as root, with a framebuffer: writes to ttyv1 and ttyv2)
  *	./ubench p6	(built with -DUB_P6 -lthr; runs base's programs)
  *	./ubench p7 PEER	(the same build; PEER runs `ubench p7.peer PEER`)
@@ -1130,6 +1132,253 @@ suite_p5(void)
 	suite_fs("tmpfs", UB_TMPFS);
 	if (unmount(UB_UFS, 0) != 0 || unmount(UB_TMPFS, 0) != 0)
 		die("unmount");
+}
+
+/*
+ * Suite p11: self-hosting. `ubench p11 PART...`, as root on the p11 disk
+ * (xtask's perf/p11.rs): build, AbyssBSD from /root/abyss; kbuild,
+ * FreeBSD's kernel from /usr/src; suj, metadata on a journaled UFS2 on the
+ * second NVMe disk; swap, anonymous memory twice the machine's, over the
+ * swap disk. The builds run unbound.
+ */
+
+#define	UB_SUJ		"/bench"
+#define	UB_SUJ_DISK	"/dev/nda1"
+#define	UB_PAR		8		/* processes of the parallel storms */
+#define	UB_SWAP_DISK	"/dev/vtbd1"
+#define	UB_SWAP_BYTES	(4UL << 30)
+#define	UB_SWAP_RAND	50000		/* random page reads per round */
+#define	UB_P11_LOG	"/root/p11.log"
+
+/* Runs `cmd` with sh and times it; if it fails, shows the log's end. */
+static uint64_t
+sh_timed(const char *cmd)
+{
+	char *argv[] = { "/bin/sh", "-c", (char *)(uintptr_t)cmd, NULL };
+	uint64_t t0 = now();
+	pid_t pid = vfork();
+	int status;
+
+	if (pid < 0)
+		die("vfork");
+	if (pid == 0) {
+		execv(argv[0], argv);
+		_exit(127);
+	}
+	if (waitpid(pid, &status, 0) != pid)
+		die("waitpid");
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		char *tail[] = { "/usr/bin/tail", "-n", "40", UB_P11_LOG,
+		    NULL };
+		pid_t t;
+
+		printf("ubench: failed (status %#x): %s\n", status, cmd);
+		fflush(stdout);
+		if ((t = vfork()) == 0) {
+			execv(tail[0], tail);
+			_exit(127);
+		}
+		waitpid(t, &status, 0);
+		exit(1);
+	}
+	return (now() - t0);
+}
+
+/* A command timed once: too long to repeat within a run. */
+static void
+bench_once(const char *name, const char *before, const char *cmd)
+{
+	double v[UB_ROUNDS];
+
+	sh_timed(before);
+	v[0] = (double)sh_timed(cmd);
+	for (int r = 1; r < UB_ROUNDS; r++)
+		v[r] = v[0];
+	report(name, v);
+}
+
+#define	UB_BUILD	"cd /root/abyss && cargo xtask build --release " \
+			"--arch all > " UB_P11_LOG " 2>&1"
+
+static void
+p11_build(void)
+{
+	bench_once("build.clean", "rm -rf /root/abyss/target && sync", UB_BUILD);
+	/* A change low in the tree: what depends on it, and the link. */
+	bench_once("build.incr",
+	    "touch /root/abyss/sys/vm/src/lib.rs && sync", UB_BUILD);
+}
+
+static void
+p11_kbuild(void)
+{
+	bench_once("kbuild.toolchain", "rm -rf /usr/obj/* && sync",
+	    "make -C /usr/src -j8 kernel-toolchain > " UB_P11_LOG " 2>&1");
+	bench_once("kbuild.kernel", "sync",
+	    "make -C /usr/src -j8 buildkernel KERNCONF=GENERIC > "
+	    UB_P11_LOG " 2>&1");
+}
+
+/* One storm phase in UB_PAR processes, each in its own directory. */
+static uint64_t
+par_phase(int phase)
+{
+	uint64_t t0 = now();
+	pid_t pid[UB_PAR];
+
+	for (int i = 0; i < UB_PAR; i++) {
+		if ((pid[i] = fork()) < 0)
+			die("fork");
+		if (pid[i] == 0) {
+			char dir[PATH_MAX];
+
+			bind_cpu(i);
+			snprintf(dir, sizeof(dir), "%s/par%d", UB_SUJ, i);
+			storm_phase(dir, phase);
+			_exit(0);
+		}
+	}
+	for (int i = 0; i < UB_PAR; i++)
+		reap(pid[i]);
+	return (now() - t0);
+}
+
+static void
+p11_suj(void)
+{
+	static const char *const par[] = { "fs.suj.par_create",
+	    "fs.suj.par_rename", "fs.suj.par_unlink" };
+	char *newfs[] = { "/rescue/newfs", "-j", NULL, NULL };
+	double v[3][UB_ROUNDS];
+	struct statfs sfs;
+
+	setenv("UBENCH_DISK", UB_SUJ_DISK, 0);
+	ub_disk = scratch_disk();
+	newfs[2] = (char *)(uintptr_t)ub_disk;
+	run_quiet(newfs);
+	mount_fs("ufs", UB_SUJ, ub_disk);
+	if (statfs(UB_SUJ, &sfs) != 0 || (sfs.f_flags & MNT_SUJ) == 0) {
+		printf("ubench: %s is not journaled\n", UB_SUJ);
+		exit(1);
+	}
+	bind_cpu(1);
+	bench_storms("suj", at(0, UB_SUJ, "storm"));
+
+	for (int i = 0; i < UB_PAR; i++) {
+		char dir[32];
+
+		snprintf(dir, sizeof(dir), "par%d", i);
+		if (mkdir(at(0, UB_SUJ, dir), 0755) != 0)
+			die("mkdir");
+	}
+	for (int r = 0; r < UB_ROUNDS; r++)
+		for (int p = 0; p < 3; p++)
+			v[p][r] = (double)par_phase(p) / (UB_PAR * UB_STORM);
+	for (int p = 0; p < 3; p++)
+		report(par[p], v[p]);
+
+	create_file(at(1, UB_SUJ, "small"), 1 << 20);
+	if ((io_fd = open(at(1, UB_SUJ, "small"), O_RDWR)) < 0)
+		die("open");
+	throughput("fs.suj.fsync", op_fsync, NULL);
+	close(io_fd);
+
+	bench_extract("fs.suj.extract", at(1, UB_SUJ, "tree"));
+	/* Removing a tree: the other half of a metadata storm. */
+	for (int r = 0; r < UB_ROUNDS; r++) {
+		sh_timed("mkdir " UB_SUJ "/rm && tar -xf " UB_TREE " -C "
+		    UB_SUJ "/rm && sync");
+		v[0][r] = (double)sh_timed("rm -rf " UB_SUJ "/rm");
+	}
+	report("fs.suj.remove", v[0]);
+	if (unmount(UB_SUJ, 0) != 0)
+		die("unmount");
+}
+
+static void
+check_page(const volatile uint64_t *p, uint64_t want)
+{
+	if (*p != want) {
+		printf("ubench: swap: a page holds %#jx, not %#jx\n",
+		    (uintmax_t)*p, (uintmax_t)want);
+		exit(1);
+	}
+}
+
+static void
+p11_swap(void)
+{
+	const uint64_t pages = UB_SWAP_BYTES / UB_PAGE;
+	double out[UB_ROUNDS], in[UB_ROUNDS], rnd[UB_ROUNDS];
+	uint64_t x = 88172645463325252ULL;
+
+	/* The root disk's own swap partition off, the swap disk on. */
+	sh_timed("swapoff -a > " UB_P11_LOG " 2>&1; swapon " UB_SWAP_DISK
+	    " >> " UB_P11_LOG " 2>&1");
+	bind_cpu(1);
+	for (int r = 0; r < UB_ROUNDS; r++) {
+		char *m = mmap(NULL, UB_SWAP_BYTES, PROT_READ | PROT_WRITE,
+		    MAP_ANON | MAP_PRIVATE, -1, 0);
+		uint64_t t0;
+
+		if (m == MAP_FAILED)
+			die("mmap");
+		t0 = now();
+		for (uint64_t i = 0; i < pages; i++)
+			*(volatile uint64_t *)(void *)(m + i * UB_PAGE) = i ^ r;
+		out[r] = (double)(now() - t0) / pages;
+		t0 = now();
+		for (uint64_t i = 0; i < pages; i++)
+			check_page((const void *)(m + i * UB_PAGE), i ^ r);
+		in[r] = (double)(now() - t0) / pages;
+		t0 = now();
+		for (int n = 0; n < UB_SWAP_RAND; n++) {
+			uint64_t i;
+
+			x ^= x << 13;
+			x ^= x >> 7;
+			x ^= x << 17;
+			i = x % pages;
+			check_page((const void *)(m + i * UB_PAGE), i ^ r);
+		}
+		rnd[r] = (double)(now() - t0) / UB_SWAP_RAND;
+		if (munmap(m, UB_SWAP_BYTES) != 0)
+			die("munmap");
+	}
+	report("swap.out", out);
+	report("swap.in", in);
+	report("swap.rand", rnd);
+}
+
+static const struct {
+	const char *name;
+	void (*run)(void);
+} p11_parts[] = {
+	{ "build", p11_build },
+	{ "kbuild", p11_kbuild },
+	{ "suj", p11_suj },
+	{ "swap", p11_swap },
+};
+
+static int
+suite_p11(int argc, char **argv)
+{
+	printf("kbench begin p11 cpus=%ld\n", sysconf(_SC_NPROCESSORS_ONLN));
+	fflush(stdout);
+	for (int a = 0; a < argc; a++) {
+		size_t i;
+
+		for (i = 0; i < nitems(p11_parts); i++)
+			if (strcmp(argv[a], p11_parts[i].name) == 0)
+				break;
+		if (i == nitems(p11_parts)) {
+			fprintf(stderr, "ubench: no p11 part %s\n", argv[a]);
+			return (2);
+		}
+		p11_parts[i].run();
+	}
+	printf("kbench end p11\n");
+	return (0);
 }
 
 #ifdef UB_P6
@@ -2328,6 +2577,8 @@ main(int argc, char **argv)
 		return (ub_clock(argc, argv));
 	if (argc == 5 && strcmp(argv[1], "chain") == 0)
 		return (exec_chain(argv));
+	if (argc >= 3 && strcmp(argv[1], "p11") == 0)
+		return (suite_p11(argc - 2, argv + 2));
 #ifdef UB_P6
 	if (argc == 3 && strcmp(argv[1], "p7.peer") == 0) {
 		p7_at(argv[2]);

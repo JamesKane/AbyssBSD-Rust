@@ -432,6 +432,20 @@ After P11.3-P11.5, which all change what is measured.
   that never ran; not chased, as the component passes either way.
 - kyua for `sys/kern/ktls_test`, `sys/kern/sendfile_test`, `sys/vm` and `sys/fs/tmpfs`: no
   unlisted failure.
+- The P11 suite is built (`--suite p11`; [tests/perf/README.md](../tests/perf/README.md#suite-p11)).
+  First numbers, one run each, AbyssBSD's time over stock's:
+
+  | Component | Ratio | Benchmarks |
+  |---|---|---|
+  | `build` | 1.019, pass | clean 1.011 (486 s), incremental 1.026 (438 s) |
+  | `kbuild` | 0.975, pass | toolchain 0.954 (71 s), kernel 0.997 (240 s) |
+  | `fs.suj` | 2.196, **fail** | create 10.8, parallel create 32.9, rename 11.2, parallel rename 6.9; unlink, parallel unlink, `fsync`, remove 0.39 to 0.62; extract 0.95 |
+  | `swap` | 2.237, **fail** | in (sequential) 21.8; out 0.97; random 0.53 |
+
+  `swap.in` is 75.9 µs a page against 3.5: not yet audited, but the likely difference is that
+  stock reads neighbouring pages in with the one faulted. `fs.suj`'s creates and renames are not
+  yet audited.
+- A full run of `p11` takes about 50 minutes a system, so three runs are some five hours.
 
 - **The P11 suite** (PERFORMANCE.md §5): the AbyssBSD build, clean and incremental, on both
   systems; `make buildkernel`; SU+J metadata workloads; swap in and out under pressure. Idle power

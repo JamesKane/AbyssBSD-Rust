@@ -27,6 +27,7 @@ use crate::qemu::{Outcome, Vm, Vmm};
 use crate::util::{self, Result};
 
 mod board;
+mod p11;
 mod p7;
 
 const VM_IMAGE: &str = "FreeBSD-15.1-RELEASE-amd64-ufs.raw.xz";
@@ -41,7 +42,7 @@ const BOUND: f64 = 1.02;
 const MAX_CV: f64 = 0.01;
 const BOOTSTRAP: usize = 2000;
 
-const USAGE: &str = "usage: cargo xtask --remote perf [--suite p2|p3|p4|p5|p6|p6.thr|p6.event|p6.unix|p6.pty|p7|vt|diag] [--runs N] [--prepare] \
+const USAGE: &str = "usage: cargo xtask --remote perf [--suite p2|p3|p4|p5|p6|p6.thr|p6.event|p6.unix|p6.pty|p7|p11[.build|.kbuild|.suj|.swap]|vt|diag] [--runs N] [--prepare] \
                      [--freebsd-only [--prof] | --abyss-only [--prof [--prof-cpu N]]]\n       \
                      cargo xtask perf --platform opi6p|x870e --dir DIR [--rev REV]";
 
@@ -118,10 +119,11 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         "p2", "p3", "p4", "p5", "p6", "p6.thr", "p6.event", "p6.unix", "p6.pty", "p7", "vt", "diag",
     ]
     .contains(&suite.as_str())
+        && !p11::is(&suite)
     {
         return Err(format!(
             "unknown suite `{suite}` (p2, p3, p4, p5, p6, p6.thr, p6.event, p6.unix, p6.pty, p7, \
-             vt, diag)"
+             p11, p11.build, p11.kbuild, p11.suj, p11.swap, vt, diag)"
         )
         .into());
     }
@@ -132,6 +134,8 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
     // p7 also runs multi-user, from the installed root with the network
     // (`p7::run_one`).
     let net = suite == "p7";
+    // p11 builds on both systems, from a disk of its own (`p11`).
+    let selfhost = p11::is(&suite);
     if !cfg!(target_os = "freebsd") {
         return Err(format!("perf needs bhyve: run it on the build server\n{USAGE}").into());
     }
@@ -151,7 +155,9 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
 
     let dirs = Dirs::new();
     fs::create_dir_all(&dirs.perf)?;
-    let freebsd = if multiuser {
+    let freebsd = if selfhost {
+        p11::prepare(&dirs)?
+    } else if multiuser {
         prepare_multiuser_image(&dirs)?
     } else if net {
         prepare_net_image(&dirs)?
@@ -186,9 +192,12 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
     let userland = [
         "p4", "p5", "p6", "p6.thr", "p6.event", "p6.unix", "p6.pty", "p7", "vt",
     ]
-    .contains(&suite.as_str());
+    .contains(&suite.as_str())
+        || selfhost;
     let bench = if userland { &ubench } else { &kbench };
-    let extras = if suite == "p5" {
+    let extras = if selfhost {
+        vec![build_tree(&dirs)?]
+    } else if suite == "p5" {
         vec![build_tree(&dirs)?, build_fsx(&dirs)?]
     } else if net {
         p7::iperf3(&dirs)?
@@ -220,7 +229,9 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
     // The multi-user suites boot the installed root, the profiler's
     // reports going to the serial console with the results.
     let multiuser_cmdline = format!("{MULTIUSER_CMDLINE}{profiler}");
-    let abyss = if multiuser {
+    let abyss = if selfhost {
+        p11::abyss_image(&freebsd, &out, opts, &multiuser_cmdline)?
+    } else if multiuser {
         image::build_installed_root(Arch::X86_64, opts, &multiuser_cmdline)?
     } else if net {
         image::build_net_root(Arch::X86_64, opts, &multiuser_cmdline)?
@@ -258,7 +269,9 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
             eprintln!("xtask: perf: run {}/{runs}: {}", run + 1, side.name());
             // One retry: a VM run can fail for reasons outside the kernels
             // (a console glitch, a host hiccup); the first log is kept.
-            let run_one = if multiuser {
+            let run_one = if selfhost {
+                p11::run_one
+            } else if multiuser {
                 run_multiuser
             } else if net {
                 p7::run_one
@@ -1024,6 +1037,9 @@ fn make_bench_disk(
     }
     if suite == "p7.soak" {
         fs::write(dir.join("run.sh"), p7::soak_script())?;
+    }
+    if p11::is(suite) {
+        p11::bench_files(&dir)?;
     }
     if freebsd_prof {
         // FreeBSD's rc.local runs `run.sh` in place of the suite.
