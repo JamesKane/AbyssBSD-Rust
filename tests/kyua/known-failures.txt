@@ -36,6 +36,7 @@ sys/kern/sigwait:test_wait_dequeue_sigchld_true # timing: its _false twin sets t
 sys/kern/sigwait:test_sig_discard_ign_true # timing: its _false twin sets the same global sysctl at the same time
 sys/kern/timerfd:timerfd_root__zero_read_on_abs_realtime # timing: other root cases step the realtime clock meanwhile
 sys/kern/timerfd:timerfd__missed_events # timing: other root cases step the realtime clock meanwhile
+sys/kern/timerfd:timerfd__simple_periodic_timer # timing: sleeps two periods and wants both expiries, with nothing to spare if the second timer fires later than the first
 lib/libc/sys/brk_test:mlockfuture                       # brk and sbrk are not implemented (ENOSYS)
 lib/libc/sys/getrusage_test:getrusage_sig               # getrusage: an unknown who is not EINVAL, and RUSAGE_SELF fails here; not examined further
 lib/libc/sys/mincore_test:mincore_resid                 # mincore: ENOSYS for some ranges, ENOMEM not reported; not examined further

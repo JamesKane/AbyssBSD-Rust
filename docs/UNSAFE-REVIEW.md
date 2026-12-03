@@ -3529,3 +3529,47 @@ Nothing was built or run by it. No memory-safety defect.
   the kept ones only moves blocks already free.
 - Findings: those above
 
+
+## The tenth review: clustered swap-in
+
+On 2026-12-03 a fault on a swapped page came to read the pages around it too, into fresh pages
+in one transfer, and a page read back to keep its slot until written (SWAP.md). A review agent
+that had written none of it read the change in two rounds. Nothing was built or run by it. No
+memory-safety defect; in the logic, both rounds found:
+
+- BUG `Object::insert_filled_run`: bytes copied into a page that held its slot left the slot
+  standing, so that the old bytes would come back after an eviction.
+  - Resolution: fixed; a test.
+- BUG, older: a shadow folding into the object below let that object's page hide the shadow's
+  newer one out on swap; a shared object cut or zeroed with a page on its way out could keep
+  it; `page_here_or_swapped` and the walk down a chain took two looks, between which a page
+  could come back and be missed.
+  - Resolution: fixed; a test of the first.
+- BUG: `swap_in` reported an I/O error when the page had only moved; `swapoff` could leave a
+  slot behind; a test checked nothing.
+  - Resolution: fixed.
+- COMMENT: infallible allocations in `FreshPages::alloc`; slots on a closing device counted as
+  room; a `SAFETY` comment that did not name `swapoff`.
+  - Resolution: fixed. As said: the maps of swapped and kept pages allocate under the object's
+    lock, as `swap_out_done` did before.
+
+The fixes after the second round are the lead's, tested.
+
+### kernel/src/swap.rs
+- Changed sites: `read`, `read_pages` (`Sleepable::assume`)
+- Invariants: `write` is called only by the page daemon, a thread that may sleep. `read` and
+  `read_pages` are called only through `Object::swap_in`, from a thread resolving a fault or
+  looking up a page (the map unlocked; tmpfs vnode operations among them, holding at most
+  sleepable vnode locks and the object's `io` count), or from `swapoff`. No spin lock or
+  object lock is held, and `TABLE` is released before any transfer. The token does not leave
+  the call, and every transfer `read_pages` starts is waited for before it returns or moves to
+  the next device. The buffers' lifetime rests on `FreshPages` and `FreshSlice`.
+- Findings: those above
+
+### sys/vm/src/object/tests.rs
+- Changed sites: `unsafe impl PageOps for Memory` (`page_ptr`)
+- Invariants: host tests only. The address lent is the page's heap box, which does not move
+  from allocation to `free` and covers the page; lent pointers are used only while the page is
+  allocated, and no `access` reference to the same page is formed while one is still to be
+  used (no test does).
+- Findings: those above

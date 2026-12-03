@@ -401,6 +401,16 @@ fn reclaim_anon(s: &Sleepable, want: usize, bytes: &mut [u8]) -> (usize, usize) 
         }
         vm::object::anon_used(&used);
         AddressSpace::revoke_all(s, &cold);
+        // What swap still holds from before goes with no write.
+        cold.retain(|page| {
+            let clean = vm::object::swap_out_clean(page);
+            freed += usize::from(clean);
+            !clean
+        });
+        // Out of slots: those that pages in memory hold are given up.
+        if !cold.is_empty() && !swap_has_room() {
+            vm::object::swap_forget_copies();
+        }
         // In runs, each written in one transfer to slots in a row
         // (`swp_pager_putpages` clusters the same way).
         // Short of memory, one page at a time: the disk layer copies a
@@ -474,8 +484,7 @@ const OOM_PASSES: u32 = 4;
 
 /// Whether some swap device has a free slot.
 fn swap_has_room() -> bool {
-    let (total, used) = crate::swap::totals();
-    used < total
+    crate::swap::has_room()
 }
 
 /// Kills the process using the most memory (`vm_pageout_oom`): resident

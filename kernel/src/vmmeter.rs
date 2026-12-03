@@ -220,8 +220,8 @@ pub(crate) fn init(s: &Sleepable) {
                 })),
             );
         }
-        // The counters (`VM_STATS_VM`): the page daemon's, and zero for
-        // the rest, as nothing is paged or swapped.
+        // The counters (`VM_STATS_VM`): the page daemon's and the swap
+        // pager's, and zero for the rest.
         for (name, descr) in [
             ("v_vm_faults", "Address memory faults"),
             ("v_io_faults", "Page faults requiring I/O"),
@@ -255,7 +255,12 @@ pub(crate) fn init(s: &Sleepable) {
             ("v_kthreadpages", "VM pages affected by fork() by kernel"),
         ] {
             use crate::mm::pageout;
+            use vm::object::SWAP_COUNTS;
             let counter = match name {
+                "v_swapin" => Some(&SWAP_COUNTS.reads),
+                "v_swappgsin" => Some(&SWAP_COUNTS.pages_read),
+                "v_swapout" => Some(&SWAP_COUNTS.writes),
+                "v_swappgsout" => Some(&SWAP_COUNTS.pages_written),
                 "v_pdwakeups" => Some(&pageout::PDWAKEUPS),
                 "v_pdpages" => Some(&pageout::PDPAGES),
                 "v_pdshortfalls" => Some(&pageout::PDSHORTFALLS),

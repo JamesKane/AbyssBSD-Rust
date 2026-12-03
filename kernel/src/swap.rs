@@ -20,9 +20,10 @@ use alloc::vec::Vec;
 use abi::errno::Errno;
 use sched::Sleepable;
 use sync::SpinLock;
-use vm::object::{PagerError, SwapSpace};
+use vm::object::{FreshPages, PagerError, SwapSpace};
 
 const PAGE: u64 = 4096;
+const PAGE_USIZE: usize = 4096;
 
 /// One swap device.
 struct Device {
@@ -135,12 +136,18 @@ pub(crate) fn init() {
 
 /// The disk and byte offset of `slot`.
 fn locate(slot: u64) -> Option<(Arc<storage::Disk>, u64)> {
+    locate_run(slot).map(|(disk, offset, _)| (disk, offset))
+}
+
+/// As [`locate`], with how many slots from `slot` on are on that disk.
+fn locate_run(slot: u64) -> Option<(Arc<storage::Disk>, u64, u64)> {
     let t = TABLE.lock();
     let d = t
         .devices
         .iter()
         .find(|d| slot >= d.base && slot < d.base + d.pages)?;
-    Some((Arc::clone(&d.disk), (slot - d.base) * PAGE))
+    let at = slot - d.base;
+    Some((Arc::clone(&d.disk), at * PAGE, d.pages - at))
 }
 
 impl SwapSpace for Space {
@@ -166,6 +173,14 @@ impl SwapSpace for Space {
         }
     }
 
+    fn may_keep(&self, slot: u64) -> bool {
+        TABLE
+            .lock()
+            .devices
+            .iter()
+            .any(|d| !d.closing && slot >= d.base && slot < d.base + d.pages)
+    }
+
     fn write(&self, slot: u64, page: &[u8]) -> Result<(), PagerError> {
         let (disk, offset) = locate(slot).ok_or(PagerError)?;
         // SAFETY: called by the page daemon, a thread that may sleep.
@@ -175,12 +190,34 @@ impl SwapSpace for Space {
 
     fn read(&self, slot: u64, page: &mut [u8]) -> Result<(), PagerError> {
         let (disk, offset) = locate(slot).ok_or(PagerError)?;
-        // SAFETY: called from a fault or a page lookup in thread context
-        // with no lock held that a sleep may not hold (`Object::fill`).
+        // SAFETY: called from a fault, a page lookup, or `swapoff`, in
+        // thread context with no lock held that a sleep may not hold
+        // (`Object::swap_in`).
         let s = unsafe { Sleepable::assume() };
         let bytes = disk.read(&s, offset, page.len()).map_err(|_| PagerError)?;
         page.copy_from_slice(&bytes);
         Ok(())
+    }
+
+    fn read_pages(&self, slot: u64, pages: &Arc<FreshPages>) -> Option<Result<(), PagerError>> {
+        // SAFETY: as `read`.
+        let s = unsafe { Sleepable::assume() };
+        let n = pages.len() / PAGE_USIZE;
+        let mut done = 0;
+        while done < n {
+            // Two devices' slots follow one another: a transfer each.
+            let Some((disk, offset, left)) = locate_run(slot + done as u64) else {
+                return Some(Err(PagerError));
+            };
+            let here = (n - done).min(usize::try_from(left).unwrap_or(usize::MAX));
+            let into = pages.slice(done * PAGE_USIZE, here * PAGE_USIZE);
+            let reads = disk.start_reads_into(&s, alloc::vec![(offset, into)]);
+            if disk.finish_reads_into(&s, reads).is_err() {
+                return Some(Err(PagerError));
+            }
+            done += here;
+        }
+        Some(Ok(()))
     }
 }
 
@@ -259,6 +296,15 @@ pub(crate) fn totals() -> (u64, u64) {
     t.devices
         .iter()
         .fold((0, 0), |(p, u), d| (p + d.pages, u + d.used))
+}
+
+/// Whether a slot can be had: one is free on a device that is staying.
+pub(crate) fn has_room() -> bool {
+    TABLE
+        .lock()
+        .devices
+        .iter()
+        .any(|d| !d.closing && d.used < d.pages)
 }
 
 /// How many swap devices there are.

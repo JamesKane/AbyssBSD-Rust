@@ -169,6 +169,8 @@ pub fn resolve(map: &mut VmMap, va: VirtAddr, access: Access) -> Result<Outcome,
                 (pfn, read_only)
             }
         }
+        // Read back from swap and still unwritten: the first write faults.
+        Found::Top(pfn) if object.keeps_copy(index, write) => (pfn, read_only),
         Found::Top(pfn) => (pfn, entry.prot),
         Found::Backing(pfn) if write => {
             let copy = object

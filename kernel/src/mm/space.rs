@@ -1338,7 +1338,7 @@ impl AddressSpace {
                 }
                 Ok(fault::Outcome::Fill(object, index)) => {
                     drop(map);
-                    match object.fill(index) {
+                    match object.fill_for_fault(index) {
                         Ok(_) => continue,
                         Err(vm::object::LookupError::OutOfMemory) => true,
                         Err(vm::object::LookupError::PastEnd | vm::object::LookupError::Io) => {

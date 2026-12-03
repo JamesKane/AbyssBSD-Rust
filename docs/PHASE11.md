@@ -442,9 +442,13 @@ After P11.3-P11.5, which all change what is measured.
   | `fs.suj` | 2.196, **fail** | create 10.8, parallel create 32.9, rename 11.2, parallel rename 6.9; unlink, parallel unlink, `fsync`, remove 0.39 to 0.62; extract 0.95 |
   | `swap` | 2.237, **fail** | in (sequential) 21.8; out 0.97; random 0.53 |
 
-  `swap.in` is 75.9 µs a page against 3.5: not yet audited, but the likely difference is that
-  stock reads neighbouring pages in with the one faulted. `fs.suj`'s creates and renames are not
-  yet audited.
+  `fs.suj`'s creates and renames are not yet audited.
+- `swap` passes, 0.884, since 2026-12-03 (one run): in (sequential) 1.856 (6.2 µs a page against
+  3.3; it was 75.9), out 0.640, random 0.581. A fault on a swapped page now reads its neighbours
+  as FreeBSD does, a page read back keeps its swap slot until written, and the page daemon no
+  longer walks a whole object for each batch it takes ([SWAP.md](SWAP.md#5-progress)). kyua
+  `sys/vm`, `sbin/swapon`, `sys/fs/tmpfs` and `sys/kern`: no unlisted failure but one timing case,
+  since listed.
 - A full run of `p11` takes about 50 minutes a system, so three runs are some five hours.
 
 - **The P11 suite** (PERFORMANCE.md §5): the AbyssBSD build, clean and incremental, on both

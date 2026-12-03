@@ -227,6 +227,26 @@ Each step ends with its tests and a guest run. Steps 1 and 2 change no interface
   wait message and channel and the page daemon's stage, passes, free count (`pageout::debug_state`:
   `bhyvectl --vm=NAME --cpu=N --inject-nmi`, every CPU idle in the dump means a lost wakeup, not a
   spin). The result is in §6.1.
+- **Page-in clustering and swap copies (2026-12-03).** The P11 suite found sequential swap-in at
+  75.9 µs a page against FreeBSD's 3.5: one page read per fault. Two things FreeBSD does were
+  missing. (1) A fault on a swapped page now reads its neighbors too, where their slots follow
+  one another, in one transfer into fresh pages (`swap_pager_getpages`), as far as `vm_fault`
+  reads ahead: 16 aligned pages for a fault out of order, and 7 ahead growing to 255 for faults
+  in order. The window is kept per object (FreeBSD: per map entry). (2) A page read back keeps
+  its slot until it may be written (`PGA_SWAP_SPACE`; `vm_pager_page_unswapped`): the fault
+  maps it without write rights, so the first write faults and gives the slot back, as does
+  anything in the kernel that asks for the page; unwritten, it leaves memory again without a
+  write. Slots so held are given back when swap is full, and by `swapoff`. Not done: the pages
+  read ahead are not put on an inactive queue (there is none), and only the few around the
+  fault are mapped with it (FreeBSD maps the cluster, `vm_fault_prefault`). Found by the review
+  on the way: taking aged pages looked for them from where the aging had just moved past
+  them, walking the whole object for every batch of 256, so that the page daemon spent about
+  12 µs on each page it evicted; each look has its own place now (anonymous and mapped file
+  pages). `vm.stats.vm.v_swapin`, `v_swappgsin`, `v_swapout` and `v_swappgsout` count. In a
+  2 GiB guest with 4 GiB of anonymous memory and 8 GiB of swap, reading it all back a second
+  time: 24.8 µs a page and every page written out again before, 3.1 µs and 23 pages written
+  after; a random read 273 µs before, 47 µs after. Found by review too: a shadow folding into the object below could let that object's page hide the
+  shadow's own newer one out on swap.
 
 ## 6. Second audit: what waits, and what is allocated, under write load (2026-12-02)
 

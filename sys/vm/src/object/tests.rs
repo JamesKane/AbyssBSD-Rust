@@ -436,6 +436,8 @@ struct Memory {
     pages: Mutex<BTreeMap<u64, std::boxed::Box<[u8; 4096]>>>,
     next: AtomicU64,
     swap: Mutex<(Slots, u64)>,
+    /// Each run read back: its first slot and pages.
+    reads: Mutex<std::vec::Vec<(u64, usize)>>,
 }
 
 impl Memory {
@@ -444,6 +446,7 @@ impl Memory {
             pages: Mutex::default(),
             next: AtomicU64::new(1),
             swap: Mutex::default(),
+            reads: Mutex::default(),
         }))
     }
 
@@ -460,7 +463,8 @@ impl Memory {
     }
 }
 
-// SAFETY: `page_ptr` lends no address.
+// SAFETY: `page_ptr` lends the address of the page's box, which stays
+// where it is until the page is freed.
 unsafe impl PageOps for Memory {
     fn alloc_zeroed(&self) -> Option<Pfn> {
         self.make(|_| {})
@@ -485,8 +489,9 @@ unsafe impl PageOps for Memory {
         ));
     }
 
-    fn page_ptr(&self, _pfn: Pfn) -> Option<core::ptr::NonNull<u8>> {
-        None
+    fn page_ptr(&self, pfn: Pfn) -> Option<core::ptr::NonNull<u8>> {
+        let mut pages = self.pages.lock().unwrap();
+        core::ptr::NonNull::new(pages.get_mut(&pfn.0)?.as_mut_ptr())
     }
 }
 
@@ -521,6 +526,20 @@ impl super::SwapSpace for Memory {
         page.copy_from_slice(&**self.swap.lock().unwrap().0.get(&slot).unwrap());
         Ok(())
     }
+
+    fn read_pages(
+        &self,
+        slot: u64,
+        pages: &Arc<super::FreshPages>,
+    ) -> Option<Result<(), PagerError>> {
+        let n = pages.len() / 4096;
+        self.reads.lock().unwrap().push((slot, n));
+        for k in 0..n {
+            let bytes = **self.swap.lock().unwrap().0.get(&(slot + k as u64)).unwrap();
+            pages.slice(k * 4096, 4096).copy_from(&bytes);
+        }
+        Some(Ok(()))
+    }
 }
 
 /// Installs `mem` as the swap space for one test. The swap space is one for
@@ -545,6 +564,10 @@ fn swap_out(mem: &'static Memory, o: &Arc<Object>) -> usize {
     o.pick_anon_here(64, &mut aged, Pick::Aged);
     let mut n = 0;
     for e in &aged {
+        if super::swap_out_clean(e) {
+            n += 1;
+            continue;
+        }
         let slot = super::swap_slot().unwrap();
         let mut bytes = [0u8; 4096];
         super::read_for_swap(e, &mut bytes);
@@ -560,8 +583,9 @@ fn anonymous_pages_swap_out_and_come_back() {
     let mem = Memory::leak();
     let _one = swap_space_for_test(mem);
     let o = Object::process_anonymous(mem);
+    // Pages of clusters apart, so each comes back alone.
     for i in 0..4 {
-        let pfn = o.page_for_write(i).unwrap();
+        let pfn = o.page_for_write(i * 16).unwrap();
         o.access(pfn, &mut |p| p.fill(0x10 + u8::try_from(i).unwrap()));
     }
     assert_eq!(o.resident(), 4);
@@ -571,16 +595,16 @@ fn anonymous_pages_swap_out_and_come_back() {
     assert_eq!(mem.live(), 0, "frames freed");
     assert_eq!(mem.swap.lock().unwrap().0.len(), 4);
     // A lookup says the page is to be had by a fill; the fill reads it.
-    let found = o.lookup(2, false, false).unwrap();
+    let found = o.lookup(32, false, false).unwrap();
     assert!(matches!(found, super::Found::Fill(..)));
     drop(found);
-    let pfn = o.fill(2).unwrap();
+    let pfn = o.fill(32).unwrap();
     o.access(pfn, &mut |p| {
         assert!((0..p.len()).all(|i| p.byte(i) == 0x12))
     });
     assert_eq!(mem.swap.lock().unwrap().0.len(), 3, "its slot is back");
     // A write to a swapped page reads it first, so the rest is kept.
-    let pfn = o.page_for_write(1).unwrap();
+    let pfn = o.page_for_write(16).unwrap();
     o.access(pfn, &mut |p| {
         assert_eq!(p.byte(100), 0x11);
         p.write(&[7]);
@@ -589,6 +613,168 @@ fn anonymous_pages_swap_out_and_come_back() {
     o.truncate(1);
     assert_eq!(mem.swap.lock().unwrap().0.len(), 1, "page 0 is still out");
     drop(o);
+    assert_eq!(mem.swap.lock().unwrap().0.len(), 0);
+}
+
+/// A fault on a swapped page brings its neighbors in with it where their
+/// slots follow one another: the aligned cluster of one out of order, and
+/// further and further ahead of faults in order.
+#[test]
+fn swapped_pages_come_back_in_clusters() {
+    let mem = Memory::leak();
+    let _one = swap_space_for_test(mem);
+    let o = Object::process_anonymous(mem);
+    for i in 0..64 {
+        let pfn = o.page_for_write(i).unwrap();
+        o.access(pfn, &mut |p| p.fill(u8::try_from(i).unwrap()));
+    }
+    assert_eq!(swap_out(mem, &o), 64);
+    let read = || std::mem::take(&mut *mem.reads.lock().unwrap());
+    let check = |i: u64| {
+        let pfn = o.resident_page(i).expect("read in");
+        o.access(pfn, &mut |p| assert_eq!(u64::from(p.byte(9)), i));
+    };
+    // Out of order: pages 32 to 47, whose slots are the 33rd on.
+    o.fill_for_fault(37).unwrap();
+    assert_eq!(read(), [(33, 16)]);
+    (32..48).for_each(check);
+    assert_eq!(o.resident(), 16);
+    assert_eq!(
+        mem.swap.lock().unwrap().0.len(),
+        64,
+        "they hold their slots"
+    );
+    // In order after it: 7 ahead, then 15; short at the end of what is out.
+    o.fill_for_fault(48).unwrap();
+    assert_eq!(read(), [(49, 8)]);
+    o.fill_for_fault(56).unwrap();
+    assert_eq!(read(), [(57, 8)]);
+    (32..64).for_each(check);
+    // A cluster stops where a page is here already (5: written anew, never
+    // read), on both sides of it.
+    o.page_for_overwrite(5).unwrap();
+    assert_eq!(read(), []);
+    o.fill_for_fault(2).unwrap();
+    assert_eq!(read(), [(1, 5)]);
+    o.fill_for_fault(8).unwrap();
+    assert_eq!(read(), [(7, 10)]);
+    // And where the slots do not follow one another.
+    let apart = Object::process_anonymous(mem);
+    apart.page_for_write(0).unwrap();
+    assert_eq!(swap_out(mem, &apart), 1);
+    let gap = super::swap_slot().unwrap();
+    apart.page_for_write(1).unwrap();
+    assert_eq!(swap_out(mem, &apart), 1);
+    apart.fill_for_fault(0).unwrap();
+    assert_eq!(read(), [(gap - 1, 1)]);
+    super::swap_free(gap);
+}
+
+/// A page read back for a fault holds its slot until it may be written,
+/// and leaves again without a write meanwhile.
+#[test]
+fn a_page_read_back_holds_its_slot_until_written() {
+    let mem = Memory::leak();
+    let _one = swap_space_for_test(mem);
+    let o = Object::process_anonymous(mem);
+    for i in 0..4 {
+        let pfn = o.page_for_write(i).unwrap();
+        o.access(pfn, &mut |p| p.fill(1 + u8::try_from(i).unwrap()));
+    }
+    assert_eq!(swap_out(mem, &o), 4);
+    let slots = || -> std::vec::Vec<u64> {
+        let mut s: std::vec::Vec<u64> = mem.swap.lock().unwrap().0.keys().copied().collect();
+        s.sort_unstable();
+        s
+    };
+    let first = slots();
+    o.fill_for_fault(0).unwrap();
+    assert_eq!(o.resident(), 4);
+    assert!((0..4).all(|i| o.keeps_copy(i, false)));
+    assert_eq!(slots(), first);
+    // Unwritten, they leave to the same slots.
+    assert_eq!(swap_out(mem, &o), 4);
+    assert_eq!((o.resident(), mem.live()), (0, 0));
+    assert_eq!(slots(), first);
+    // A fault that writes gives the slot back, and so does everyone who is
+    // handed the page.
+    o.fill_for_fault(0).unwrap();
+    assert!(!o.keeps_copy(0, true));
+    assert!(!o.keeps_copy(0, false));
+    assert_eq!(slots().len(), 3);
+    o.page_for_write(1).unwrap();
+    assert_eq!(slots().len(), 2);
+    o.page_here(2).unwrap();
+    assert_eq!(slots().len(), 1);
+    o.pages_for_overwrite(3, &mut [None]);
+    assert_eq!(slots().len(), 0);
+    // A written page is written out anew.
+    let pfn = o.page_for_write(1).unwrap();
+    o.access(pfn, &mut |p| p.fill(9));
+    assert_eq!(swap_out(mem, &o), 4);
+    assert_eq!(slots().len(), 4);
+    let pfn = o.fill(1).unwrap();
+    o.access(pfn, &mut |p| assert_eq!(p.byte(7), 9));
+    // Slots wanted, or their device going, or their pages cut off: given
+    // back, the pages staying.
+    assert_eq!((o.resident(), slots().len()), (4, 3));
+    super::swap_forget_copies();
+    assert_eq!((o.resident(), slots().len()), (4, 0));
+    assert_eq!(swap_out(mem, &o), 4);
+    o.fill_for_fault(0).unwrap();
+    super::swap_in_range(0, u64::MAX).unwrap();
+    assert_eq!((o.resident(), slots().len()), (4, 0));
+    assert_eq!(swap_out(mem, &o), 4);
+    o.fill_for_fault(0).unwrap();
+    o.truncate(2);
+    assert_eq!(slots().len(), 2);
+    drop(o);
+    assert_eq!(slots().len(), 0);
+}
+
+/// Bytes a write brings to a page that came back from swap meanwhile are a
+/// write to it: its slot, with the old ones, is given back.
+#[test]
+fn a_filled_page_that_lost_the_race_gives_up_the_copy() {
+    let mem = Memory::leak();
+    let _one = swap_space_for_test(mem);
+    let o = Object::process_anonymous(mem);
+    o.page_for_write(0).unwrap();
+    assert_eq!(swap_out(mem, &o), 1);
+    let new = o.alloc_filled(&mut |p| p.fill(5)).unwrap();
+    o.fill_for_fault(0).unwrap();
+    assert!(o.keeps_copy(0, false));
+    o.insert_filled_run(&[(0, new)]);
+    assert!(!o.keeps_copy(0, false));
+    assert_eq!(mem.swap.lock().unwrap().0.len(), 0);
+    assert_eq!(swap_out(mem, &o), 1);
+    let pfn = o.fill(0).unwrap();
+    o.access(pfn, &mut |p| assert_eq!(p.byte(9), 5));
+}
+
+/// A shadow's copy out on the swap device still hides the page below it
+/// when the two fold into one.
+#[test]
+fn a_swapped_copy_survives_a_collapse() {
+    let mem = Memory::leak();
+    let _one = swap_space_for_test(mem);
+    let below = Object::process_anonymous(mem);
+    below.page_for_write(0).unwrap();
+    let shadow = Object::shadow(Arc::clone(&below), 0);
+    let copy = shadow.page_for_write(0).unwrap();
+    shadow.access(copy, &mut |p| p.fill(7));
+    assert_eq!(swap_out(mem, &shadow), 1);
+    drop(below);
+    shadow.collapse();
+    assert_eq!(mem.live(), 0, "the older page went");
+    let pfn = shadow.fill_for_fault(0).unwrap();
+    shadow.access(pfn, &mut |p| assert_eq!(p.byte(9), 7));
+    // A page that holds its slot takes it along as it moves up.
+    let top = Object::shadow(shadow, 0);
+    top.collapse();
+    assert!(top.keeps_copy(0, false));
+    assert_eq!(mem.swap.lock().unwrap().0.len(), 1);
+    drop(top);
     assert_eq!(mem.swap.lock().unwrap().0.len(), 0);
 }
 

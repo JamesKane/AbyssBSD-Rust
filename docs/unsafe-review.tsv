@@ -119,7 +119,7 @@ kernel/src/smp.rs	8c21fd175931413e	8	46646038+	review agents (Claude Fable 5.2),
 kernel/src/softclock.rs	2c242e0109d081fa	12	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/statclock.rs	c643ac1afdd56f71	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/stress.rs	3708c721dace54d0	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-kernel/src/swap.rs	0835c5fc5e522ac9	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+kernel/src/swap.rs	012dbf5623ed0a83	3	82a2acdf+	tenth review agent, two rounds; fixes by the lead, tested
 kernel/src/symbols.rs	6d36162a4760ca16	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/syscall/event.rs	693c66110e45d385	9	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/syscall/fsops.rs	6653a9873982a242	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
@@ -213,5 +213,5 @@ sys/vm/src/dma.rs	633355e6630d3658	26	adb9dc3f+	eighth review agent (Claude Sonn
 sys/vm/src/dma/tests.rs	3d30f50be5a814fa	9	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/vm/src/map/tests.rs	eae5013e05d719c1	3	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
 sys/vm/src/object.rs	fa372aeb3c55c6fb	24	adb9dc3f+	eighth review agent (Claude Sonnet 5.5), two rounds; the second's two points by the lead, tested
-sys/vm/src/object/tests.rs	32738c5480bb6402	2	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
+sys/vm/src/object/tests.rs	785073ece7d1a8b4	2	82a2acdf+	tenth review agent, two rounds; fixes by the lead, tested
 sys/vm/src/slab.rs	89609c53c334c021	46	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
