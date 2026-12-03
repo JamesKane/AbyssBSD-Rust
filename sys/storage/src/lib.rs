@@ -25,5 +25,5 @@ pub use bio::{Bio, BioError, BioOp};
 pub use disk::{
     CHECK_INTEGRITY, Description, Disk, DiskInfo, DiskQueues, PartitionEntry, Rotation, Table,
     alloc_bus, alloc_unit, bio_errno, disks, find, free_bus, partitions, publish, relabel,
-    reserve_unit, retaste, set_table, spoil, withdraw,
+    reserve_unit, resize, retaste, set_table, spoil, withdraw,
 };

@@ -570,9 +570,32 @@ pub fn check_nexthop(val: &[u8]) -> Result<In6, Errno> {
     if val[0] != 28 || val.len() < 28 {
         return Err(Errno::EINVAL);
     }
-    let a: In6 = val[8..24].try_into().map_err(|_| Errno::EINVAL)?;
+    let mut a: In6 = val[8..24].try_into().map_err(|_| Errno::EINVAL)?;
     if is_multicast6(&a) || is_unspecified(&a) {
         return Err(Errno::EINVAL);
     }
+    // `sa6_embedscope`: a link-local next hop keeps its zone
+    // (`sin6_scope_id`) in the address's second word, as FreeBSD holds
+    // it ([`nexthop_zone`] takes it out again).
+    if crate::in6::is_linklocal(&a) {
+        let zone = u32::from_ne_bytes(val[24..28].try_into().map_err(|_| Errno::EINVAL)?);
+        let zone = u16::try_from(zone).map_err(|_| Errno::ENXIO)?;
+        if a[2..4] != [0, 0] {
+            return Err(Errno::EINVAL);
+        }
+        a[2..4].copy_from_slice(&zone.to_be_bytes());
+    }
     Ok(a)
+}
+
+/// A stored `IPV6_NEXTHOP` ([`check_nexthop`]) as its address and zone
+/// (0 for one that is not link-local).
+#[must_use]
+pub fn nexthop_zone(a: &In6) -> (In6, u16) {
+    if !crate::in6::is_linklocal(a) {
+        return (*a, 0);
+    }
+    let mut out = *a;
+    out[2..4].copy_from_slice(&[0, 0]);
+    (out, u16::from_be_bytes([a[2], a[3]]))
 }

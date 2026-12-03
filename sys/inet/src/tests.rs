@@ -90,6 +90,26 @@ impl Drop for Held {
     }
 }
 
+/// One written buffer of netlink requests to `vnet`.
+pub(crate) fn nl_handle(
+    ctx: &crate::netlink::Ctx,
+    vnet: &Arc<net::Vnet>,
+    packet: &[u8],
+    now_s: u64,
+) -> alloc::vec::Vec<u8> {
+    let clone = net::clone::Ctx {
+        now: 0,
+        hostuuid: alloc::string::String::new(),
+        jail: alloc::string::String::new(),
+        random: [0; 12],
+    };
+    let links = crate::netlink::Links {
+        vnet,
+        clone: &clone,
+    };
+    crate::netlink::handle(ctx, &links, packet, now_s)
+}
+
 /// The system VNET's interfaces and routes.
 fn net() -> &'static net::announce::NetLock {
     &net::vnet0().net
@@ -655,7 +675,16 @@ pub(crate) fn nlreplies(b: &[u8]) -> std::vec::Vec<(u16, u16, i32)> {
 
 #[test]
 fn netlink_links_addresses_and_routes() {
-    use crate::netlink::{Ctx, handle, nlm, ty};
+    use crate::netlink::{Ctx, nlm, ty};
+    // The requests go to the system VNET, whose tables `net()` is.
+    fn handle(
+        ctx: &Ctx,
+        _net: &net::announce::NetLock,
+        packet: &[u8],
+        now_s: u64,
+    ) -> alloc::vec::Vec<u8> {
+        nl_handle(ctx, net::vnet0(), packet, now_s)
+    }
     let _g = setup();
     let ctx = Ctx {
         port: 99,

@@ -36,9 +36,22 @@ fn rw_i32(
     a: &'static AtomicI32,
     ok: fn(i32) -> bool,
 ) {
+    rw_i32_n(t, parent, Number::Auto, name, descr, a, ok);
+}
+
+/// [`rw_i32`] under a number programs ask for (`IPCTL_DEFTTL`).
+fn rw_i32_n(
+    t: &mut Tree,
+    parent: sysctl::NodeId,
+    number: Number,
+    name: &str,
+    descr: &str,
+    a: &'static AtomicI32,
+    ok: fn(i32) -> bool,
+) {
     t.add_writable(
         parent,
-        Number::Auto,
+        number,
         name,
         descr,
         0,
@@ -886,22 +899,26 @@ pub(crate) fn init(s: &Sleepable) {
             &tune::RANDOMIZED,
             |_| true,
         );
-        rw_i32(
+        // By number too (`IPCTL_DEFTTL`, `IPCTL_FORWARDING`,
+        // `IPCTL_SENDREDIRECTS`): `traceroute` reads the first that way.
+        rw_i32_n(
             t,
             ip,
+            Number::Fixed(3),
             "ttl",
             "Maximum TTL on IP packets",
             &tune::IP_TTL,
             |v| (0..=255).contains(&v),
         );
-        vknob(
+        vknob_n(
             t,
             ip,
+            1,
             "forwarding",
             "Enable IP forwarding between interfaces",
             |s| &s.conf.forwarding,
         );
-        vknob(t, ip, "redirect", "Enable sending IP redirects", |s| {
+        vknob_n(t, ip, 2, "redirect", "Enable sending IP redirects", |s| {
             &s.conf.redirect
         });
         vknob(t, ip, "random_id", "Assign random ip_id values", |s| {

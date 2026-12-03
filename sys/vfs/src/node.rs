@@ -222,6 +222,15 @@ pub trait Node: Send + Sync + Any {
     /// if inactive freed it).
     fn reclaim(self: Box<Self>, s: &Sleepable);
 
+    /// `FIOSEEKDATA` (`data`) or `FIOSEEKHOLE` on a regular file, from
+    /// `offset`, which lies inside it: where the next data begins (`ENXIO`
+    /// if only the end's hole is left), or the next hole (the file's size
+    /// if it has none before its end). `None` from a file system that
+    /// keeps no holes: the file is then all data.
+    fn seek_extent(&self, _s: &Sleepable, _offset: u64, _data: bool) -> Result<Option<u64>, Errno> {
+        Ok(None)
+    }
+
     /// Extended attribute `name` in namespace `ns` (`VOP_GETEXTATTR`):
     /// `ENOATTR` if there is none, `EOPNOTSUPP` on a file system without
     /// them. The generic layer checked the caller and the name.

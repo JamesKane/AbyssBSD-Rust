@@ -812,13 +812,22 @@ pub fn setattr(
     if a.size.is_some() {
         match v.kind() {
             Kind::Directory => return Err(Errno::EISDIR),
-            Kind::Regular => {}
-            _ => return Err(Errno::EINVAL),
+            Kind::Regular => {
+                if cur.flags & APPEND != 0 {
+                    return Err(Errno::EPERM);
+                }
+                access_st(s, v, &st, cred, VWRITE)?;
+            }
+            // "The result is unspecified for file types other than
+            // regular files": FreeBSD's file systems ignore the request
+            // for a FIFO, a socket or a device (`ufs_setattr`,
+            // `tmpfs_chsize`), once `kern_truncate` found it writable.
+            Kind::Fifo | Kind::Socket | Kind::CharDevice | Kind::BlockDevice => {
+                access_st(s, v, &st, cred, VWRITE)?;
+                a.size = None;
+            }
+            Kind::Symlink => return Err(Errno::EINVAL),
         }
-        if cur.flags & APPEND != 0 {
-            return Err(Errno::EPERM);
-        }
-        access_st(s, v, &st, cred, VWRITE)?;
     }
     if a.atime.is_some() || a.mtime.is_some() || a.birthtime.is_some() {
         // The owner sets times; to the current time, so does a writer, and

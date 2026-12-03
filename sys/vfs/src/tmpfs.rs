@@ -160,6 +160,9 @@ struct TmpNode {
     /// `TMPFS_NODE_MODIFIED`, settled by `tmpfs_itimes`), so a write
     /// reads no clock.
     pending: Pending,
+    /// A read's access time, the same way (`tn_accessed`, which
+    /// `tmpfs_set_accessed` sets under the vnode's shared lock).
+    accessed: Pending,
     /// Extended attributes, newest first (`tn_extattrs`): namespace, name,
     /// value.
     extattrs: Vec<(u8, Vec<u8>, Vec<u8>)>,
@@ -191,6 +194,15 @@ impl Pending {
         }
     }
 
+    /// Makes the time due, from under the vnode's shared lock: a time
+    /// already stamped (one a `stat` has seen) is due again, later.
+    fn set_due(&self) {
+        if self.state.load(Ordering::Acquire) != DUE {
+            let _stamping = self.stamping.lock();
+            self.state.store(DUE, Ordering::Release);
+        }
+    }
+
     /// The pending times, stamping them if due; `None` if there are none.
     fn get(&self) -> Option<Timespec> {
         let mut state = self.state.load(Ordering::Acquire);
@@ -219,8 +231,37 @@ struct Shared {
     /// Nodes no vnode holds.
     nodes: PreemptLock<BTreeMap<u64, Box<TmpNode>>>,
     next_ino: PreemptLock<u64>,
-    /// Bytes and nodes in use, for `statfs`.
+    /// Pages of file data and nodes in use (`tm_pages_used`,
+    /// `tm_nodes_inuse`).
     usage: PreemptLock<(u64, u64)>,
+    /// The most pages the mount may use, its nodes' among them
+    /// (`tm_pages_max`, from the `size` option); `u64::MAX` for no limit.
+    max_pages: u64,
+}
+
+/// What a node takes of the mount's size, about FreeBSD's
+/// `sizeof(struct tmpfs_node) + sizeof(struct tmpfs_dirent)`.
+const NODE_BYTES: u64 = 296;
+
+impl Shared {
+    /// `tmpfs_pages_used`: the files' pages and the nodes'.
+    fn pages_used(&self) -> u64 {
+        let (pages, nodes) = *self.usage.lock();
+        pages + (nodes * NODE_BYTES).div_ceil(4096)
+    }
+
+    /// `tmpfs_pages_check_avail`: whether a file may grow from `old` to
+    /// `new` bytes.
+    fn may_grow(&self, new: u64, old: u64) -> Result<(), Errno> {
+        if self.max_pages == u64::MAX {
+            return Ok(());
+        }
+        let more = new.div_ceil(4096).saturating_sub(old.div_ceil(4096));
+        if more > 0 && self.pages_used().saturating_add(more) > self.max_pages {
+            return Err(Errno::ENOSPC);
+        }
+        Ok(())
+    }
 }
 
 /// A mounted tmpfs.
@@ -230,8 +271,8 @@ pub struct TmpFs {
 
 impl core::fmt::Debug for TmpFs {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let (bytes, nodes) = *self.shared.usage.lock();
-        write!(f, "TmpFs({nodes} nodes, {bytes} bytes)")
+        let (pages, nodes) = *self.shared.usage.lock();
+        write!(f, "TmpFs({nodes} nodes, {pages} pages)")
     }
 }
 
@@ -240,7 +281,25 @@ impl TmpFs {
     /// and `gid`, whose files' pages come from `pages`.
     #[must_use]
     pub fn new(mode: u16, uid: u32, gid: u32, pages: &'static dyn vm::object::PageOps) -> Self {
+        Self::with_size(mode, uid, gid, pages, 0)
+    }
+
+    /// The same, holding no more than `size` bytes (`mount -o size=`),
+    /// rounded up to whole pages; 0 is no limit (`tmpfs_mount`).
+    #[must_use]
+    pub fn with_size(
+        mode: u16,
+        uid: u32,
+        gid: u32,
+        pages: &'static dyn vm::object::PageOps,
+        size: u64,
+    ) -> Self {
+        let max_pages = match size {
+            0 => u64::MAX,
+            n => n.div_ceil(4096),
+        };
         let shared = Arc::new(Shared {
+            max_pages,
             pages,
             nodes: PreemptLock::new(BTreeMap::new()),
             next_ino: PreemptLock::new(ROOT_INO + 1),
@@ -266,6 +325,7 @@ impl TmpFs {
             fs: Arc::clone(&shared),
             freed: false,
             pending: Pending::new(),
+            accessed: Pending::new(),
         });
         shared.nodes.lock().insert(ROOT_INO, root);
         Self { shared }
@@ -299,6 +359,10 @@ impl TmpNode {
             self.attr.ctime = t;
             *self.pending.state.get_mut() = NONE;
         }
+        if let Some(t) = self.accessed.get() {
+            self.attr.atime = t;
+            *self.accessed.state.get_mut() = NONE;
+        }
     }
 
     /// The directory's contents changed.
@@ -310,6 +374,30 @@ impl TmpNode {
 }
 
 impl Node for TmpNode {
+    /// `tmpfs_seek_data`, `tmpfs_seek_hole`: a page the file's object
+    /// holds is data, one it never got is a hole.
+    fn seek_extent(&self, _s: &Sleepable, offset: u64, data: bool) -> Result<Option<u64>, Errno> {
+        let Data::Regular(object, size) = &self.data else {
+            return Ok(None);
+        };
+        let end = size.div_ceil(4096);
+        let mut at = offset / 4096;
+        // A piece at a time: the object's lock is not held for the whole
+        // of a large file.
+        while at < end {
+            let stop = end.min(at + 1024);
+            if let Some(i) = object.next_held(at, stop, data) {
+                return Ok(Some((i * 4096).max(offset)));
+            }
+            at = stop;
+        }
+        if data {
+            Err(Errno::ENXIO)
+        } else {
+            Ok(Some(*size))
+        }
+    }
+
     fn get_extattr(&self, _s: &Sleepable, ns: u8, name: &[u8]) -> Result<Vec<u8>, Errno> {
         self.extattrs
             .iter()
@@ -354,6 +442,9 @@ impl Node for TmpNode {
             a.mtime = t;
             a.ctime = t;
         }
+        if let Some(t) = self.accessed.get() {
+            a.atime = t;
+        }
         a.size = match &self.data {
             Data::Regular(_, size) => *size,
             Data::Symlink(v) => v.len() as u64,
@@ -379,6 +470,8 @@ impl Node for TmpNode {
             if i64::try_from(size).is_err() {
                 return Err(Errno::EFBIG);
             }
+            // `tmpfs_reg_resize`.
+            self.fs.may_grow(size, *cur)?;
             pagecache::resize(object, *cur, size);
             usage(&self.fs, size, *cur);
             *cur = size;
@@ -443,10 +536,11 @@ impl Node for TmpNode {
     }
 }
 
-/// Moves the usage count from `old` bytes to `new`.
+/// Moves the usage count from a file of `old` bytes to one of `new`: in
+/// pages, as `tmpfs_reg_resize` counts.
 fn usage(fs: &Shared, new: u64, old: u64) {
     let mut u = fs.usage.lock();
-    u.0 = u.0.saturating_sub(old) + new;
+    u.0 = u.0.saturating_sub(old.div_ceil(4096)) + new.div_ceil(4096);
 }
 
 impl RegularNode for TmpNode {
@@ -454,6 +548,8 @@ impl RegularNode for TmpNode {
         let Data::Regular(object, size) = &self.data else {
             return Err(Errno::EINVAL);
         };
+        // `tmpfs_read`'s `tmpfs_set_accessed`.
+        self.accessed.set_due();
         pagecache::read(s, object, *size, offset, uio)
     }
 
@@ -464,6 +560,11 @@ impl RegularNode for TmpNode {
         let end = offset.checked_add(uio.resid() as u64).ok_or(Errno::EFBIG)?;
         if i64::try_from(end).is_err() {
             return Err(Errno::EFBIG);
+        }
+        // `tmpfs_write` grows the file first (`tmpfs_reg_resize`), and
+        // writes nothing of what does not fit the mount.
+        if end > *size {
+            self.fs.may_grow(end, *size)?;
         }
         // Past the end: what lies between reads as zeros (resize zeroes
         // the rest of the old last page).
@@ -479,7 +580,9 @@ impl RegularNode for TmpNode {
         }
         *size = new;
         // Under the vnode's exclusive lock: no reader is looking.
+        // (`tmpfs_write` marks it accessed too.)
         *self.pending.state.get_mut() = DUE;
+        *self.accessed.state.get_mut() = DUE;
         Ok(n)
     }
 
@@ -568,10 +671,11 @@ impl DirectoryNode for TmpNode {
             fs: Arc::clone(&self.fs),
             freed: false,
             pending: Pending::new(),
+            accessed: Pending::new(),
         });
         {
             let mut u = self.fs.usage.lock();
-            u.0 += bytes;
+            u.0 += bytes.div_ceil(4096);
             u.1 += 1;
         }
         dir_mut(self)?.insert(name, ino, kind);
@@ -712,11 +816,14 @@ impl FileSystem for TmpFs {
     }
 
     fn statfs(&self, _s: &Sleepable) -> Result<FsStats, Errno> {
-        let (bytes, nodes) = *self.shared.usage.lock();
-        // No limit is set: report what is used and plenty free, as
-        // FreeBSD's tmpfs does with no `size` (counted in pages).
-        let used = bytes.div_ceil(4096);
-        let total = used + (1 << 20);
+        let nodes = self.shared.usage.lock().1;
+        // `tmpfs_statfs`: the mount's `size` in pages; with none, what is
+        // used and plenty free (FreeBSD: the memory available).
+        let used = self.shared.pages_used();
+        let total = match self.shared.max_pages {
+            u64::MAX => used + (1 << 20),
+            max => max.max(used),
+        };
         Ok(FsStats {
             bsize: 4096,
             iosize: 4096,

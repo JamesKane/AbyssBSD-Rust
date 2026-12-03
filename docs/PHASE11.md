@@ -19,7 +19,7 @@
 | C2 | `base.txz` multi-user from UFS2 on NVMe, ESP as msdosfs | Met | The damage found on the X870E's ESP is explained and fixed ([ROADMAP.md](ROADMAP.md), P10's carried item): a second mount, now refused, and a firmware that refuses some large writes, which the loader now avoids. The Orange Pi still has the old loader |
 | C3 | `sshd` reachable, `pkg install` works | Met in QEMU and bhyve (the networked boot cases install a package) | Confirm on both machines at exit |
 | C4 | AbyssBSD builds itself, with the pinned toolchain from `rustup-init` (§2) | **Not started** | P11.1, P11.2, P11.8 |
-| C5 | At least 90% of FreeBSD's kyua suite for supported subsystems, **every failure triaged** | amd64 bhyve on `feb26ffe`: the four target areas 98.4-99.3%; all areas together about 90.8% of FreeBSD's passes (8,021 of 8,835). **708 failures outside the target areas are not triaged.** arm64 last ran at P9 | P11.6 |
+| C5 | At least 90% of FreeBSD's kyua suite for supported subsystems, **every failure triaged** | **amd64 met (P11.6, 2026-12-03):** 98.6% of FreeBSD's passes in supported subsystems (8,101 of 8,220), no unlisted failure. arm64 last ran at P9 | P11.6 |
 | C6 | No known memory-safety bugs; all `unsafe` documented **and reviewed** | **Met (P11.5, 2026-12-02).** Documented: Clippy denies an `unsafe` block without `SAFETY:`. Reviewed: every file with `unsafe` code (203) has a section in [UNSAFE-REVIEW.md](UNSAFE-REVIEW.md) and a digest in `docs/unsafe-review.tsv`; `cargo xtask check` fails when a file's `unsafe` code no longer matches its digest. The review found 20 defects, all fixed; the known-defect list ([HARDENING.md](HARDENING.md) §5) has no open memory-safety item | P11.5 |
 | C7 | Every component within 2% of FreeBSD, in bhyve and on both machines, no exceptions | P10's gates passed with exceptions that do not carry (below). The Orange Pi last gated at P9 | P11.7 |
 
@@ -386,6 +386,14 @@ board's real window; fixed. Left for the P11 exit: the phase's long suites, amon
 `sendfile` benchmarks with the copy.
 
 ### P11.6 kyua
+
+**Status (2026-12-03): met on amd64; arm64 waits for the board.** A full bhyve run: no unlisted
+failure; 8,101 of FreeBSD 15.1's 8,220 passes in supported subsystems (98.6%); the four areas
+98.6% to 99.6%. The unsupported parts of the suite (`tests/kyua/unsupported.txt`) hold 620 of
+FreeBSD's passes. The comparison now counts a case FreeBSD passes that has no result here as a
+failure (`absent`). The arm64 run on the Orange Pi is not done: the board is shared, and each
+use needs the owner's yes.
+
 - Run the suite again first. Until the `md(4)` fix (P11.1), a file read from disk on a UFS on a
   memory disk held stale memory, so earlier failures that used one may have changed (the
   `makefs`, `growfs` and `mdconfig` tests are the likely ones).

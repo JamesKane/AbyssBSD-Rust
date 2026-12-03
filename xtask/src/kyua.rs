@@ -148,6 +148,11 @@ while read c; do
 	sync
 	kyua --logfile=/tmp/kyua.log -v parallelism={CPUS} test -k /usr/tests/Kyuafile \
 	    -r "$out/$f.db" "$c" < /dev/null 2>&1 | tee "$out/$f.out" > /dev/console
+	# kyua itself died: what it was doing, from its log.
+	if grep -a -q 'Fatal signal' "$out/$f.out"; then
+		say "kyua died in $c; its log ends:"
+		tail -n 60 /tmp/kyua.log > /dev/console
+	fi
 	kyua report -r "$out/$f.db" \
 	    --results-filter=passed,skipped,xfail,broken,failed \
 	    > "$out/$f.tmp" 2>&1 < /dev/null
@@ -721,6 +726,7 @@ fn collect(
         .map(str::to_owned)
         .collect();
     let crashed: Vec<String> = read("crashed.txt").lines().map(str::to_owned).collect();
+    let only = read("only.txt");
     let chunks: Vec<String> = read("chunks.txt").lines().map(str::to_owned).collect();
     let mut cases: BTreeMap<String, Outcome> = BTreeMap::new();
     for entry in fs::read_dir(dir)? {
@@ -775,6 +781,11 @@ fn collect(
     if !crashed.is_empty() {
         let _ = writeln!(text, "# crashed in: {}", crashed.join(" "));
     }
+    // A part of the suite: the comparison expects no result outside it.
+    let only: Vec<&str> = only.split_whitespace().collect();
+    if !only.is_empty() {
+        let _ = writeln!(text, "{ONLY}{}", only.join(" "));
+    }
     for (case, o) in &cases {
         if o.reason.is_empty() {
             let _ = writeln!(text, "{case}\t{}", o.result);
@@ -784,6 +795,14 @@ fn collect(
     }
     Ok(text)
 }
+
+/// The results file's line naming the directories a partial run covered
+/// (`--only`).
+const ONLY: &str = "# only: ";
+
+/// The result of a case FreeBSD passes that has no result here at all:
+/// its program did not list it (the listing broke) or is not there.
+const ABSENT: &str = "absent";
 
 /// A results file's cases: `<program>:<case>` to its result and reason.
 fn parse_results(text: &str) -> BTreeMap<&str, (&str, &str)> {
@@ -861,7 +880,21 @@ struct Comparison {
 
 fn compare(freebsd: &str, abyss: &str, known: &str, unsupported: &str) -> Comparison {
     let freebsd = parse_results(freebsd);
-    let abyss = parse_results(abyss);
+    let only: Option<Vec<&str>> = abyss
+        .lines()
+        .find_map(|l| l.strip_prefix(ONLY))
+        .map(|l| l.split_whitespace().collect());
+    let mut abyss = parse_results(abyss);
+    // What FreeBSD passes and this run should have run, but has no
+    // result for: a failure like another, not a case to leave out.
+    for (case, &(want, _)) in &freebsd {
+        let covered = only
+            .as_ref()
+            .is_none_or(|o| o.iter().any(|p| in_chunk(case, p)));
+        if want == "passed" && covered && !abyss.contains_key(case) {
+            abyss.insert(case, (ABSENT, ""));
+        }
+    }
     let known = parse_known(known);
     let unsupported = parse_known(unsupported);
     let mut c = Comparison::default();

@@ -1027,7 +1027,7 @@ fn recvit(
         return super::inet::recvit(s, &f, so, sock_fd, uio, flags, name, control);
     }
     if super::netlink::is_netlink(&f) {
-        return super::netlink::recvit(s, &f, sock_fd, uio, flags, name);
+        return super::netlink::recvit(s, &f, sock_fd, uio, flags, name, control);
     }
     let so = &so_of(&f).so;
     // The control messages for the user, one after another.

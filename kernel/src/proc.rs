@@ -844,6 +844,13 @@ pub(crate) struct Process {
 
 /// `p_flag2` bits (sys/sys/proc.h).
 pub(crate) mod p2 {
+    /// New children are protected too (`PPROT_INHERIT`).
+    pub(crate) const INHERIT_PROTECTED: u32 = 0x0000_0001;
+    /// `P_PROTECTED`, which FreeBSD keeps in `p_flag`: `protect(1)` marked
+    /// the process as one not to kill when memory runs out. Kept in this
+    /// word, in a bit `p_flag2` does not use; `kinfo_proc` reports it
+    /// where FreeBSD has it.
+    pub(crate) const PROTECTED: u32 = 0x8000_0000;
     pub(crate) const NOTRACE: u32 = 0x0000_0002;
     pub(crate) const NOTRACE_EXEC: u32 = 0x0000_0004;
     pub(crate) const TRAPCAP: u32 = 0x0000_0020;
@@ -1127,9 +1134,17 @@ impl Process {
                 cred_gen: AtomicU64::new(0),
                 text: SpinLock::new(text),
                 sugid: AtomicBool::new(sugid),
-                flag2: AtomicU32::new(
-                    parent.map_or(0, |p| p.flag2.load(Ordering::Relaxed) & p2::INHERITED),
-                ),
+                flag2: AtomicU32::new(parent.map_or(0, |p| {
+                    let f2 = p.flag2.load(Ordering::Relaxed);
+                    // `fork1`: protection passes on only where it was
+                    // set to (`P2_INHERIT_PROTECTED`).
+                    let protect = if f2 & p2::INHERIT_PROTECTED != 0 {
+                        p2::INHERIT_PROTECTED | p2::PROTECTED
+                    } else {
+                        0
+                    };
+                    f2 & p2::INHERITED | protect
+                })),
                 pdeathsig: AtomicU32::new(0),
                 cpulimit: AtomicU64::new(
                     parent.map_or(RLIM_INFINITY, |p| p.cpulimit.load(Ordering::Relaxed)),
@@ -2884,13 +2899,20 @@ impl Process {
         pid: i32,
         options: u32,
     ) -> Result<Option<Waited>, Errno> {
-        let selects = |c: &Process| match pid {
-            // Children with a process descriptor answer only to their pid
-            // or group, but to a debugger tracing them (`proc_to_reap`).
-            -1 => !c.procdesc.load(Ordering::Acquire) || c.is_traced(),
-            0 => c.pgid() == self.pgid(),
-            p if p > 0 => c.pid == p,
-            p => c.pgid() == -p,
+        // `p_canwait` (`proc_to_reap`): a child in a jail the waiter's
+        // does not hold is not among its children here (it attached to
+        // another jail than its parent did: the wait is `ECHILD`).
+        let me = self.cred();
+        let selects = |c: &Process| {
+            (match pid {
+                // Children with a process descriptor answer only to their
+                // pid or group, but to a debugger tracing them
+                // (`proc_to_reap`).
+                -1 => !c.procdesc.load(Ordering::Acquire) || c.is_traced(),
+                0 => c.pgid() == self.pgid(),
+                p if p > 0 => c.pid == p,
+                p => c.pgid() == -p,
+            }) && me.prison_check(&c.cred()).is_ok()
         };
         loop {
             let generation = self.child_gen.load(Ordering::Acquire);

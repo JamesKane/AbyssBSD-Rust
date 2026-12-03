@@ -943,7 +943,10 @@ impl Socket {
             ipv6::IPV6_HOPLIMIT => i32v(i32::from(i.ip.hlim6)),
             IPV6_NEXTHOP => {
                 i.ip.nexthop6
-                    .map(|a| net::addr::sockaddr_in6(&a, 0, 0))
+                    .map(|a| {
+                        let (a, zone) = crate::raw6::nexthop_zone(&a);
+                        net::addr::sockaddr_in6(&a, 0, u32::from(zone))
+                    })
                     .unwrap_or_default()
             }
             _ => return Err(Errno::ENOPROTOOPT),

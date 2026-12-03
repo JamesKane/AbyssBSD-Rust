@@ -294,6 +294,10 @@ pub(super) fn posix_fadvise(
             _ => return Err(Errno::EINVAL),
         }
         let f = current_file(s, fd, &R::NO)?;
+        // `kern_posix_fadvise`: `path_fileops` cannot seek.
+        if f.is_path() {
+            return Err(Errno::ESPIPE);
+        }
         match f.kind() {
             // `DTYPE_VNODE`, a regular file.
             FileKind::Vnode(vf)
@@ -424,7 +428,7 @@ fn fd_bits(f: FdFlags) -> u32 {
 /// `O_*` flags from a file's flags (`OFLAGS`).
 fn oflags(fflags: u32) -> u32 {
     // FreeBSD's unsigned `x - 1`.
-    if fflags & O_EXEC != 0 {
+    if fflags & (O_EXEC | O_PATH) != 0 {
         fflags
     } else {
         fflags.wrapping_sub(1)
@@ -495,6 +499,10 @@ pub(super) fn fcntl(s: &Sleepable, fd: u64, cmd: u64, arg: u64) -> SysResult {
         }
         F_SETFL => {
             let f = fcntl_file(s, fd, F_SETFL)?;
+            // `kern_fcntl`: not on `path_fileops`.
+            if f.is_path() {
+                return Err(Errno::EBADF);
+            }
             let bits = u32::try_from(arg & 0xffff_ffff).unwrap_or(0) & !O_ACCMODE;
             // Non-blocking and async are the file's own business on
             // FreeBSD (`FIONBIO`, `FIOASYNC`); the files here only read
@@ -588,6 +596,10 @@ fn record_lock(s: &Sleepable, fd: i32, cmd: u32, arg: u64) -> SysResult {
     use vfs::lockf::{Lock, LockType, Owner};
     let p = process()?;
     let f = file(s, &p, u64::from(fd.cast_unsigned()), &R::FLOCK)?;
+    // `kern_fcntl`: a vnode's, and not through `path_fileops`.
+    if f.is_path() {
+        return Err(Errno::EBADF);
+    }
     let v = f.vnode().ok_or(Errno::EBADF)?.clone();
     let ptr = UserPtr::<Flock>::new(arg);
     let mut fl = ptr.read()?;
@@ -659,6 +671,10 @@ pub(super) fn flock(s: &Sleepable, fd: u64, how: u64) -> SysResult {
     let FileKind::Vnode(vf) = f.kind() else {
         return Err(Errno::EOPNOTSUPP);
     };
+    // `sys_flock`: a vnode file, and not an `O_PATH` one.
+    if f.is_path() {
+        return Err(Errno::EOPNOTSUPP);
+    }
     let owner = vf.lock_owner();
     let lockf = vf.vnode.lockf();
     if how & LOCK_UN != 0 {
@@ -746,6 +762,15 @@ pub(super) fn ioctl(s: &Sleepable, fd: u64, com: u64, data: u64) -> SysResult {
         FIONBIO | FIOASYNC => {
             let on = arg.len() == 4 && i32::from_ne_bytes([arg[0], arg[1], arg[2], arg[3]]) != 0;
             let bit = if com == FIONBIO { O_NONBLOCK } else { O_ASYNC };
+            // `kern_ioctl`: a change is the file's to refuse (`/dev/null`
+            // has no asynchronous I/O: `EINVAL`). A file here that does
+            // not know the request has nothing to do for it.
+            if (f.flags() & bit != 0) != on {
+                match f.ioctl(s, com, &mut arg) {
+                    Ok(_) | Err(Errno::ENOTTY) => {}
+                    Err(e) => return Err(e),
+                }
+            }
             f.set_flags(bit, if on { bit } else { 0 });
             0
         }

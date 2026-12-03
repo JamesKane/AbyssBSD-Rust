@@ -51,7 +51,7 @@ use abi::event::{
     POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLRDNORM, POLLWRNORM, SIGEV_KEVENT, SIGEV_NONE,
     SIGEV_SIGNAL, SIGEV_THREAD_ID, Sigevent,
 };
-use abi::fcntl::{FREAD, FWRITE, O_DSYNC, O_EXEC, O_FSYNC, O_NONBLOCK};
+use abi::fcntl::{FREAD, FWRITE, O_DSYNC, O_FSYNC, O_NONBLOCK};
 use abi::time::Timespec;
 use event::{Filter, Ident, Knote, Note, Notify, Source, Wake};
 use kaio::{Backend, CancelStep, Done, JobId, LioId, Suspend};
@@ -961,7 +961,7 @@ fn socket_job(s: &Sleepable, sa: &Arc<SockAio>, side: Side, job: &Arc<Job>, f: &
             (FileKind::Inet(so), Side::Rcv) => so.read(s, &mut io, true),
             (FileKind::Inet(so), Side::Snd) => so.write(s, &mut io, true),
             (FileKind::Netlink(nl), Side::Rcv) => nl.read(s, &mut io, true),
-            (FileKind::Netlink(nl), Side::Snd) => nl.write(&mut io),
+            (FileKind::Netlink(nl), Side::Snd) => nl.write(s, &mut io, true),
             _ => Err(Errno::EOPNOTSUPP),
         };
         let moved = *r.as_ref().unwrap_or(&0);
@@ -1180,7 +1180,7 @@ fn file_safe(f: &File) -> bool {
 
 /// A file opened `O_PATH` (`path_fileops`).
 fn path_only(f: &File) -> bool {
-    matches!(f.kind(), FileKind::Vnode(_)) && f.flags() & (FREAD | FWRITE | O_EXEC) == 0
+    f.is_path()
 }
 
 /// `counted_warning`.

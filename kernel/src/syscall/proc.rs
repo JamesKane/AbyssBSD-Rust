@@ -279,7 +279,7 @@ pub(super) fn fexecve(
     let p = process()?;
     let f = super::io::file(s, &p, fd, &crate::capsicum::rights::FEXECVE)?;
     let fl = f.flags();
-    let path_only = fl & (FREAD | FWRITE | O_EXEC) == 0;
+    let path_only = fl & abi::fcntl::O_PATH != 0;
     if !path_only && (fl & (FREAD | O_EXEC) == 0 || fl & FWRITE != 0) {
         return Err(Errno::EBADF);
     }

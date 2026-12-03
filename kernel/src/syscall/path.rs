@@ -190,14 +190,15 @@ pub(super) fn openat(s: &Sleepable, fd: u64, path_ptr: u64, flags: u64, mode: u6
             }
         };
         // `O_PATH` opens a handle for `*at`, `fstat`, and `fchdir` only.
+        // An access mode with it is ignored, but `O_EXEC` (`kern_openat`).
         let fflags = if flags & O_PATH != 0 {
-            0
+            flags & !O_ACCMODE
         } else if flags & O_EXEC != 0 {
             flags
         } else {
             flags + 1
         };
-        if v.kind() == Kind::Symlink && flags & O_PATH == 0 {
+        if v.kind() == Kind::Symlink && (flags & O_PATH == 0 || flags & O_EXEC != 0) {
             // Only reached with `O_NOFOLLOW`.
             return Err(Errno::EMLINK);
         }
@@ -243,6 +244,16 @@ pub(super) fn openat(s: &Sleepable, fd: u64, path_ptr: u64, flags: u64, mode: u6
                 vfs::ops::setattr(s, &v, &zero, cred, false)?;
             }
         }
+        // `vn_open_vnode`: `O_PATH | O_EXEC` is checked for execution as
+        // any `O_EXEC` open is, and whether the file could be read
+        // decides if kqueue may watch it (`FKQALLOWED`).
+        let mut path_readable = false;
+        if flags & O_PATH != 0 {
+            if flags & O_EXEC != 0 && !created {
+                vfs::acl::access(s, &v, cred, VEXEC)?;
+            }
+            path_readable = vfs::acl::access(s, &v, cred, VREAD).is_ok();
+        }
         // `/dev/fd/N` shares descriptor `N` (`kern_openat`'s `ENODEV`
         // case, `dupfdopen`): opened for no more than it allows, the copy
         // takes its flags and limits (`fde_copy`), not the open's.
@@ -269,7 +280,7 @@ pub(super) fn openat(s: &Sleepable, fd: u64, path_ptr: u64, flags: u64, mode: u6
             Kind::CharDevice if flags & O_PATH == 0 => v.device(s)?.ops.open()?.unwrap_or(v),
             _ => v,
         };
-        let keep = FREAD | FWRITE | O_EXEC | FCNTLFLAGS;
+        let keep = FREAD | FWRITE | O_EXEC | O_PATH | FCNTLFLAGS;
         if v.kind() == Kind::Fifo && flags & O_PATH == 0 {
             let f = crate::fs::fifo::FifoFile::open(
                 s,
@@ -287,7 +298,7 @@ pub(super) fn openat(s: &Sleepable, fd: u64, path_ptr: u64, flags: u64, mode: u6
             return super::io::install_caps(s, p, file, fdf, inherited);
         }
         let vf = if flags & O_PATH != 0 {
-            VnodeFile::path_only(&v)
+            VnodeFile::path_only(&v, path_readable)
         } else {
             // The lookup's reference becomes the file's.
             VnodeFile::open_owned(

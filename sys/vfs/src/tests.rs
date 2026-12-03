@@ -530,6 +530,39 @@ fn tmpfs_pages_holes_and_freeing() {
     write_all(&f, 3 * 4096 + 10, b"end");
     assert_eq!(f.stat(&s).unwrap().st_size, 3 * 4096 + 13);
     assert_eq!(pages.live(), 1);
+    // `SEEK_DATA` and `SEEK_HOLE` (`tmpfs_seek_data`, `tmpfs_seek_hole`):
+    // the hole first, the data in the fourth page, the end a hole.
+    assert_eq!(f.seek_extent(&s, 0, false), Ok(Some(0)));
+    assert_eq!(f.seek_extent(&s, 100, true), Ok(Some(3 * 4096)));
+    assert_eq!(
+        f.seek_extent(&s, 3 * 4096 + 5, true),
+        Ok(Some(3 * 4096 + 5))
+    );
+    assert_eq!(f.seek_extent(&s, 3 * 4096, false), Ok(Some(3 * 4096 + 13)));
+    ops::setattr(
+        &s,
+        &f,
+        &SetAttr {
+            size: Some(8 * 4096),
+            ..SetAttr::default()
+        },
+        &Cred::root(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(f.seek_extent(&s, 4 * 4096, true), Err(Errno::ENXIO));
+    assert_eq!(f.seek_extent(&s, 4 * 4096, false), Ok(Some(4 * 4096)));
+    ops::setattr(
+        &s,
+        &f,
+        &SetAttr {
+            size: Some(3 * 4096 + 13),
+            ..SetAttr::default()
+        },
+        &Cred::root(),
+        false,
+    )
+    .unwrap();
     let all = read_all(&f);
     assert!(all[..3 * 4096 + 10].iter().all(|&b| b == 0));
     assert_eq!(&all[3 * 4096 + 10..], b"end");

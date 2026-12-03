@@ -52,6 +52,10 @@ const SPACE: u32 = 65536;
 struct State {
     queue: VecDeque<Vec<u8>>,
     queued: usize,
+    /// The send buffer (`so_snd`'s `nl_queue`): written requests not
+    /// processed yet, which wait while the receive buffer is full.
+    sendq: VecDeque<Vec<u8>>,
+    sendq_bytes: usize,
     rcvbuf: u32,
     sndbuf: u32,
     rcvtimeo: u64,
@@ -80,6 +84,8 @@ pub(crate) struct Nl {
     /// Its creator's VNET (`so_vnet`), which its requests read and change.
     vnet: Arc<net::Vnet>,
     pub(crate) ty: u32,
+    /// The process that made it (`nl_process_id`).
+    pid: u32,
     state: SpinLock<State>,
     rd: Notify,
     wr: Notify,
@@ -92,21 +98,29 @@ pub(crate) struct NetlinkFile {
     gid: u32,
 }
 
-/// The ports taken (`nl_port`): a process's first socket takes its pid,
-/// others a number of their own (`nl_assign_port`).
+/// The ports taken (`nl_port`). A socket has none (0) until it is bound
+/// or connected: then a process's first takes its pid, others a number
+/// of their own (`nl_find_port`, `nl_autobind_port`).
 static PORTS: SpinLock<Vec<u32>> = SpinLock::new(Vec::new());
 static NEXT_PORT: AtomicU32 = AtomicU32::new(0x8000_0000);
 
-fn assign_port(pid: u32) -> u32 {
+/// Takes `want` as a port, or with 0 one of the caller's (`pid` if free):
+/// `EADDRINUSE` if another socket has the one asked for.
+fn assign_port(want: u32, pid: u32) -> Result<u32, Errno> {
     let mut p = PORTS.lock();
-    let port = if pid != 0 && !p.contains(&pid) {
+    let port = if want != 0 {
+        if p.contains(&want) {
+            return Err(Errno::EADDRINUSE);
+        }
+        want
+    } else if pid != 0 && !p.contains(&pid) {
         pid
     } else {
         // Relaxed: a counter.
         NEXT_PORT.fetch_add(1, Ordering::Relaxed)
     };
     p.push(port);
-    port
+    Ok(port)
 }
 
 impl NetlinkFile {
@@ -137,9 +151,12 @@ impl NetlinkFile {
                 proto,
                 vnet: super::curvnet(),
                 ty,
+                pid,
                 state: SpinLock::new(State {
                     queue: VecDeque::new(),
                     queued: 0,
+                    sendq: VecDeque::new(),
+                    sendq_bytes: 0,
                     rcvbuf: SPACE,
                     sndbuf: SPACE,
                     rcvtimeo: 0,
@@ -148,7 +165,7 @@ impl NetlinkFile {
                     strict: false,
                     msg_info: false,
                     groups: 0,
-                    port: assign_port(pid),
+                    port: 0,
                     useloopback: true,
                     cant_rcv: false,
                     cant_snd: false,
@@ -176,8 +193,16 @@ impl NetlinkFile {
         }
     }
 
-    /// `write(2)`: a buffer of requests.
-    pub(crate) fn write(&self, uio: &mut dyn Uio) -> Result<usize, Errno> {
+    /// `write(2)`: a buffer of requests (`nl_sosend`). A routing
+    /// socket's is answered at once; a netlink socket's joins the send
+    /// buffer, waiting for room there unless `nonblock`, and what the
+    /// receive buffer has room to answer is processed.
+    pub(crate) fn write(
+        &self,
+        s: &Sleepable,
+        uio: &mut dyn Uio,
+        nonblock: bool,
+    ) -> Result<usize, Errno> {
         let len = uio.resid();
         {
             let st = self.nl.state.lock();
@@ -188,10 +213,36 @@ impl NetlinkFile {
                 return Err(Errno::EMSGSIZE);
             }
         }
+        if self.nl.route.is_none() && len < 16 {
+            return Err(Errno::ENOBUFS);
+        }
         let mut buf = alloc::vec![0u8; len];
         let n = uio.copy_in(&mut buf)?;
         buf.truncate(n);
-        self.nl.process(&buf)?;
+        if self.nl.route.is_some() {
+            self.nl.route_request(&buf)?;
+            return Ok(n);
+        }
+        let mut buf = Some(buf);
+        let mut put = || {
+            // A reader made room since: the requests that waited go
+            // first (see `receive`).
+            self.nl.run();
+            let mut st = self.nl.state.lock();
+            if (st.sndbuf as usize).saturating_sub(st.sendq_bytes) < n {
+                return Err(Errno::EAGAIN);
+            }
+            st.sendq_bytes += n;
+            st.sendq.extend(buf.take());
+            Ok(())
+        };
+        if nonblock {
+            put()?;
+        } else {
+            let _w = sched::wait_message("nlsend");
+            wait_until(s, &self.nl.wr, 0, put)?;
+        }
+        self.nl.run();
         Ok(n)
     }
 
@@ -211,8 +262,20 @@ impl NetlinkFile {
         {
             self.nl.rd.record(w);
         }
-        let mut r = events & (POLLOUT | POLLWRNORM);
-        if !self.nl.state.lock().queue.is_empty() {
+        if let Some(w) = w
+            && events & (POLLOUT | POLLWRNORM) != 0
+        {
+            self.nl.wr.record(w);
+        }
+        if self.nl.route.is_none() {
+            self.nl.run();
+        }
+        let st = self.nl.state.lock();
+        let mut r = 0;
+        if st.sendq_bytes < st.sndbuf as usize {
+            r |= events & (POLLOUT | POLLWRNORM);
+        }
+        if !st.queue.is_empty() {
             r |= events & (POLLIN | POLLRDNORM);
         }
         r
@@ -233,8 +296,16 @@ impl NetlinkFile {
     pub(crate) fn ioctl(&self, req: u32, arg: &mut [u8]) -> Result<usize, Errno> {
         match req {
             abi::ioctl::FIONBIO | abi::ioctl::FIOASYNC => Ok(0),
-            abi::ioctl::FIONREAD => {
-                let n = self.nl.state.lock().queue.front().map_or(0, Vec::len);
+            // `soo_ioctl`: all that waits to be read (`sbavail`), all
+            // that waits to be processed, and the room left for more.
+            abi::ioctl::FIONREAD | abi::ioctl::FIONWRITE | abi::ioctl::FIONSPACE => {
+                let st = self.nl.state.lock();
+                let n = match req {
+                    abi::ioctl::FIONREAD => st.queued,
+                    abi::ioctl::FIONWRITE => st.sendq_bytes,
+                    _ => (st.sndbuf as usize).saturating_sub(st.sendq_bytes),
+                };
+                drop(st);
                 arg.copy_from_slice(&i32::try_from(n).unwrap_or(i32::MAX).to_ne_bytes());
                 Ok(0)
             }
@@ -246,38 +317,65 @@ impl NetlinkFile {
 impl Drop for NetlinkFile {
     fn drop(&mut self) {
         let port = self.nl.state.lock().port;
-        PORTS.lock().retain(|&p| p != port);
+        if port != 0 {
+            PORTS.lock().retain(|&p| p != port);
+        }
         self.nl.rd.clear();
         self.nl.wr.clear();
     }
 }
 
 impl Nl {
-    /// Processes requests, queueing the replies.
-    pub(crate) fn process(&self, buf: &[u8]) -> Result<(), Errno> {
-        use crate::cred::Priv;
-        if self.route.is_some() {
-            return self.route_request(buf);
+    /// `nl_process_received`: the send buffer's requests are processed,
+    /// first written first, for as long as the receive buffer has room
+    /// for an answer (`sb_hiwat <= sb_ccc` is a socket stuck until its
+    /// reader takes something). Called when a request is written, and
+    /// before a read or a poll.
+    fn run(&self) {
+        loop {
+            let buf = {
+                let mut st = self.state.lock();
+                if st.queued >= st.rcvbuf as usize {
+                    return;
+                }
+                let Some(buf) = st.sendq.pop_front() else {
+                    return;
+                };
+                buf
+            };
+            self.process(&buf);
+            self.state.lock().sendq_bytes -= buf.len();
+            self.wr.notify(0);
         }
-        let (ctx, rcvbuf) = {
+    }
+
+    /// Processes requests, queueing the replies.
+    fn process(&self, buf: &[u8]) {
+        use crate::cred::Priv;
+        let ctx = {
             let st = self.state.lock();
-            (
-                inet::netlink::Ctx {
-                    port: st.port,
-                    ext_ack: st.ext_ack,
-                    cap_ack: st.cap_ack,
-                    may_addaddr: crate::fs::priv_check(Priv::NetAddifaddr).is_ok(),
-                    may_deladdr: crate::fs::priv_check(Priv::NetDelifaddr).is_ok(),
-                    may_route: crate::fs::priv_check(Priv::NetRoute).is_ok(),
-                    fib: self.fib.load(Ordering::Relaxed),
-                },
-                st.rcvbuf,
-            )
+            inet::netlink::Ctx {
+                port: st.port,
+                ext_ack: st.ext_ack,
+                cap_ack: st.cap_ack,
+                may_addaddr: crate::fs::priv_check(Priv::NetAddifaddr).is_ok(),
+                may_deladdr: crate::fs::priv_check(Priv::NetDelifaddr).is_ok(),
+                may_route: crate::fs::priv_check(Priv::NetRoute).is_ok(),
+                may_ifcreate: crate::fs::priv_check(Priv::NetIfcreate).is_ok(),
+                may_ifdestroy: crate::fs::priv_check(Priv::NetIfdestroy).is_ok(),
+                may_ifdescr: crate::fs::priv_check(Priv::NetSetifdescr).is_ok(),
+                may_ifflags: crate::fs::priv_check(Priv::NetSetifflags).is_ok(),
+                may_ifmtu: crate::fs::priv_check(Priv::NetSetifmtu).is_ok(),
+                fib: self.fib.load(Ordering::Relaxed),
+            }
         };
         let replies = if self.proto == NETLINK_ROUTE {
             inet::netlink::handle(
                 &ctx,
-                &self.vnet.net,
+                &inet::netlink::Links {
+                    vnet: &self.vnet,
+                    clone: &super::clone_ctx(),
+                },
                 buf,
                 crate::time::now_ns() / 1_000_000_000,
             )
@@ -285,20 +383,16 @@ impl Nl {
             inet::netlink::handle_generic(&ctx, buf)
         };
         if replies.is_empty() {
-            return Ok(());
+            return;
         }
         {
+            // `nl_send`: there was room when the request was taken up,
+            // so its answer goes in whole.
             let mut st = self.state.lock();
-            // A reader that cannot keep up loses what does not fit
-            // (`nl_send_one` sets `ENOBUFS`).
-            if st.queued + replies.len() > rcvbuf as usize * 2 {
-                return Err(Errno::ENOBUFS);
-            }
             st.queued += replies.len();
             st.queue.push_back(replies);
         }
         self.rd.notify(0);
-        Ok(())
     }
 
     /// `rts_send`: one routing request, its reply sent to every routing
@@ -337,13 +431,17 @@ impl Nl {
         self.rd.notify(0);
     }
 
-    /// One look: whole messages of the next record to `max` bytes (the
-    /// first cut short, `MSG_TRUNC`, if none fits); a routing socket's
-    /// record is one message.
-    fn take(&self, max: usize, peek: bool) -> Result<(Vec<u8>, i32), Errno> {
+    /// One look (`nl_soreceive`'s pass over the queue): the whole
+    /// messages that fit in `max` bytes, across the queued replies, which
+    /// have no boundaries for the reader. If not even the first fits, it
+    /// is cut short (`MSG_TRUNC`) and, unless `peek`, lost. The third is
+    /// how much the message that did not fit ran over `max`, which a
+    /// caller asking with `MSG_TRUNC` adds to its count. A routing
+    /// socket's record is one message.
+    fn take(&self, max: usize, peek: bool) -> Result<(Vec<u8>, i32, usize), Errno> {
         let mut st = self.state.lock();
         if st.cant_rcv && st.queue.is_empty() {
-            return Ok((Vec::new(), 0));
+            return Ok((Vec::new(), 0, 0));
         }
         if self.route.is_some() {
             let rec = if peek {
@@ -357,38 +455,59 @@ impl Nl {
             }
             let flags = if rec.len() > max { MSG_TRUNC } else { 0 };
             rec.truncate(max);
-            return Ok((rec, flags));
+            return Ok((rec, flags, 0));
         }
-        let Some(front) = st.queue.front_mut() else {
+        if st.queue.is_empty() {
             return Err(Errno::EAGAIN);
-        };
-        let mut at = 0;
-        while at + 4 <= front.len() {
-            let len = u32::from_ne_bytes(front[at..at + 4].try_into().unwrap_or([0; 4])) as usize;
-            let step = (len + 3) & !3;
-            if len < 16 || at + step.min(front.len() - at) > max {
-                break;
-            }
-            at += step.min(front.len() - at);
         }
-        let mut flags = 0;
-        let cut = if at == 0 {
-            flags |= MSG_TRUNC;
-            max.min(front.len())
-        } else {
-            at
-        };
-        let out = front[..cut].to_vec();
+        let mut out = Vec::new();
+        let (mut flags, mut overflow) = (0, 0);
+        // Where the reading stops: so many whole replies, and so far
+        // into the next.
+        let (mut rec, mut at) = (0, 0);
+        'scan: while let Some(buf) = st.queue.get(rec) {
+            at = 0;
+            while at + 16 <= buf.len() {
+                let len = u32::from_ne_bytes(buf[at..at + 4].try_into().unwrap_or([0; 4])) as usize;
+                let left = buf.len() - at;
+                let step = if len < 16 {
+                    left
+                } else {
+                    ((len + 3) & !3).min(left)
+                };
+                if out.len() + step > max {
+                    overflow = out.len() + step - max;
+                    if out.is_empty() && max > 0 {
+                        flags |= MSG_TRUNC;
+                        out.extend_from_slice(&buf[at..at + max]);
+                        if !peek {
+                            at += step;
+                        }
+                    }
+                    break 'scan;
+                }
+                out.extend_from_slice(&buf[at..at + step]);
+                at += step;
+            }
+            rec += 1;
+            at = 0;
+        }
         if !peek {
-            if at == 0 || at >= front.len() {
-                let gone = st.queue.pop_front().map_or(0, |v| v.len());
-                st.queued -= gone;
-            } else {
-                front.drain(..at);
-                st.queued -= at;
+            let mut gone = 0;
+            for _ in 0..rec {
+                gone += st.queue.pop_front().map_or(0, |v| v.len());
             }
+            if at > 0 {
+                if st.queue.front().is_some_and(|f| at >= f.len()) {
+                    gone += st.queue.pop_front().map_or(0, |v| v.len());
+                } else if let Some(f) = st.queue.front_mut() {
+                    f.drain(..at);
+                    gone += at;
+                }
+            }
+            st.queued -= gone;
         }
-        Ok((out, flags))
+        Ok((out, flags, overflow))
     }
 
     /// `nl_soreceive`.
@@ -403,14 +522,60 @@ impl Nl {
         let peek = flags & MSG_PEEK != 0;
         let max = uio.resid();
         let timeo = self.state.lock().rcvtimeo;
-        let (data, f) = if nonblock {
+        // `nl_on_transmit` after a read schedules FreeBSD's task, which
+        // processes the requests that waited for room some time later:
+        // here that is the socket's next read, write or poll, so that
+        // what `FIONREAD` says straight after a read is what the read
+        // left (netlink_socket's `sizes` test counts on it).
+        if self.route.is_none() {
+            self.run();
+        }
+        let (data, f, overflow) = if nonblock {
             self.take(max, peek)?
         } else {
             let _w = sched::wait_message("nlrecv");
             wait_until(s, &self.rd, timeo, || self.take(max, peek))?
         };
-        let n = uio.copy_out(&data)?;
+        let mut n = uio.copy_out(&data)?;
+        // Asked with `MSG_TRUNC`: the length it would have taken.
+        if flags & MSG_TRUNC != 0 {
+            n += overflow;
+        }
+        // With room again, a writer that waited for its requests to be
+        // taken goes on.
+        // A read that emptied the buffer processes them now: a waiter on
+        // a kqueue would otherwise see nothing to read for ever.
+        if !peek && self.route.is_none() {
+            if self.state.lock().queue.is_empty() {
+                self.run();
+            }
+            self.wr.notify(0);
+        }
         Ok((n, f))
+    }
+
+    /// `nl_createcontrol`: with `NETLINK_MSG_INFO` on, the control message
+    /// each read carries: the socket's process and its port, as two
+    /// attributes.
+    pub(crate) fn control(&self) -> Option<Vec<u8>> {
+        use abi::socket::{CMSG_HDR, cmsg_align};
+        let st = self.state.lock();
+        if !st.msg_info || self.route.is_some() {
+            return None;
+        }
+        let len = CMSG_HDR + 16;
+        let mut m = alloc::vec![0u8; cmsg_align(len)];
+        m[0..4].copy_from_slice(&u32::try_from(len).unwrap_or(0).to_ne_bytes());
+        m[4..8].copy_from_slice(&SOL_NETLINK.to_ne_bytes());
+        m[8..12].copy_from_slice(&NETLINK_MSG_INFO.to_ne_bytes());
+        // `NLMSGINFO_ATTR_PROCESS_ID`, `NLMSGINFO_ATTR_PORT_ID`.
+        for (i, (ty, v)) in [(1u16, self.pid), (2, st.port)].into_iter().enumerate() {
+            let at = CMSG_HDR + i * 8;
+            m[at..at + 2].copy_from_slice(&8u16.to_ne_bytes());
+            m[at + 2..at + 4].copy_from_slice(&ty.to_ne_bytes());
+            m[at + 4..at + 8].copy_from_slice(&v.to_ne_bytes());
+        }
+        Some(m)
     }
 
     /// `shutdown(2)` on a routing socket (`rts_shutdown`): reading ends
@@ -455,13 +620,35 @@ impl Nl {
         sa
     }
 
-    /// `nl_bind`: the groups to join (the port is assigned).
-    pub(crate) fn bind(&self, sa: &[u8]) -> Result<(), Errno> {
+    /// `nl_bind` (`nl_bind_locked`): the port asked for, or with 0 one
+    /// of the caller's, `pid` if it is free; a bound socket keeps its
+    /// port (`EINVAL` for another). Then its first 32 groups become
+    /// those of the address.
+    pub(crate) fn bind(&self, sa: &[u8], pid: u32) -> Result<(), Errno> {
         if sa.len() < 12 || sa[1] != abi::inet::AF_NETLINK {
             return Err(Errno::EINVAL);
         }
+        let want = u32::from_ne_bytes(sa[4..8].try_into().unwrap_or([0; 4]));
         let groups = u32::from_ne_bytes(sa[8..12].try_into().unwrap_or([0; 4]));
-        self.state.lock().groups |= u64::from(groups);
+        let mut st = self.state.lock();
+        if st.port != 0 {
+            if st.port != want {
+                return Err(Errno::EINVAL);
+            }
+        } else {
+            st.port = assign_port(want, pid)?;
+        }
+        st.groups = st.groups & !0xffff_ffff | u64::from(groups);
+        Ok(())
+    }
+
+    /// `nl_connect`'s `nl_autobind_port`: a socket not bound yet gets a
+    /// port.
+    pub(crate) fn autobind(&self, pid: u32) -> Result<(), Errno> {
+        let mut st = self.state.lock();
+        if st.port == 0 {
+            st.port = assign_port(0, pid)?;
+        }
         Ok(())
     }
 

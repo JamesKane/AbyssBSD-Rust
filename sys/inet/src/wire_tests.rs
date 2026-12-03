@@ -366,7 +366,7 @@ fn a_router_forwards_and_answers_for_the_dead() {
 
 #[test]
 fn arp_reads_and_changes_neighbors_by_netlink() {
-    use crate::netlink::{Ctx, handle, nlm, ty};
+    use crate::netlink::{Ctx, nlm, ty};
     use crate::tests::{nlreplies, nlreq};
     let _g = crate::tests::setup();
     let (h1, _h2, base) = pair(1, 2);
@@ -384,12 +384,7 @@ fn arp_reads_and_changes_neighbors_by_netlink() {
     // peer's.
     let mut ndm = [0u8; 12];
     ndm[0] = abi::inet::AF_INET;
-    let r = handle(
-        &ctx,
-        &h1.net,
-        &nlreq(ty::GETNEIGH, nlm::DUMP, 1, &ndm, &[]),
-        0,
-    );
+    let r = crate::tests::nl_handle(&ctx, &h1, &nlreq(ty::GETNEIGH, nlm::DUMP, 1, &ndm, &[]), 0);
     let kinds = nlreplies(&r);
     let entries = kinds.iter().filter(|k| k.0 == ty::NEWNEIGH).count();
     assert_eq!(entries, 2, "{kinds:?}");
@@ -397,9 +392,9 @@ fn arp_reads_and_changes_neighbors_by_netlink() {
     // `arp -d 192.0.2.2`.
     ndm[4..8].copy_from_slice(&u32::from(a).to_ne_bytes());
     let dst: &[u8] = &[192, 0, 2, 2];
-    let r = handle(
+    let r = crate::tests::nl_handle(
         &ctx,
-        &h1.net,
+        &h1,
         &nlreq(ty::DELNEIGH, nlm::ACK, 2, &ndm, &[(1, dst)]),
         0,
     );
@@ -412,9 +407,9 @@ fn arp_reads_and_changes_neighbors_by_netlink() {
     );
     // `arp -d` of the interface's own: refused.
     let own: &[u8] = &[192, 0, 2, 1];
-    let r = handle(
+    let r = crate::tests::nl_handle(
         &ctx,
-        &h1.net,
+        &h1,
         &nlreq(ty::DELNEIGH, nlm::ACK, 3, &ndm, &[(1, own)]),
         0,
     );
@@ -423,9 +418,9 @@ fn arp_reads_and_changes_neighbors_by_netlink() {
     ndm[10] = 0x40;
     let dst: &[u8] = &[192, 0, 2, 9];
     let ll: &[u8] = &[2, 0, 0, 0, 0, 9];
-    let r = handle(
+    let r = crate::tests::nl_handle(
         &ctx,
-        &h1.net,
+        &h1,
         &nlreq(
             ty::NEWNEIGH,
             nlm::ACK | nlm::CREATE | nlm::REPLACE,

@@ -1145,6 +1145,15 @@ fn take_descendants(disk: &Arc<Disk>) -> Vec<Arc<Disk>> {
     }
 }
 
+/// Gives a whole disk a new size (`g_resize_provider`, for a memory
+/// disk's `mdconfig -r`): requests are held to it from here on. A table
+/// on it is not read again; its partitions keep their places, and one
+/// that now ends past the disk fails its requests there.
+pub fn resize(disk: &Arc<Disk>, sectors: u64) {
+    // Only its value matters, as for `sectors()`.
+    disk.sectors.store(sectors, Ordering::Relaxed);
+}
+
 /// Gives `disk` table `t` (a control request's work on it), or none
 /// (its geom withers), and has its partitions follow: those of entries
 /// gone are withdrawn, those of new entries published

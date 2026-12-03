@@ -106,7 +106,8 @@ mod ifla {
     pub(super) use abi::netlink::{
         IF_OPER_DOWN as OPER_DOWN, IF_OPER_UP as OPER_UP, IFLA_ADDRESS as ADDRESS,
         IFLA_BROADCAST as BROADCAST, IFLA_CARRIER as CARRIER, IFLA_FREEBSD as FREEBSD,
-        IFLA_IFALIAS as IFALIAS, IFLA_IFNAME as IFNAME, IFLA_MTU as MTU,
+        IFLA_IFALIAS as IFALIAS, IFLA_IFNAME as IFNAME, IFLA_INFO_KIND as INFO_KIND,
+        IFLA_LINKINFO as LINKINFO, IFLA_MTU as MTU, IFLA_NEW_IFINDEX as NEW_IFINDEX,
         IFLA_OPERSTATE as OPERSTATE, IFLA_PROMISCUITY as PROMISCUITY, IFLA_STATS64 as STATS64,
         IFLAF_CAPS as CAPS, IFLAF_ORIG_HWADDR as ORIG_HWADDR, NLA_BITSET_MASK as BITSET_MASK,
         NLA_BITSET_SIZE as BITSET_SIZE, NLA_BITSET_VALUE as BITSET_VALUE,
@@ -138,6 +139,8 @@ mod rtn {
 /// `NLA_F_NESTED`, `NLA_F_NET_BYTEORDER`.
 const NLA_TYPE_MASK: u16 = !((1 << 15) | (1 << 14));
 
+use abi::netlink::NLMSGERR_ATTR_COOKIE;
+
 /// `NLMSG_ALIGN`.
 const fn align(n: usize) -> usize {
     (n + 3) & !3
@@ -150,6 +153,11 @@ struct Msg {
 }
 
 impl Msg {
+    /// Attributes alone, with no header: a nest's or a cookie's contents.
+    fn bare() -> Self {
+        Self { buf: Vec::new() }
+    }
+
     fn new(ty: u16, flags: u16, seq: u32, pid: u32) -> Self {
         let mut buf = Vec::with_capacity(256);
         buf.extend_from_slice(&0u32.to_ne_bytes());
@@ -258,6 +266,14 @@ pub struct Ctx {
     pub may_addaddr: bool,
     pub may_deladdr: bool,
     pub may_route: bool,
+    /// `PRIV_NET_IFCREATE`, `PRIV_NET_IFDESTROY` (`RTM_NEWLINK`,
+    /// `RTM_DELLINK`), and what changing an interface takes:
+    /// `PRIV_NET_SETIFDESCR`, `PRIV_NET_SETIFFLAGS`, `PRIV_NET_SETIFMTU`.
+    pub may_ifcreate: bool,
+    pub may_ifdestroy: bool,
+    pub may_ifdescr: bool,
+    pub may_ifflags: bool,
+    pub may_ifmtu: bool,
     /// The socket's routing table (`nlp_get_fib`), for requests that name
     /// none.
     pub fib: u16,
@@ -269,6 +285,12 @@ pub struct Ctx {
 struct Outcome {
     error: Option<Errno>,
     msg: Option<&'static [u8]>,
+    /// A message made for the request (it names what was asked for), in
+    /// `msg`'s place.
+    text: Option<Vec<u8>>,
+    /// `npt->cookie`: an attribute for the acknowledgement, whole
+    /// (`NLMSGERR_ATTR_COOKIE`).
+    cookie: Option<Vec<u8>>,
     /// A dump ended with `NLMSG_DONE`, which stands for the ack.
     done: bool,
 }
@@ -295,19 +317,30 @@ fn requests(packet: &[u8]) -> impl Iterator<Item = (Hdr, &[u8])> {
     })
 }
 
+/// What making and destroying interfaces takes beyond the tables
+/// (`RTM_NEWLINK`, `RTM_DELLINK`): the VNET they are in, and the
+/// creating thread's part ([`crate::clone::Ctx`]).
+#[derive(Debug)]
+pub struct Links<'a> {
+    pub vnet: &'a alloc::sync::Arc<crate::Vnet>,
+    pub clone: &'a crate::clone::Ctx,
+}
+
 /// Processes one written buffer of requests (`nl_process_nbuf`): every
 /// reply, in order, in one buffer.
 #[must_use]
-pub fn handle(ctx: &Ctx, net: &NetLock, packet: &[u8], now_s: u64) -> Vec<u8> {
+pub fn handle(ctx: &Ctx, links: &Links<'_>, packet: &[u8], now_s: u64) -> Vec<u8> {
+    let net = &links.vnet.net;
     let mut out = Vec::new();
     for (h, msg) in requests(packet) {
         let mut o = Outcome::default();
         if h.flags & nlm::REQUEST != 0 && h.ty >= ty::MIN_TYPE {
-            dispatch(ctx, net, &h, msg, &mut out, &mut o, now_s);
+            dispatch(ctx, net, links, &h, msg, &mut out, &mut o, now_s);
         }
         let error = o.error;
         if !o.done && (h.flags & nlm::ACK != 0 || error.is_some()) {
-            ack(ctx, &h, msg, error, o.msg, &mut out);
+            let text = o.text.as_deref().or(o.msg);
+            ack(ctx, &h, msg, error, text, o.cookie.as_deref(), &mut out);
         }
     }
     out
@@ -321,6 +354,7 @@ fn ack(
     msg: &[u8],
     error: Option<Errno>,
     text: Option<&[u8]>,
+    cookie: Option<&[u8]>,
     out: &mut Vec<u8>,
 ) {
     let capped = error.is_none() || ctx.cap_ack;
@@ -341,6 +375,10 @@ fn ack(
     if let (Some(t), true) = (text, ctx.ext_ack) {
         m.string(1, t);
     }
+    // `nlmsg_ack` adds the cookie whether or not `NETLINK_EXT_ACK` is on.
+    if let Some(c) = cookie {
+        m.raw(c);
+    }
     out.extend(m.finish());
 }
 
@@ -353,9 +391,11 @@ fn done(ctx: &Ctx, h: &Hdr, error: Option<Errno>, out: &mut Vec<u8>, o: &mut Out
     o.error = error;
 }
 
+#[allow(clippy::too_many_arguments, reason = "one request's whole context")]
 fn dispatch(
     ctx: &Ctx,
     net: &NetLock,
+    links: &Links<'_>,
     h: &Hdr,
     msg: &[u8],
     out: &mut Vec<u8>,
@@ -365,6 +405,11 @@ fn dispatch(
     let body = &msg[16..];
     let r = match h.ty {
         ty::GETLINK => getlink(ctx, net, h, body, out, o),
+        // `rtnl_handle_message`: the command's privilege first.
+        ty::NEWLINK if !ctx.may_ifcreate => Err(Errno::EPERM),
+        ty::DELLINK if !ctx.may_ifdestroy => Err(Errno::EPERM),
+        ty::NEWLINK => newlink(ctx, links, h, body, o),
+        ty::DELLINK => dellink(links, body),
         ty::GETADDR => getaddr(ctx, net, h, body, out, o),
         ty::NEWADDR if !ctx.may_addaddr => Err(Errno::EPERM),
         ty::DELADDR if !ctx.may_deladdr => Err(Errno::EPERM),
@@ -378,7 +423,11 @@ fn dispatch(
         ty::NEWNEIGH | ty::DELNEIGH if !ctx.may_route => Err(Errno::EPERM),
         ty::NEWNEIGH => newneigh(net, h, body, o, now_s),
         ty::DELNEIGH => delneigh(net, body, o),
-        _ => Err(Errno::EOPNOTSUPP),
+        // `rtnl_handle_message`: `ENOTSUP`, and why.
+        other => {
+            o.text = Some(alloc::format!("unknown message type: {other}").into_bytes());
+            Err(Errno::EOPNOTSUPP)
+        }
     };
     if let Err(e) = r {
         o.error = Some(e);
@@ -484,6 +533,171 @@ fn getlink(
     }
     drop(n);
     done(ctx, h, None, out, o);
+    Ok(())
+}
+
+/// A string attribute's text: up to its NUL.
+fn text_of(d: &[u8]) -> &[u8] {
+    d.split(|&b| b == 0).next().unwrap_or(d)
+}
+
+/// `lo_ioctl`'s largest MTU (`LOMAXMTU`), and `ifhwioctl`'s smallest.
+const MTU_RANGE: core::ops::RangeInclusive<u32> = 72..=65536;
+
+/// `_nl_modify_ifp_generic`: the description, up or down, and the MTU of
+/// interface `name`, as the request's `ifinfomsg` and attributes ask.
+fn modify_link(
+    ctx: &Ctx,
+    net: &NetLock,
+    name: &[u8],
+    body: &[u8],
+    a: &[(u16, &[u8])],
+    o: &mut Outcome,
+) -> Result<(), Errno> {
+    let (flags, change) = (rd32(body, 8), rd32(body, 12));
+    let mut n = net.lock();
+    if let Some(alias) = find(a, ifla::IFALIAS) {
+        if !ctx.may_ifdescr {
+            o.msg = Some(b"Not enough privileges to set descr");
+            return Err(Errno::EPERM);
+        }
+        let d = text_of(alias).to_vec();
+        n.with_iface(name, |i| i.description = Some(d))
+            .ok_or(Errno::ENOENT)?;
+    }
+    // A request to bring the interface up or down.
+    if change & iff::UP != 0 || change == 0 {
+        if !ctx.may_ifflags {
+            o.msg = Some(b"Not enough privileges to set flags");
+            return Err(Errno::EPERM);
+        }
+        let cur = n.by_name(name).ok_or(Errno::ENOENT)?.flags;
+        let want = if flags & iff::UP != 0 {
+            cur | iff::UP
+        } else {
+            cur & !iff::UP
+        };
+        if want != cur {
+            n.set_flags(name, want)?;
+        }
+    }
+    let mtu = find(a, ifla::MTU).map_or(0, |d| rd32(d, 0));
+    if mtu > 0 {
+        if !ctx.may_ifmtu {
+            o.msg = Some(b"Not enough privileges to set mtu");
+            return Err(Errno::EPERM);
+        }
+        let set = (|| {
+            if !MTU_RANGE.contains(&mtu) {
+                return Err(Errno::EINVAL);
+            }
+            let i = n.by_name(name).ok_or(Errno::ENXIO)?;
+            // `ifhwioctl`: not on a bridge's member; a bridge's MTU is its
+            // members' too (`bridge_ioctl`).
+            if i.bridge.is_some() {
+                return Err(Errno::EOPNOTSUPP);
+            }
+            if let Some(b) = crate::bridge::of(i).and_then(crate::bridge::Bridge::arc) {
+                b.set_mtu(&mut n, mtu)?;
+            }
+            n.set_mtu(name, mtu)
+        })();
+        if let Err(e) = set {
+            o.msg = Some(b"Failed to set mtu");
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// `rtnl_handle_newlink`: with `NLM_F_CREATE` a new cloned interface
+/// (`create_link`), which the request's attributes then shape as they
+/// would an old one's; without, an interface changed (`modify_link`).
+fn newlink(
+    ctx: &Ctx,
+    links: &Links<'_>,
+    h: &Hdr,
+    body: &[u8],
+    o: &mut Outcome,
+) -> Result<(), Errno> {
+    let net = &links.vnet.net;
+    let index = rd32(body, 4);
+    let a = attrs(body.get(16..).unwrap_or(&[]));
+    let name = find(&a, ifla::IFNAME).map(text_of);
+    if h.flags & nlm::CREATE != 0 {
+        let Some(name) = name.filter(|n| !n.is_empty()) else {
+            o.msg = Some(b"empty IFLA_IFNAME attribute");
+            return Err(Errno::EINVAL);
+        };
+        let kind = find(&a, ifla::LINKINFO)
+            .and_then(|d| find(&attrs(d), ifla::INFO_KIND).map(text_of))
+            .unwrap_or(&[]);
+        if kind.is_empty() {
+            o.msg = Some(b"empty IFLA_INFO_KIND attribute");
+            return Err(Errno::EINVAL);
+        }
+        // `ifc_create_ifp_nl`: the cloner is the name's, `EINVAL` if it
+        // has none.
+        let made = crate::clone::create(links.vnet, name, links.clone)?;
+        let r = modify_link(ctx, net, made.as_bytes(), body, &a, o);
+        // `nl_store_ifp_cookie`: the new interface's index and name, for
+        // the acknowledgement.
+        if r.is_ok()
+            && let Some(i) = net.lock().by_name(made.as_bytes())
+        {
+            let mut inner = Msg::bare();
+            inner.u32(ifla::NEW_IFINDEX, u32::from(i.index));
+            let mut nm = made.clone().into_bytes();
+            nm.push(0);
+            inner.attr(ifla::IFNAME, &nm);
+            let mut c = Msg::bare();
+            c.attr(NLMSGERR_ATTR_COOKIE, &inner.buf);
+            o.cookie = Some(c.buf);
+        }
+        return r;
+    }
+    if index == 0 && name.is_none() {
+        // What `ip(8)` asks to see whether the command is there.
+        o.msg = Some(b"empty ifi_index field");
+        return Err(Errno::EPERM);
+    }
+    let found = {
+        let n = net.lock();
+        let i = if index != 0 {
+            n.ifaces.iter().find(|i| u32::from(i.index) == index)
+        } else {
+            name.and_then(|nm| n.by_name(nm))
+        };
+        i.map(|i| i.name.clone())
+    };
+    let Some(found) = found else {
+        o.text = Some(if index != 0 {
+            alloc::format!("unable to find interface #{index}").into_bytes()
+        } else {
+            let mut t = b"unable to find interface ".to_vec();
+            t.extend_from_slice(name.unwrap_or(&[]));
+            t
+        });
+        return Err(Errno::ENOENT);
+    };
+    modify_link(ctx, net, found.as_bytes(), body, &a, o)
+}
+
+/// `rtnl_handle_dellink`: the interface of `ifi_index`, destroyed as
+/// `ifconfig destroy` does (`if_clone_destroy`).
+fn dellink(links: &Links<'_>, body: &[u8]) -> Result<(), Errno> {
+    let index = rd32(body, 4);
+    let name = links
+        .vnet
+        .net
+        .lock()
+        .ifaces
+        .iter()
+        .find(|i| u32::from(i.index) == index)
+        .map(|i| i.name.clone())
+        .ok_or(Errno::ENOENT)?;
+    // What it gives back is dropped here, outside the lock.
+    drop(crate::clone::destroy(links.vnet, name.as_bytes())?);
     Ok(())
 }
 
@@ -1485,7 +1699,7 @@ pub fn handle_generic(ctx: &Ctx, packet: &[u8]) -> Vec<u8> {
         }
         let error = o.error;
         if !o.done && (h.flags & nlm::ACK != 0 || error.is_some()) {
-            ack(ctx, &h, msg, error, o.msg, &mut out);
+            ack(ctx, &h, msg, error, o.msg, None, &mut out);
         }
     }
     out

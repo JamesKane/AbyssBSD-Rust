@@ -8025,12 +8025,89 @@ ktest! {
             port: 1,
             ..inet::netlink::Ctx::default()
         };
-        let reply = inet::netlink::handle(&ctx, &net::vnet0().net, &req, 0);
+        let cl = crate::net::clone_ctx();
+        let links = inet::netlink::Links {
+            vnet: net::vnet0(),
+            clone: &cl,
+        };
+        let reply = inet::netlink::handle(&ctx, &links, &req, 0);
         assert_eq!(
             u16::from_ne_bytes([reply[4], reply[5]]),
             abi::netlink::RTM_NEWLINK
         );
         assert!(reply.windows(4).any(|w| w == b"lo0\0"));
+        // FreeBSD's test_rtnl_iface: `RTM_NEWLINK` with `NLM_F_CREATE`
+        // makes a loopback interface, shaped by the request's attributes,
+        // and the acknowledgement's cookie names it; `RTM_DELLINK` takes
+        // it away. Without the privilege neither is done.
+        use abi::netlink::{
+            IFLA_IFALIAS, IFLA_IFNAME, IFLA_INFO_KIND, IFLA_LINKINFO, IFLA_MTU, IFLA_NEW_IFINDEX,
+            NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL, RTM_DELLINK,
+        };
+        fn attr(m: &mut alloc::vec::Vec<u8>, ty: u16, d: &[u8]) {
+            m.extend_from_slice(&u16::try_from(4 + d.len()).unwrap().to_ne_bytes());
+            m.extend_from_slice(&ty.to_ne_bytes());
+            m.extend_from_slice(d);
+            m.resize(m.len().next_multiple_of(4), 0);
+        }
+        let msg = |ty: u16, flags: u16, index: u32, attrs: &[u8]| {
+            let mut m = alloc::vec![0u8; 32];
+            m[4..6].copy_from_slice(&ty.to_ne_bytes());
+            m[6..8].copy_from_slice(&(abi::netlink::NLM_F_REQUEST | NLM_F_ACK | flags).to_ne_bytes());
+            m[20..24].copy_from_slice(&index.to_ne_bytes());
+            m.extend_from_slice(attrs);
+            let len = u32::try_from(m.len()).unwrap();
+            m[0..4].copy_from_slice(&len.to_ne_bytes());
+            m
+        };
+        let error = |r: &[u8]| i32::from_ne_bytes([r[16], r[17], r[18], r[19]]);
+        let mut at = alloc::vec::Vec::new();
+        attr(&mut at, IFLA_IFNAME, b"lo10\0");
+        let mut kind = alloc::vec::Vec::new();
+        attr(&mut kind, IFLA_INFO_KIND, b"lo");
+        attr(&mut at, IFLA_LINKINFO, &kind);
+        attr(&mut at, IFLA_IFALIAS, b"test description\0");
+        attr(&mut at, IFLA_MTU, &1024u32.to_ne_bytes());
+        let create = msg(abi::netlink::RTM_NEWLINK, NLM_F_CREATE | NLM_F_EXCL, 0, &at);
+        let r = inet::netlink::handle(&ctx, &links, &create, 0);
+        assert_eq!(error(&r), abi::errno::Errno::EPERM.get(), "no privilege");
+        let root = inet::netlink::Ctx {
+            may_ifcreate: true,
+            may_ifdestroy: true,
+            may_ifdescr: true,
+            may_ifflags: true,
+            may_ifmtu: true,
+            ..ctx
+        };
+        let r = inet::netlink::handle(&root, &links, &create, 0);
+        assert_eq!(error(&r), 0);
+        let index = {
+            let n = net::vnet0().net.lock();
+            let i = n.by_name(b"lo10").expect("lo10 was made");
+            assert_eq!(i.mtu, 1024);
+            assert_eq!(i.description.as_deref(), Some(&b"test description"[..]));
+            u32::from(i.index)
+        };
+        // The cookie: after the error and the request's header, a nest of
+        // the new index and the name.
+        let cookie = &r[16 + 4 + 16..];
+        assert_eq!(u16::from_ne_bytes([cookie[2], cookie[3]]), 3, "NLMSGERR_ATTR_COOKIE");
+        assert_eq!(u16::from_ne_bytes([cookie[6], cookie[7]]), IFLA_NEW_IFINDEX);
+        assert_eq!(u32::from_ne_bytes([cookie[8], cookie[9], cookie[10], cookie[11]]), index);
+        assert!(cookie.windows(5).any(|w| w == b"lo10\0"));
+        // Made twice: `EEXIST`.
+        let r = inet::netlink::handle(&root, &links, &create, 0);
+        assert_eq!(error(&r), abi::errno::Errno::EEXIST.get());
+        // An unknown type says so.
+        let ext = inet::netlink::Ctx { ext_ack: true, ..root };
+        let r = inet::netlink::handle(&ext, &links, &msg(255, 0, 0, &[]), 0);
+        assert_eq!(error(&r), abi::errno::Errno::EOPNOTSUPP.get());
+        assert!(r.windows(25).any(|w| w == b"unknown message type: 255"));
+        let r = inet::netlink::handle(&root, &links, &msg(RTM_DELLINK, 0, index, &[]), 0);
+        assert_eq!(error(&r), 0);
+        assert!(net::vnet0().net.lock().by_name(b"lo10").is_none());
+        let r = inet::netlink::handle(&root, &links, &msg(RTM_DELLINK, 0, index, &[]), 0);
+        assert_eq!(error(&r), abi::errno::Errno::ENOENT.get());
         for x in [c, a, l] {
             x.close();
         }

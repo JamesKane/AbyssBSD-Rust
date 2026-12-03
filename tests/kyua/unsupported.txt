@@ -43,6 +43,7 @@ sys/netgraph                                # no netgraph (VISION)
 # ZFS (VISION: ROADMAP M-Z).
 lib/libbe                                   # boot environments are ZFS (VISION)
 sbin/bectl                                  # boot environments are ZFS (VISION)
+sys/acl/02                                  # NFSv4 access control lists on UFS, not kept (compat-deviations, Extended attributes and ACLs)
 sys/acl/01                                  # NFSv4 access control lists on ZFS (VISION)
 sys/acl/03                                  # access control lists on ZFS (VISION)
 sys/acl/04                                  # access control lists on ZFS (VISION)
@@ -65,3 +66,9 @@ usr.sbin/quot/quot_test:ufs1                                # newfs -O1 and moun
 # test driver is a module file that is not built in.
 sys/sound/sndstat:sndstat_nv                # loads snd_dummy.ko (ADR-0005: no loadable modules)
 sys/sound/sndstat:sndstat_udev              # loads snd_dummy.ko (ADR-0005: no loadable modules)
+
+# FreeBSD's in-kernel tests (ktest.ko and a module per test, which the
+# cases load and drive over generic netlink): compiled C for FreeBSD's
+# kernel, which is not loaded (VISION, "Loadable C kernel modules").
+examples/test_ktest_example.py              # FreeBSD kernel test modules (VISION: no loadable C kernel modules)
+sys/netlink/test_netlink_message_writer.py  # FreeBSD kernel test modules (VISION: no loadable C kernel modules)

@@ -63,8 +63,31 @@ impl Lock {
     }
 }
 
-/// Who waits on whom, for deadlock detection.
-static WAITING: SpinLock<BTreeMap<Owner, Owner>> = SpinLock::new(BTreeMap::new());
+/// Who waits on whom, for deadlock detection: a waiter, and every owner
+/// of a lock in its way (FreeBSD's owner graph has an edge for each,
+/// `lf_add_outgoing`).
+static WAITING: SpinLock<BTreeMap<Owner, Vec<Owner>>> = SpinLock::new(BTreeMap::new());
+
+/// Whether a wait by `waiter` on `blockers` would close a cycle: one of
+/// them waits, through however many others, on `waiter`
+/// (`graph_add_edge` refusing an edge).
+fn closes_cycle(w: &BTreeMap<Owner, Vec<Owner>>, waiter: Owner, blockers: &[Owner]) -> bool {
+    let mut seen: Vec<Owner> = Vec::new();
+    let mut todo: Vec<Owner> = blockers.to_vec();
+    while let Some(at) = todo.pop() {
+        if at == waiter {
+            return true;
+        }
+        if seen.contains(&at) {
+            continue;
+        }
+        seen.push(at);
+        if let Some(next) = w.get(&at) {
+            todo.extend_from_slice(next);
+        }
+    }
+    false
+}
 
 /// A vnode's advisory locks.
 #[derive(Debug)]
@@ -111,36 +134,32 @@ impl Lockf {
     pub fn lock(&self, s: &Sleepable, req: Lock, wait: bool) -> Result<(), Errno> {
         loop {
             let seen = self.changes.load(Ordering::Acquire);
-            let blocker = {
+            let blockers = {
                 let mut locks = self.locks.lock();
-                match locks
-                    .iter()
-                    .find(|l| l.conflicts(req.owner, req.ty, req.start, req.end))
-                {
-                    Some(b) => b.owner,
-                    None => {
-                        self.ever_locked.store(true, Ordering::Release);
-                        apply(&mut locks, Some(req), req.owner, req.start, req.end);
-                        return Ok(());
+                let mut owners: Vec<Owner> = Vec::new();
+                for l in locks.iter() {
+                    if l.conflicts(req.owner, req.ty, req.start, req.end)
+                        && !owners.contains(&l.owner)
+                    {
+                        owners.push(l.owner);
                     }
                 }
+                if owners.is_empty() {
+                    self.ever_locked.store(true, Ordering::Release);
+                    apply(&mut locks, Some(req), req.owner, req.start, req.end);
+                    return Ok(());
+                }
+                owners
             };
             if !wait {
                 return Err(Errno::EAGAIN);
             }
             {
                 let mut w = WAITING.lock();
-                let mut at = blocker;
-                for _ in 0..1024 {
-                    if at == req.owner {
-                        return Err(Errno::EDEADLK);
-                    }
-                    match w.get(&at) {
-                        Some(&next) => at = next,
-                        None => break,
-                    }
+                if closes_cycle(&w, req.owner, &blockers) {
+                    return Err(Errno::EDEADLK);
                 }
-                w.insert(req.owner, blocker);
+                w.insert(req.owner, blockers);
             }
             let r = self
                 .wait
@@ -343,11 +362,26 @@ mod tests {
         l.lock(&s, lock(B, LockType::Exclusive, 1, 1), false)
             .unwrap();
         // B waits on A (recorded as if B were asleep).
-        WAITING.lock().insert(B, A);
+        WAITING.lock().insert(B, alloc::vec![A]);
         assert_eq!(
             l.lock(&s, lock(A, LockType::Exclusive, 1, 1), true),
             Err(Errno::EDEADLK)
         );
         WAITING.lock().remove(&B);
+    }
+
+    /// FreeBSD's flock_test 6: the range asked for is held by two owners,
+    /// and it is the second, not the first, that waits on the requester.
+    #[test]
+    fn a_cycle_through_any_blocker_is_a_deadlock() {
+        let w: BTreeMap<Owner, Vec<Owner>> = [(B, alloc::vec![A])].into_iter().collect();
+        let c = Owner::File(3);
+        assert!(closes_cycle(&w, A, &[c, B]));
+        assert!(!closes_cycle(&w, A, &[c]));
+        // A cycle among others is not the requester's.
+        let w: BTreeMap<Owner, Vec<Owner>> = [(B, alloc::vec![c]), (c, alloc::vec![B])]
+            .into_iter()
+            .collect();
+        assert!(!closes_cycle(&w, A, &[B]));
     }
 }

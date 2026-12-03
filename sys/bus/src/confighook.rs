@@ -72,6 +72,12 @@ pub fn config_intrhook_oneshot(
     }
 }
 
+/// Whether the boot's attach pass is still to end (FreeBSD's `cold`).
+#[must_use]
+pub fn cold() -> bool {
+    HOOKS.lock().cold
+}
+
 /// Ends the cold period and runs the hooks established so far, and any
 /// established while they run (`boot_run_interrupt_driven_config_hooks`).
 pub fn run_config_hooks(s: &Sleepable) {

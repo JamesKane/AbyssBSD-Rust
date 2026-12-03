@@ -109,13 +109,20 @@ impl Fifo {
     }
 }
 
-/// A new pipe for a side that finds its end closed; the other side's end
-/// is replaced too, and dropped at once if that side has no one.
+/// The pipe of a FIFO's first open (`fifo_open` makes `fi_pipe`); it
+/// lasts until no one has the FIFO open (`fifo_cleanup`), a side with no
+/// one being shut meanwhile.
 fn new_pipe(fifo: &Fifo, st: &mut State) {
     let (rd, wr) = pipe::named(&fifo.notify);
     *fifo.pipe.lock() = Some(Arc::clone(rd.pipe()));
-    st.rd = (st.readers > 0).then(|| Arc::new(rd));
-    st.wr = (st.writers > 0).then(|| Arc::new(wr));
+    if st.readers == 0 {
+        rd.shut();
+    }
+    if st.writers == 0 {
+        wr.shut();
+    }
+    st.rd = Some(Arc::new(rd));
+    st.wr = Some(Arc::new(wr));
 }
 
 /// A FIFO open for reading, writing, or both.
@@ -158,8 +165,23 @@ impl FifoFile {
                     fifo.eof.store(false, Ordering::Release);
                 }
             }
-            if (read && st.rd.is_none()) || (write && st.wr.is_none()) {
+            if st.rd.is_none() || st.wr.is_none() {
                 new_pipe(&fifo, &mut st);
+            } else {
+                // A side's first holder again: the pipe goes on with
+                // what was written to it (`fifo_open` clears `PIPE_EOF`).
+                if read
+                    && st.readers == 1
+                    && let Some(e) = &st.rd
+                {
+                    e.reopen();
+                }
+                if write
+                    && st.writers == 1
+                    && let Some(e) = &st.wr
+                {
+                    e.reopen();
+                }
             }
             *fifo.gens.lock() = (st.rgen, st.wgen);
             (st.rgen, st.wgen)
@@ -323,7 +345,9 @@ impl Drop for FifoFile {
         if self.read {
             st.readers -= 1;
             if st.readers == 0 {
-                st.rd = None;
+                if let Some(e) = &st.rd {
+                    e.shut();
+                }
                 f.eof.store(true, Ordering::Release);
                 changed = true;
             }
@@ -331,11 +355,18 @@ impl Drop for FifoFile {
         if self.write {
             st.writers -= 1;
             if st.writers == 0 {
-                st.wr = None;
+                if let Some(e) = &st.wr {
+                    e.shut();
+                }
                 f.eof.store(true, Ordering::Release);
                 f.wgen.fetch_add(1, Ordering::AcqRel);
                 changed = true;
             }
+        }
+        // `fifo_cleanup`: with no one left the pipe goes.
+        if st.readers == 0 && st.writers == 0 {
+            st.rd = None;
+            st.wr = None;
         }
         drop(st);
         if changed {

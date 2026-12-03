@@ -234,8 +234,7 @@ fn single(me: &Arc<Process>, p: &Arc<Process>, com: u32, arg: Arg) -> (Result<()
     let status = |v: i32| (Ok(()), Out::Int(v));
     let mine = Arc::ptr_eq(me, p);
     match com {
-        // No process is protected from the pager: there is no pager.
-        PROC_SPROTECT => done(protect(me, state)),
+        PROC_SPROTECT => done(protect(me, p, state)),
         PROC_REAP_ACQUIRE => done(if mine {
             crate::proc::reap_acquire(p)
         } else {
@@ -418,15 +417,39 @@ fn single(me: &Arc<Process>, p: &Arc<Process>, com: u32, arg: Arg) -> (Result<()
     }
 }
 
-/// `PROC_SPROTECT` (`protect_set`): checked as FreeBSD checks it; there
-/// is no pager to protect a process from, so setting it changes nothing.
-fn protect(me: &Process, flags: i32) -> Result<(), Errno> {
+/// `PROC_SPROTECT` (`protect_set`): `p`, and with `PPROT_DESCEND` its
+/// descendants, are marked protected (or no longer), and with
+/// `PPROT_INHERIT` their future children too. Nothing here kills a
+/// process for memory yet, so the mark is kept and reported (`ps -o
+/// flags,flags2`) but protects from nothing. `EPERM` if it could be set
+/// on none of them (`protect_setchild`: `p_cansched`).
+fn protect(me: &Process, p: &Arc<Process>, flags: i32) -> Result<(), Errno> {
+    use crate::proc::p2;
     if !matches!(flags & 0xf, PPROT_SET | PPROT_CLEAR)
         || (flags & !0xf) & !(PPROT_DESCEND | PPROT_INHERIT) != 0
     {
         return Err(Errno::EINVAL);
     }
-    me.priv_check(Priv::VmMadvProtect)
+    me.priv_check(Priv::VmMadvProtect)?;
+    let mut targets = alloc::vec![Arc::clone(p)];
+    if flags & PPROT_DESCEND != 0 {
+        targets.extend(crate::proc::descendants(p.pid()));
+    }
+    let mut any = false;
+    for t in targets.iter().filter(|t| me.can_sched(t).is_ok()) {
+        any = true;
+        if flags & 0xf == PPROT_SET {
+            let inherit = if flags & PPROT_INHERIT != 0 {
+                p2::INHERIT_PROTECTED
+            } else {
+                0
+            };
+            self::flags(t, p2::PROTECTED | inherit, 0);
+        } else {
+            self::flags(t, 0, p2::PROTECTED | p2::INHERIT_PROTECTED);
+        }
+    }
+    if any { Ok(()) } else { Err(Errno::EPERM) }
 }
 
 /// A `*_FORCE_ENABLE`, `*_FORCE_DISABLE`, or `*_NOFORCE` control on the

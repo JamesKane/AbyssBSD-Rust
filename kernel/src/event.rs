@@ -289,6 +289,14 @@ pub(crate) fn vnode_filter(
     s: &Sleepable,
     kev: &Kevent,
 ) -> Result<Box<dyn Filter>, Errno> {
+    // `vn_kqfilter_opath`: an `O_PATH` file only if its opener could
+    // have read it.
+    if let crate::fs::file::FileKind::Vnode(vf) = f.kind()
+        && f.is_path()
+        && !vf.kq_allowed()
+    {
+        return Err(Errno::EBADF);
+    }
     match kev.filter {
         EVFILT_READ => {
             vnode_of(f).watch_size(s);

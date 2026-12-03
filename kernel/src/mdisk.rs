@@ -11,12 +11,16 @@
 //!
 //! A disk's pages are allocated when first written; an unwritten page
 //! reads as zeros, as FreeBSD's malloc disks do without `reserve`. Swap
-//! disks are memory disks too, there being no swap. Each disk has a
+//! disks are memory disks too, there being no swap, and a null disk
+//! (`-t null`) keeps nothing: it reads zeros and drops what is written
+//! (`mdstart_null`). Each disk has a
 //! thread that does its requests, as FreeBSD's `md` worker does, so
 //! completions never run under the disk class's locks.
 //!
 //! Behavior reference: sys/dev/md/md.c (`kern_mdattach_locked`,
-//! `kern_mddetach_locked`, `kern_mdquery_locked`, `g_md_dumpconf`).
+//! `kern_mddetach_locked`, `kern_mdquery_locked`, `kern_mdresize_locked`,
+//! `mdinit`, `mdcreate_malloc`, `mdcreate_swap`, `mdcreate_null`,
+//! `g_md_dumpconf`).
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -26,8 +30,9 @@ use core::mem::offset_of;
 
 use abi::errno::Errno;
 use abi::md::{
-    MD_ASYNC, MD_AUTOUNIT, MD_CACHE, MD_COMPRESS, MD_FORCE, MD_MALLOC, MD_MUSTDEALLOC, MD_READONLY,
-    MD_SWAP, MD_VERIFY, MD_VNODE, MDIOCATTACH, MDIOCDETACH, MDIOCQUERY, MDIOVERSION, MdIoctl,
+    MD_ASYNC, MD_AUTOUNIT, MD_CACHE, MD_COMPRESS, MD_FORCE, MD_MALLOC, MD_MUSTDEALLOC, MD_NULL,
+    MD_READONLY, MD_RESERVE, MD_SWAP, MD_VERIFY, MD_VNODE, MDIOCATTACH, MDIOCDETACH, MDIOCQUERY,
+    MDIOCRESIZE, MDIOVERSION, MdIoctl,
 };
 use sched::{Sleepable, WaitQueue};
 use storage::{Bio, BioError, BioOp, Disk, DiskInfo, DiskQueues};
@@ -43,10 +48,14 @@ const MAX_TRANSFER: usize = 128 * 1024;
 /// Memory is allocated in pages of this size.
 const PAGE_BYTES: usize = 4096;
 const PAGE: u64 = 4096;
+/// The largest sector (`maxphys`).
+const MAX_SECTOR: u32 = 1024 * 1024;
 
-/// Requests waiting for a disk's thread.
+/// Requests waiting for a disk's thread, whether the disk is gone, and
+/// the size a resize cut it to, if one did: its thread drops the pages
+/// past that before it does anything else.
 struct Queue {
-    bios: SpinLock<(Vec<Bio>, bool)>,
+    bios: SpinLock<(Vec<Bio>, bool, Option<u64>)>,
     wake: WaitQueue,
 }
 
@@ -74,6 +83,18 @@ impl DiskQueues for Queue {
 struct Pages(BTreeMap<u64, Box<[u8]>>);
 
 impl Pages {
+    /// Drops what is at and after byte `size` (`vm_object_page_remove` in
+    /// `mdresize`): a disk that grows again reads zeros there.
+    fn cut(&mut self, size: u64) {
+        let first = size.div_ceil(PAGE);
+        self.0.split_off(&first);
+        if !size.is_multiple_of(PAGE)
+            && let Some(p) = self.0.get_mut(&(size / PAGE))
+        {
+            p[usize::try_from(size % PAGE).unwrap_or(0)..].fill(0);
+        }
+    }
+
     /// Copies `buf.len()` bytes at `offset` out of (`write` false) or into
     /// the disk.
     fn transfer(&mut self, offset: u64, buf: &mut [u8], write: bool) {
@@ -147,17 +168,20 @@ impl Backing {
 }
 
 /// A disk's thread: does its requests until the disk is detached.
-fn worker(s: &Sleepable, q: &Queue, backing: Option<Backing>) {
+fn worker(s: &Sleepable, q: &Queue, backing: Option<Backing>, null: bool) {
     let mut pages = Pages(BTreeMap::new());
     loop {
         q.wake.wait_until(s, || {
             let b = q.bios.lock();
-            !b.0.is_empty() || b.1
+            !b.0.is_empty() || b.1 || b.2.is_some()
         });
-        let (batch, gone) = {
+        let (batch, gone, cut) = {
             let mut b = q.bios.lock();
-            (core::mem::take(&mut b.0), b.1)
+            (core::mem::take(&mut b.0), b.1, b.2.take())
         };
+        if let Some(size) = cut {
+            pages.cut(size);
+        }
         for mut bio in batch {
             let r = if gone {
                 Err(BioError::Gone)
@@ -170,6 +194,7 @@ fn worker(s: &Sleepable, q: &Queue, backing: Option<Backing>) {
                         let mut data = alloc::vec![0; bio.buf.len()];
                         let r = match backing {
                             Some(b) => b.transfer(s, bio.offset, &mut data, false),
+                            None if null => Ok(()),
                             None => {
                                 pages.transfer(bio.offset, &mut data, false);
                                 Ok(())
@@ -180,6 +205,7 @@ fn worker(s: &Sleepable, q: &Queue, backing: Option<Backing>) {
                         }
                         r
                     }
+                    (BioOp::Write, None) if null => Ok(()),
                     (BioOp::Write, backing) => {
                         // Lent pages are copied: memory to memory either way.
                         let mut data = bio.buf.to_vec();
@@ -245,20 +271,26 @@ fn put(arg: &mut [u8], at: usize, v: &[u8]) {
 fn attach(s: &Sleepable, arg: &mut [u8]) -> Result<(), Errno> {
     let kind = get_u32(arg, offset_of!(MdIoctl, md_type));
     let mut options = get_u32(arg, offset_of!(MdIoctl, md_options));
-    if kind != MD_MALLOC && kind != MD_SWAP && kind != MD_VNODE {
-        return Err(Errno::EOPNOTSUPP);
+    // `kern_mdattach_locked`: a type it knows; a preloaded disk is one
+    // the loader made, and none can be attached (`EDOM`, as there).
+    match kind {
+        MD_MALLOC | MD_SWAP | MD_VNODE | MD_NULL => {}
+        abi::md::MD_PRELOAD => return Err(Errno::EDOM),
+        _ => return Err(Errno::EINVAL),
     }
-    let sector_size = match get_u32(arg, offset_of!(MdIoctl, md_sectorsize)) {
+    let given_sector = get_u32(arg, offset_of!(MdIoctl, md_sectorsize));
+    let sector_size = match given_sector {
         0 => DEFAULT_SECTOR,
         n => n,
     };
-    let size =
-        u64::try_from(get_i64(arg, offset_of!(MdIoctl, md_mediasize))).map_err(|_| Errno::EDOM)?;
+    // No smaller than a sector (a negative size among them), whatever
+    // the type.
+    let size = get_i64(arg, offset_of!(MdIoctl, md_mediasize));
+    if sector_size > MAX_SECTOR || size < i64::from(sector_size) {
+        return Err(Errno::EINVAL);
+    }
+    let size = u64::try_from(size).map_err(|_| Errno::EINVAL)?;
     let (backing, file) = if kind == MD_VNODE {
-        // `kern_mdattach_locked`: no smaller than a sector.
-        if size < u64::from(sector_size) {
-            return Err(Errno::EINVAL);
-        }
         let (b, path, ident) = open_backing(s, arg, options)?;
         if !b.writer {
             options |= MD_READONLY;
@@ -267,12 +299,33 @@ fn attach(s: &Sleepable, arg: &mut [u8]) -> Result<(), Errno> {
         options &=
             MD_ASYNC | MD_CACHE | MD_FORCE | MD_VERIFY | MD_MUSTDEALLOC | MD_READONLY | MD_AUTOUNIT;
         (Some(b), Some((path, ident)))
+    } else if kind == MD_MALLOC {
+        // `mdcreate_malloc`.
+        if options & !(MD_AUTOUNIT | MD_COMPRESS | MD_RESERVE) != 0
+            || (given_sector != 0 && !given_sector.is_power_of_two())
+        {
+            return Err(Errno::EINVAL);
+        }
+        // Compression makes no sense with the space reserved.
+        if options & MD_RESERVE != 0 {
+            options &= !MD_COMPRESS;
+        }
+        options &= MD_COMPRESS | MD_FORCE | MD_RESERVE | MD_AUTOUNIT;
+        (None, None)
     } else {
-        if size == 0 || !size.is_multiple_of(u64::from(sector_size)) {
+        // `mdcreate_swap`, `mdcreate_null`: whole pages.
+        if !size.is_multiple_of(PAGE) {
             return Err(Errno::EDOM);
         }
+        options &= if kind == MD_SWAP {
+            MD_FORCE | MD_RESERVE | MD_AUTOUNIT
+        } else {
+            MD_AUTOUNIT
+        };
         (None, None)
     };
+    // `mdinit`: "truncating fractional last sector".
+    let size = size - size % u64::from(sector_size);
     let unit = if options & MD_AUTOUNIT != 0 {
         storage::alloc_unit(NAME)
     } else {
@@ -283,12 +336,12 @@ fn attach(s: &Sleepable, arg: &mut [u8]) -> Result<(), Errno> {
         u
     };
     let queue = Arc::new(Queue {
-        bios: SpinLock::new((Vec::new(), false)),
+        bios: SpinLock::new((Vec::new(), false, None)),
         wake: WaitQueue::new(),
     });
     let q = Arc::clone(&queue);
     if sched::spawn("md", sched::Priority::KERNEL, move |s| {
-        worker(s, &q, backing)
+        worker(s, &q, backing, kind == MD_NULL)
     })
     .is_err()
     {
@@ -393,6 +446,7 @@ pub(crate) fn info(disk: &Arc<Disk>) -> Option<Info> {
         kind: match u.kind {
             MD_SWAP => "swap",
             MD_VNODE => "vnode",
+            MD_NULL => "null",
             _ => "malloc",
         },
         file: u.file.clone(),
@@ -425,6 +479,44 @@ fn detach(s: &Sleepable, arg: &[u8]) -> Result<(), Errno> {
     storage::withdraw(s, &u.disk);
     u.queue.bios.lock().1 = true;
     u.queue.wake.wake_one();
+    Ok(())
+}
+
+/// `MDIOCRESIZE` (`kern_mdresize_locked`, `mdresize`): a new size, cut
+/// to whole sectors. Smaller needs `MD_FORCE`, on the disk or the
+/// request; a swap disk's is whole pages, and a malloc disk has none
+/// (`EOPNOTSUPP`).
+fn resize(arg: &[u8]) -> Result<(), Errno> {
+    let unit = get_u32(arg, offset_of!(MdIoctl, md_unit));
+    let options = get_u32(arg, offset_of!(MdIoctl, md_options));
+    if options & !(MD_FORCE | MD_RESERVE) != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let units = UNITS.lock();
+    let u = units.get(&unit).ok_or(Errno::ENOENT)?;
+    let sector = i64::from(u.disk.sector_size());
+    let size = get_i64(arg, offset_of!(MdIoctl, md_mediasize));
+    if size < sector {
+        return Err(Errno::EINVAL);
+    }
+    let size = u64::try_from(size - size % sector).map_err(|_| Errno::EINVAL)?;
+    if size < u.disk.bytes() && (u.options | options) & MD_FORCE == 0 {
+        return Err(Errno::EBUSY);
+    }
+    match u.kind {
+        MD_VNODE | MD_NULL => {}
+        MD_SWAP => {
+            if !size.is_multiple_of(PAGE) {
+                return Err(Errno::EDOM);
+            }
+            if size < u.disk.bytes() {
+                u.queue.bios.lock().2 = Some(size);
+                u.queue.wake.wake_one();
+            }
+        }
+        _ => return Err(Errno::EOPNOTSUPP),
+    }
+    storage::resize(&u.disk, size / u64::from(u.disk.sector_size()));
     Ok(())
 }
 
@@ -461,7 +553,7 @@ fn query(arg: &mut [u8]) -> Result<(), Errno> {
 
 impl CharDevice for Control {
     fn ioctl(&self, s: &Sleepable, req: u32, arg: &mut [u8]) -> Result<(), Errno> {
-        if !matches!(req, MDIOCATTACH | MDIOCDETACH | MDIOCQUERY) {
+        if !matches!(req, MDIOCATTACH | MDIOCDETACH | MDIOCQUERY | MDIOCRESIZE) {
             return Err(Errno::ENOTTY);
         }
         if arg.len() != size_of::<MdIoctl>() {
@@ -473,6 +565,7 @@ impl CharDevice for Control {
         match req {
             MDIOCATTACH => attach(s, arg),
             MDIOCDETACH => detach(s, arg),
+            MDIOCRESIZE => resize(arg),
             _ => query(arg),
         }
     }

@@ -51,7 +51,6 @@ lib/libc/c063/o_search_test:o_search_unpriv_flag2       # O_SEARCH on a director
 bin/cp/cp_test:sparse_leading_hole                      # holes: SEEK_HOLE and SEEK_DATA see none; not examined further
 bin/cp/cp_test:sparse_multiple_holes                    # holes: SEEK_HOLE and SEEK_DATA see none; not examined further
 bin/cp/cp_test:sparse_only_hole                         # holes: SEEK_HOLE and SEEK_DATA see none; not examined further
-bin/cp/cp_test:sparse_to_dev                            # holes: SEEK_HOLE and SEEK_DATA see none; not examined further
 bin/cp/cp_test:sparse_trailing_hole                     # holes: SEEK_HOLE and SEEK_DATA see none; not examined further
 bin/mv/mv_test:dir_to_file                              # rename over the other kind gives a different error; not examined further
 bin/mv/mv_test:file_to_dir                              # rename over the other kind gives a different error; not examined further
@@ -60,13 +59,9 @@ bin/pkill/pgrep-t_test:main                             # one subtest each; not 
 bin/pkill/pgrep-x_test:main                             # one subtest each; not examined further
 bin/pkill/pkill-x_test:main                             # one subtest each; not examined further
 bin/pkill/pkill-j_test:main                             # jails with addresses (jail ip4.addr): P7
-usr.bin/limits/limits_test:cputime_hard_flag            # RLIMIT_CPU is not enforced (no SIGXCPU)
-usr.bin/limits/limits_test:cputime_soft_flag            # RLIMIT_CPU is not enforced (no SIGXCPU)
 usr.bin/stat/stat_test:devname                          # output differs; not examined further
-usr.bin/stat/stat_test:h_flag                           # output differs; not examined further
 usr.bin/tail/tail_test:broken_pipe                      # output differs; not examined further
 usr.bin/tail/tail_test:longfile_r_enomem                # output differs; not examined further
-usr.bin/truncate/truncate_test:deallocate               # output differs; not examined further
 usr.bin/vmstat/vmstat_test:opt_s                        # vmstat reads counters libkvm finds through the kernel's symbols; not examined further
 sys/net/routing/test_routing_l3.py:TestIfOps::test_change_prefix_route_same_iface[inet6]  # passes: the IPv6 prefix route moves to the remaining address; FreeBSD's keeps the deleted one (the test marks it xfail)
 
@@ -77,11 +72,6 @@ sys/netinet/fibs_test:default_route_with_multiple_fibs_on_same_subnet_inet6 # ne
 sys/netinet/fibs_test:udp_dontroute              # needs tap(4), a P7 non-goal
 sys/netinet/fibs_test:udp_dontroute6             # needs tap(4), a P7 non-goal
 sys/netinet6/exthdr:exthdr # timing: its sniffer waits up to 90 s for each probe's RST
-sys/netinet6/test_ip6_output.py:TestIP6Output::test_output6_pktinfo[ipandif] # passes its checks, then hangs to the 300 s limit: its receiver, left blocked in recvmsg, is never reaped (cause not yet found), P7.5
-sys/netinet6/test_ip6_output.py:TestIP6Output::test_output6_pktinfo[nolocalip] # as test_output6_pktinfo[ipandif]
-sys/netinet6/test_ip6_output.py:TestIP6OutputNhopLL::test_output6_nhop_linklocal # as test_output6_pktinfo[ipandif]
-sys/netinet6/test_ip6_output.py:TestIP6OutputScope::test_output6_linklocal_scope[ll_differentif1] # as test_output6_pktinfo[ipandif]
-sys/netinet6/test_ip6_output.py:TestIP6OutputScope::test_output6_linklocal_scope[ll_differentif2] # as test_output6_pktinfo[ipandif]
 sys/netinet/so_reuseport_lb_test:basic_ipv4      # SO_REUSEPORT_LB groups (NETWORKING.md §14), P7.8
 sys/netinet/so_reuseport_lb_test:basic_ipv6      # SO_REUSEPORT_LB groups (NETWORKING.md §14), P7.8
 sys/netinet/so_reuseport_lb_test:connect_bound   # SO_REUSEPORT_LB groups (NETWORKING.md §14), P7.8
@@ -133,3 +123,29 @@ sbin/swapon/swapon_test:attach_dev_md_eli       # no GEOM_ELI class (`geli oneti
 sbin/swapon/swapon_test:attach_mdX_eli          # no GEOM_ELI class (`geli onetime`): GELI comes with M-Z (ROADMAP)
 sbin/swapon/swapon_test:attach_dev_mdX_eli      # no GEOM_ELI class (`geli onetime`): GELI comes with M-Z (ROADMAP)
 sys/vm/mlock_test:mlock__superpage_fault        # skipped: no superpage mappings of user memory (hw.pagesizes has the base page alone)
+
+# P11.6's run in bhyve (2026-12-03): what needs only a reason.
+lib/libkvm/kvm_geterr_test:kvm_geterr_positive_test_no_error # kvm_open of the live kernel (/dev/mem, a symbol table libkvm can read): none, by design
+lib/libkvm/kvm_read_test:kvm_read_positive_test_no_error     # kvm_open of the live kernel (/dev/mem, a symbol table libkvm can read): none, by design
+sbin/nvmecontrol/basic:admin_passthru # timing: its sibling fake_lib leaves an empty /lib/nvmecontrol/fake.so for a moment, which every nvmecontrol run at that moment fails to load
+sbin/nvmecontrol/basic:devlist        # timing: fake_lib's /lib/nvmecontrol/fake.so, as admin_passthru
+sbin/nvmecontrol/basic:identify       # timing: fake_lib's /lib/nvmecontrol/fake.so, as admin_passthru
+sbin/nvmecontrol/basic:io_passthru    # timing: fake_lib's /lib/nvmecontrol/fake.so, as admin_passthru
+sbin/nvmecontrol/basic:nsid           # timing: fake_lib's /lib/nvmecontrol/fake.so, as admin_passthru
+sbin/nvmecontrol/basic:reset          # the guest's disk is /dev/nvme0, so the case skips itself (a reset of a disk in use); the baseline's guest had no NVMe disk
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_add_4[dst_inside_24] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_add_4[dst_inside_30] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_add_4[dst_inside_31] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_add_4[dst_outside_30] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_add_4[dst_outside_32] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_add_6[dst_outside_128] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_del[ifa_addr=addr,ifa_local=addr-ip6_dst_outside_128] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_del[ifa_addr=addr,ifa_local=addr-ipv4_dst_inside_30] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_del[ifa_addr=addr,ifa_local=addr-ipv4_dst_outside_32] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_del[ifa_addr=addr-ip6_dst_outside_128] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_del[ifa_addr=addr-ipv4_dst_inside_30] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_del[ifa_addr=addr-ipv4_dst_outside_32] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_del[ifa_local=addr-ip6_dst_outside_128] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_del[ifa_local=addr-ipv4_dst_inside_30] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_del[ifa_local=addr-ipv4_dst_outside_32] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
+sys/netlink/test_rtnl_iface.py:TestRtNlIface::test_create_vlan_plain # a vlan(4) interface (not planned, ROADMAP P9)

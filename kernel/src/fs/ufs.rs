@@ -1811,6 +1811,31 @@ impl Node for UfsNode {
         }
     }
 
+    /// `vn_bmap_seekhole_locked`: block by block, one with no address is
+    /// a hole.
+    fn seek_extent(&self, s: &Sleepable, offset: u64, data: bool) -> Result<Option<u64>, Errno> {
+        let st = self.cell.lock(s);
+        if st.ip.kind() != ufs::Kind::Regular {
+            return Ok(None);
+        }
+        let size = st.ip.size;
+        let bsize = u64::from(self.fs.ufs.superblock().bsize);
+        let mut bn = offset / bsize;
+        while bn * bsize < size {
+            let addr = self.fs.ufs.bmap(s, &st.ip, bn).map_err(errno)?;
+            if (addr != 0) == data {
+                return Ok(Some((bn * bsize).max(offset)));
+            }
+            bn += 1;
+        }
+        // The end is a hole, and the only one left.
+        if data {
+            Err(Errno::ENXIO)
+        } else {
+            Ok(Some(size))
+        }
+    }
+
     fn get_extattr(&self, s: &Sleepable, ns: u8, name: &[u8]) -> Result<Vec<u8>, Errno> {
         let st = self.cell.lock(s);
         self.fs

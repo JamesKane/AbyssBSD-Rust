@@ -109,6 +109,7 @@ pub const NLM_F_CREATE: u16 = 0x400;
 pub const NLM_F_CAPPED: u16 = 0x100;
 pub const NLM_F_ACK_TLVS: u16 = 0x200;
 pub const NLMSGERR_ATTR_MSG: u16 = 1;
+pub const NLMSGERR_ATTR_COOKIE: u16 = 3;
 
 pub const RTM_NEWLINK: u16 = 16;
 pub const RTM_DELLINK: u16 = 17;
@@ -126,7 +127,12 @@ pub const IFLA_BROADCAST: u16 = 2;
 pub const IFLA_IFNAME: u16 = 3;
 pub const IFLA_MTU: u16 = 4;
 pub const IFLA_OPERSTATE: u16 = 16;
+pub const IFLA_LINKINFO: u16 = 18;
 pub const IFLA_IFALIAS: u16 = 20;
+/// In an acknowledgement's cookie: the index of the interface made.
+pub const IFLA_NEW_IFINDEX: u16 = 49;
+/// In `IFLA_LINKINFO`: the cloner's name ("lo", "vlan").
+pub const IFLA_INFO_KIND: u16 = 1;
 pub const IFLA_STATS64: u16 = 23;
 pub const IFLA_PROMISCUITY: u16 = 30;
 pub const IFLA_CARRIER: u16 = 33;
@@ -194,6 +200,7 @@ pub(crate) const CONSTANTS: &[ConstValue] = &[
     c("NLM_F_CAPPED", NLM_F_CAPPED as i64),
     c("NLM_F_ACK_TLVS", NLM_F_ACK_TLVS as i64),
     c("NLMSGERR_ATTR_MSG", NLMSGERR_ATTR_MSG as i64),
+    c("NLMSGERR_ATTR_COOKIE", NLMSGERR_ATTR_COOKIE as i64),
     c("NL_RTM_NEWLINK", RTM_NEWLINK as i64),
     c("NL_RTM_DELLINK", RTM_DELLINK as i64),
     c("NL_RTM_GETLINK", RTM_GETLINK as i64),
@@ -210,6 +217,9 @@ pub(crate) const CONSTANTS: &[ConstValue] = &[
     c("IFLA_MTU", IFLA_MTU as i64),
     c("IFLA_OPERSTATE", IFLA_OPERSTATE as i64),
     c("IFLA_IFALIAS", IFLA_IFALIAS as i64),
+    c("IFLA_LINKINFO", IFLA_LINKINFO as i64),
+    c("IFLA_NEW_IFINDEX", IFLA_NEW_IFINDEX as i64),
+    c("IFLA_INFO_KIND", IFLA_INFO_KIND as i64),
     c("IFLA_STATS64", IFLA_STATS64 as i64),
     c("IFLA_PROMISCUITY", IFLA_PROMISCUITY as i64),
     c("IFLA_CARRIER", IFLA_CARRIER as i64),

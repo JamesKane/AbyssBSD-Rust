@@ -413,7 +413,7 @@ FreeBSD's to `abyss-x86_64-bhyve-compare.txt`. For each of ADR-0016's four areas
 passes, and the command fails if an area is below 95%, or if a case FreeBSD passes in one of
 them fails on AbyssBSD without a line in `tests/kyua/known-failures.txt` (`<program>:<case>`, a
 tab, and the reason; a reason starting `timing:` leaves the case out of the comparison altogether,
-as its result depends on timing and says nothing). Such failures outside the four areas are reported but don't fail it, and
+as its result depends on timing and says nothing). A case FreeBSD passes that has no result here at all (its program's list of cases could not be read, or kyua died before it) counts as a failure with the result `absent`. Such failures outside the four areas are reported but don't fail it, and
 lines for cases that now pass are reported as stale. The parts of the suite whose subject AbyssBSD does not have (`tests/kyua/unsupported.txt`: a
 directory, program or case each, with the document that excludes it; COMPATIBILITY.md §5) are
 counted on a line of their own, and every other case goes into one more rate, "supported", which

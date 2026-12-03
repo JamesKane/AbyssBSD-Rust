@@ -459,6 +459,11 @@ fn supported(v: &Vnode, ty: Type) -> Result<(), Errno> {
     if ty == Type::Default && !v.is_dir() {
         return Err(Errno::EINVAL);
     }
+    // A device node has no extended attributes to keep one in
+    // (`ffs_getextattr` and `ffs_setextattr`: `VN_ISDEV`).
+    if matches!(v.kind(), Kind::CharDevice | Kind::BlockDevice) {
+        return Err(Errno::EOPNOTSUPP);
+    }
     Ok(())
 }
 

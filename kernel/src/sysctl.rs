@@ -596,9 +596,24 @@ pub(crate) fn init() {
                     ),
                 ],
             };
+            // `SYSCTL_ULONG(..., CTLFLAG_RW, ...)`: any value is taken.
             for &(v, d, a) in vals {
-                t.add_value(n, Number::Auto, v, d, read(a))
-                    .expect("net.local.*.*");
+                t.add_writable(
+                    n,
+                    Number::Auto,
+                    v,
+                    d,
+                    0,
+                    read(a),
+                    alloc::sync::Arc::new(move |b: &[u8]| {
+                        let v = u64::from_ne_bytes(
+                            b.try_into().map_err(|_| abi::errno::Errno::EINVAL)?,
+                        );
+                        a.store(v, Relaxed);
+                        Ok(())
+                    }),
+                )
+                .expect("net.local.*.*");
             }
         }
         t.add_value(
@@ -730,16 +745,52 @@ const FEATURES: &[(&str, &str)] = &[
         "POSIX P1003.1B realtime extensions",
     ),
     ("softupdates", "FFS soft-updates support"),
+    ("ufs_acl", "ACL support for UFS"),
     ("evdev", "Input event devices support"),
     ("evdev_support", "evdev support in legacy drivers"),
     ("vimage", "VIMAGE kernel virtualization"),
 ];
 
-/// Adds `kern.features`.
+/// Adds `kern.features`, and `kern.trap_enotcap`.
 pub(crate) fn features_init(s: &Sleepable) {
     with(s, |t| {
         let root = t.root();
         let k = t.child(root, "kern").expect("kern node");
+        t.add_writable(
+            k,
+            Number::Auto,
+            "trap_enotcap",
+            "Deliver SIGTRAP on ECAPMODE and ENOTCAPABLE",
+            0,
+            Value::U8(alloc::boxed::Box::new(|| {
+                u8::from(crate::capsicum::TRAP_ENOTCAP.load(core::sync::atomic::Ordering::Relaxed))
+            })),
+            sysctl::u8_writer(|v| {
+                crate::capsicum::TRAP_ENOTCAP.store(v != 0, core::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }),
+        )
+        .expect("kern.trap_enotcap");
+        // `sysctl_maxvnodes`: the reclaimer works to the new limit from
+        // its next pass.
+        t.add_writable(
+            k,
+            Number::Fixed(kern::MAXVNODES),
+            "maxvnodes",
+            "Target for maximum number of vnodes (legacy)",
+            0,
+            Value::Ulong(alloc::boxed::Box::new(|| crate::fs::max_vnodes() as u64)),
+            alloc::sync::Arc::new(|b: &[u8]| {
+                let v = u64::from_ne_bytes(b.try_into().map_err(|_| abi::errno::Errno::EINVAL)?);
+                let v = usize::try_from(v).map_err(|_| abi::errno::Errno::EINVAL)?;
+                if v == 0 {
+                    return Err(abi::errno::Errno::EINVAL);
+                }
+                crate::fs::MAX_VNODES_SET.store(v, core::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }),
+        )
+        .expect("kern.maxvnodes");
         let f = t
             .add_node(k, Number::Auto, "features", "Kernel Features")
             .expect("kern.features");

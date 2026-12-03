@@ -577,6 +577,22 @@ impl Vnode {
         }
     }
 
+    /// [`Node::seek_extent`], the file's dirty pages written first: what
+    /// was stored through a mapping has no block until then
+    /// (`vn_bmap_seekhole_locked`'s `vnode_pager_clean_sync`).
+    pub fn seek_extent(
+        &self,
+        s: &Sleepable,
+        offset: u64,
+        data: bool,
+    ) -> Result<Option<u64>, Errno> {
+        if let Some(o) = self.object(s) {
+            o.sync_waiting(s, 0, u64::MAX).map_err(|_| Errno::EIO)?;
+        }
+        let st = self.read(s);
+        st.live()?.node().seek_extent(s, offset, data)
+    }
+
     /// Writes a file's dirty pages, then its metadata (`fsync`).
     pub fn fsync(&self, s: &Sleepable) -> Result<(), Errno> {
         // The pages go with the vnode unlocked: a pager may lock it.

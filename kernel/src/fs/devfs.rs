@@ -605,7 +605,22 @@ pub(crate) fn add(
         )
     })?;
     forget_names(path);
+    notify(path, "CREATE");
     Some(ino)
+}
+
+/// Tells `devd` of a device node made or gone (kern_conf.c's `notify`:
+/// `!system=DEVFS subsystem=CDEV type=… cdev=name`), once the boot's
+/// attach pass is over.
+fn notify(path: &[u8], kind: &str) {
+    if bus::cold() {
+        return;
+    }
+    let name = path.strip_prefix(b"/").unwrap_or(path);
+    if let Ok(name) = core::str::from_utf8(name) {
+        let data = alloc::format!("cdev={name}");
+        bus::manager().notify("DEVFS", "CDEV", kind, Some(&data));
+    }
 }
 
 /// What a [`Cloner`] did with a name.
@@ -675,7 +690,14 @@ pub(crate) fn remove(s: &Sleepable, path: &[u8]) {
 /// for a driver that cannot wait where its device goes. Returns its
 /// inode.
 pub(crate) fn unlink(path: &[u8]) -> Option<u64> {
+    let dev = with(|r| {
+        let ino = r.lookup(path)?;
+        Some(matches!(r.nodes.get(&ino)?.what, What::Dev(_)))
+    });
     let ino = with(|r| r.remove(path))?;
+    if dev == Some(true) {
+        notify(path, "DESTROY");
+    }
     for m in mounts() {
         if let Some(v) = m.cached(ino) {
             vfs::cache::purge(&v);

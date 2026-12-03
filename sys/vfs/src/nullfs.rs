@@ -249,6 +249,10 @@ impl Node for NullNode {
         self.lower.read(s).live()?.node().get_extattr(s, ns, name)
     }
 
+    fn seek_extent(&self, s: &Sleepable, offset: u64, data: bool) -> Result<Option<u64>, Errno> {
+        self.lower.seek_extent(s, offset, data)
+    }
+
     fn set_extattr(
         &mut self,
         s: &Sleepable,

@@ -116,6 +116,10 @@ fn file_object(
         need = need.with(abi::capsicum::CAP_MMAP_X);
     }
     let f = super::io::current_file(s, fd, &need)?;
+    // `path_fileops` has no `fo_mmap`.
+    if f.is_path() {
+        return Err(Errno::ENODEV);
+    }
     if let FileKind::Shm(m) = f.kind() {
         let (object, max, writecnt) = m.mmap(s, f.flags(), flags, prot)?;
         // Offsets are `off_t`s (`shm_mmap`).

@@ -389,6 +389,18 @@ fn syncer(s: &Sleepable) {
 /// `desiredvnodes`: one per 32 KiB of memory, one more per 32 KiB of the
 /// first 1.5 GiB, plus room for processes.
 pub(crate) fn max_vnodes() -> usize {
+    match MAX_VNODES_SET.load(core::sync::atomic::Ordering::Relaxed) {
+        0 => default_max_vnodes(),
+        n => n,
+    }
+}
+
+/// What `sysctl kern.maxvnodes=N` set (`sysctl_maxvnodes`); 0 while it is
+/// the size computed at boot.
+pub(crate) static MAX_VNODES_SET: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
+fn default_max_vnodes() -> usize {
     let kib = crate::mm::phys_stats().managed * (addr::PAGE_SIZE / 1024);
     let n = kib / 32 + kib.min(98_304 * 16) / 32;
     usize::try_from(n).unwrap_or(usize::MAX).max(4096) + 1024

@@ -925,8 +925,9 @@ fn select_route(n: &Net, st: &State, ip6: &Ip6, o: &Opts6) -> Result<Path6, Errn
         return Ok(Some((o.zone, o.zone, dst, 0)));
     }
     // `IPV6_NEXTHOP`: an on-link next hop.
-    let target = o.nexthop.unwrap_or(dst);
-    let Some(r) = n.route6(o.fib, &target, o.zone) else {
+    let hop = o.nexthop.as_ref().map(crate::raw6::nexthop_zone);
+    let (target, zone) = hop.unwrap_or((dst, o.zone));
+    let Some(r) = n.route6(o.fib, &target, zone) else {
         st.ip6stat.inc(ip6s::NOROUTE);
         return Err(Errno::EHOSTUNREACH);
     };
@@ -947,8 +948,8 @@ fn select_route(n: &Net, st: &State, ip6: &Ip6, o: &Opts6) -> Result<Path6, Errn
     if r.flags & rtf::REJECT != 0 {
         return Err(Errno::EHOSTUNREACH);
     }
-    let nexthop = match (o.nexthop, r.gateway) {
-        (Some(nh), _) => nh,
+    let nexthop = match (hop, r.gateway) {
+        (Some((nh, _)), _) => nh,
         (None, Gateway::Addr(g)) if r.flags & rtf::GATEWAY != 0 => g,
         _ => dst,
     };

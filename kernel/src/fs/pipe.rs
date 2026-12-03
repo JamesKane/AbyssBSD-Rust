@@ -644,6 +644,22 @@ impl Filter for PipeWrite {
 
 impl Drop for End {
     fn drop(&mut self) {
+        self.shut();
+    }
+}
+
+impl End {
+    /// A FIFO's side opened again after its last holder left
+    /// (`fifo_open` clears `PIPE_EOF`): the pipe, and what it holds, go
+    /// on.
+    pub(crate) fn reopen(&self) {
+        self.rx().reader_gone.store(false, Ordering::Release);
+        self.tx().writer_gone.store(false, Ordering::Release);
+    }
+
+    /// This end is closed (`pipeclose`), or a FIFO's side has no one left
+    /// (`fifo_close` sets `PIPE_EOF`), which [`Self::reopen`] undoes.
+    pub(crate) fn shut(&self) {
         let (rx, tx) = (self.rx(), self.tx());
         // `pipeclose`: this end's watchers look once more while it is still
         // there (a writer's knote keeps the room it last saw).

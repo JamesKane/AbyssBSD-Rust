@@ -87,7 +87,8 @@ fn nl_of(f: &File) -> Result<&NetlinkFile, Errno> {
 
 /// `bind(s, sockaddr_nl, len)`.
 pub(super) fn bind(f: &File, sa: &[u8]) -> SysResult {
-    nl_of(f)?.nl.bind(sa)?;
+    let pid = crate::proc::Process::current().map_or(0, |p| p.pid().cast_unsigned());
+    nl_of(f)?.nl.bind(sa, pid)?;
     Ok(0)
 }
 
@@ -100,7 +101,8 @@ pub(super) fn connect(f: &File, sa: &[u8]) -> SysResult {
     if sa[4..8] != [0; 4] {
         return Err(Errno::ECONNREFUSED);
     }
-    let _ = nl;
+    let pid = crate::proc::Process::current().map_or(0, |p| p.pid().cast_unsigned());
+    nl.nl.autobind(pid)?;
     Ok(0)
 }
 
@@ -118,7 +120,8 @@ pub(super) fn getsockopt(f: &File, level: i32, name: i32) -> Result<Vec<u8>, Err
     nl_of(f)?.nl.getopt(level, name)
 }
 
-/// `sendto` and `sendmsg`: the requests, answered at once. The
+/// `sendto` and `sendmsg`: the requests, answered as the receive buffer
+/// has room. The
 /// destination, if named, must be the kernel.
 pub(super) fn sendit(
     s: &Sleepable,
@@ -127,15 +130,17 @@ pub(super) fn sendit(
     uio: &mut UserIo,
     flags: i32,
 ) -> SysResult {
-    let _ = flags;
+    let nonblock = f.flags() & O_NONBLOCK != 0
+        || flags & (abi::socket::MSG_DONTWAIT | abi::socket::MSG_NBIO) != 0;
     let ktr = crate::ktrace::genio_start(uio);
-    let r = nl_of(f).and_then(|n| n.write(uio));
+    let r = nl_of(f).and_then(|n| n.write(s, uio, nonblock));
     crate::ktrace::genio(s, sock_fd, true, ktr, &r);
     r.map(|n| n as u64)
 }
 
-/// `recvfrom` and `recvmsg`: the count, name length, control length (no
-/// control: `NETLINK_MSG_INFO` is not carried), and flags.
+/// `recvfrom` and `recvmsg`: the count, name length, control length
+/// (`NETLINK_MSG_INFO`'s message, if the socket has it on and the caller
+/// gave room), and flags.
 pub(super) fn recvit(
     s: &Sleepable,
     f: &File,
@@ -143,6 +148,7 @@ pub(super) fn recvit(
     uio: &mut UserIo,
     flags: i32,
     name: Option<(u64, u32)>,
+    control: Option<(u64, u32)>,
 ) -> Result<(usize, u32, u32, i32), Errno> {
     let nl = nl_of(f)?;
     let nonblock = f.flags() & O_NONBLOCK != 0;
@@ -165,5 +171,16 @@ pub(super) fn recvit(
         uaccess::copy_out(addr, &sa[..k])?;
         namelen = u32::try_from(k).unwrap_or(0);
     }
-    Ok((n, namelen, 0, flags | rflags))
+    let (mut ctllen, mut rflags) = (0, rflags);
+    if let Some((addr, len)) = control
+        && let Some(m) = nl.nl.control()
+    {
+        if (len as usize) < m.len() {
+            rflags |= abi::socket::MSG_CTRUNC;
+        } else {
+            uaccess::copy_out(addr, &m)?;
+            ctllen = u32::try_from(m.len()).unwrap_or(0);
+        }
+    }
+    Ok((n, namelen, ctllen, flags | rflags))
 }

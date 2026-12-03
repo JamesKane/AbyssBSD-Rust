@@ -34,9 +34,14 @@ pub(crate) fn in_capability_mode() -> bool {
     Process::with_current(Process::in_capability_mode).unwrap_or(false)
 }
 
+/// `kern.trap_enotcap`: every process is sent `SIGTRAP` for a capability
+/// error, as if it had asked (`trap_enotcap`).
+pub(crate) static TRAP_ENOTCAP: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
 /// A system call `number` ended with `e`: a capability error in
-/// capability mode raises `SIGTRAP` if the process asked for it
-/// (`syscallret`'s `TRAP_CAP`; `kern.trap_enotcap` is 0).
+/// capability mode raises `SIGTRAP` if the process asked for it or
+/// `kern.trap_enotcap` is set (`syscallret`'s `TRAP_CAP`).
 pub(crate) fn syscall_failed(number: u64, e: Errno) {
     if e != Errno::ECAPMODE && e != Errno::ENOTCAPABLE {
         return;
@@ -45,7 +50,8 @@ pub(crate) fn syscall_failed(number: u64, e: Errno) {
         return;
     };
     let p = t.process();
-    let trap = p.flag2.load(core::sync::atomic::Ordering::Relaxed) & crate::proc::p2::TRAPCAP != 0;
+    let trap = TRAP_ENOTCAP.load(core::sync::atomic::Ordering::Relaxed)
+        || p.flag2.load(core::sync::atomic::Ordering::Relaxed) & crate::proc::p2::TRAPCAP != 0;
     if !trap || !p.in_capability_mode() {
         return;
     }

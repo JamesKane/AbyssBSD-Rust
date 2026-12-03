@@ -429,15 +429,19 @@ impl FdTable {
         Ok((t, pairs))
     }
 
-    /// Takes out the close-on-exec descriptors (`execve`).
+    /// Takes out the close-on-exec descriptors (`execve`,
+    /// `fdcloseexec`); those that stay are no longer close-on-fork (the
+    /// flag does not outlive an `exec`: Austin Group issue 1851).
     pub(crate) fn exec(&mut self) -> Vec<Slot> {
         let mut out = Vec::new();
         for i in 0..self.slots.len() {
-            if self.slots[i].as_ref().is_some_and(|s| s.flags.cloexec)
-                && let Some(s) = self.slots[i].take()
-            {
-                out.push(s);
-                self.closing(i);
+            if self.slots[i].as_ref().is_some_and(|s| s.flags.cloexec) {
+                if let Some(s) = self.slots[i].take() {
+                    out.push(s);
+                    self.closing(i);
+                }
+            } else if let Some(s) = self.slots[i].as_mut() {
+                s.flags.clofork = false;
             }
         }
         self.trim();

@@ -253,6 +253,8 @@ pub const P_HADTHREADS: i64 = 0x0000_0080;
 pub const P_WEXIT: i64 = 0x0000_2000;
 pub const P_EXEC: i64 = 0x0000_4000;
 pub const P_INMEM: i64 = 0x1000_0000;
+/// Not to be killed when memory runs out (`protect(1)`).
+pub const P_PROTECTED: i64 = 0x0010_0000;
 
 /// `ki_kiflag`.
 pub const KI_CTTY: i64 = 0x1;
@@ -322,6 +324,7 @@ pub(crate) const CONSTANTS: &[ConstValue] = &[
     c("P_WEXIT", "sys/proc.h", P_WEXIT),
     c("P_EXEC", "sys/proc.h", P_EXEC),
     c("P_INMEM", "sys/proc.h", P_INMEM),
+    c("P_PROTECTED", "sys/proc.h", P_PROTECTED),
     c("KI_CTTY", "sys/user.h", KI_CTTY),
     c("KI_SLEADER", "sys/user.h", KI_SLEADER),
     c("KERN_PROC_ALL", "sys/sysctl.h", select::ALL as i64),

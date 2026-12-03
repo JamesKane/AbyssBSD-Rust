@@ -535,6 +535,12 @@ fn scan(
             match crate::signal::sleep(s, &k.wait, || kq.pending() > 0, left) {
                 Ok(Woke::Done) => continue,
                 Ok(Woke::TimedOut) => return Ok(0),
+                // A signal's `EVFILT_SIGNAL` note is posted before the
+                // signal interrupts the sleep (`tdsendsignal`'s
+                // `KNOTE_LOCKED` wakes the scan, which leaves `msleep`
+                // with 0): the event is reported, and the handler runs
+                // on the way out.
+                Err(Errno::EINTR | Errno::ERESTART) if kq.pending() > 0 => continue,
                 // Never restarted after a signal.
                 Err(Errno::ERESTART) => return Err(Errno::EINTR),
                 Err(e) => return Err(e),

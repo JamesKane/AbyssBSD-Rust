@@ -2349,6 +2349,16 @@ impl Object {
         Ok(Found::Absent)
     }
 
+    /// The first index in `from..end` whose page this object itself holds
+    /// (in memory or on the swap device), or with `held` false the first
+    /// it does not: what `swap_pager_seek_data` and `swap_pager_seek_hole`
+    /// tell a memory file system of its file's holes.
+    #[must_use]
+    pub fn next_held(&self, from: PageIndex, end: PageIndex, held: bool) -> Option<PageIndex> {
+        let inner = self.inner.lock();
+        (from..end).find(|i| (inner.pages.get(i).is_some() || inner.is_swapped(*i)) == held)
+    }
+
     /// Page `index` along the chain if some object already holds it: no
     /// filling, no allocating (for prefaulting).
     #[must_use]

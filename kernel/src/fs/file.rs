@@ -101,6 +101,9 @@ pub(crate) struct VnodeFile {
     writer: bool,
     /// Opened with `FWRITE`, for the close's note.
     write: bool,
+    /// An `O_PATH` open's `FKQALLOWED`: whoever opened it could have read
+    /// it, so kqueue filters may be put on it (`vn_open_vnode`).
+    kq_allowed: bool,
 }
 
 impl VnodeFile {
@@ -153,6 +156,7 @@ impl VnodeFile {
             device,
             writer,
             write: true,
+            kq_allowed: true,
         }
         .opened_for(write))
     }
@@ -162,8 +166,9 @@ impl VnodeFile {
         self
     }
 
-    /// `v` as `O_PATH` opens it: a name only.
-    pub(crate) fn path_only(v: &Arc<Vnode>) -> Self {
+    /// `v` as `O_PATH` opens it: a name only. `readable` is whether the
+    /// opener may read it (`FKQALLOWED`; never for a FIFO or a socket).
+    pub(crate) fn path_only(v: &Arc<Vnode>, readable: bool) -> Self {
         // `vn_open_vnode` reports an `O_PATH` open too.
         vfs::inotify::event(v, abi::inotify::IN_OPEN);
         Self {
@@ -171,7 +176,13 @@ impl VnodeFile {
             device: None,
             writer: false,
             write: false,
+            kq_allowed: readable && !matches!(v.kind(), Kind::Fifo | Kind::Socket),
         }
+    }
+
+    /// Whether kqueue filters may be put on it (`vn_kqfilter_opath`).
+    pub(crate) fn kq_allowed(&self) -> bool {
+        self.kq_allowed
     }
 }
 
@@ -375,6 +386,13 @@ impl File {
         self.flags.load(Ordering::Relaxed)
     }
 
+    /// Whether it was opened `O_PATH` (FreeBSD's `path_fileops`): a name
+    /// for the `*at` calls, `fstat`, `fchdir` and `fexecve`, and nothing
+    /// that reads, writes or changes the file.
+    pub(crate) fn is_path(&self) -> bool {
+        self.flags() & abi::fcntl::O_PATH != 0
+    }
+
     /// Replaces the status flags in `mask` with `bits`.
     pub(crate) fn set_flags(&self, mask: u32, bits: u32) {
         // Relaxed: the flags are independent bits, read without ordering.
@@ -515,7 +533,7 @@ impl File {
             FileKind::Process(_) | FileKind::Jail(_) => Err(Errno::EOPNOTSUPP),
             FileKind::Socket(so) => so.write(s, uio, self.nonblock()),
             FileKind::Inet(so) => so.write(s, uio, self.nonblock()),
-            FileKind::Netlink(nl) => nl.write(uio),
+            FileKind::Netlink(nl) => nl.write(s, uio, self.nonblock()),
             FileKind::Fifo(f) => f.write(s, uio, self.nonblock()),
             FileKind::Shm(m) => {
                 let mut off = self.offset.lock(s);
@@ -603,10 +621,12 @@ impl File {
         let FileKind::Vnode(f) = &self.kind else {
             return Err(Errno::ESPIPE);
         };
+        // `path_fileops` is not `DFLAG_SEEKABLE`.
+        if self.is_path() {
+            return Err(Errno::ESPIPE);
+        }
         let mut off = self.offset.lock(s);
         if whence == SEEK_DATA || whence == SEEK_HOLE {
-            // No file system reports holes yet: a file is all data, and its
-            // end is its only hole (FreeBSD's answer without hole support).
             if f.vnode.kind() != Kind::Regular {
                 return Err(Errno::EINVAL);
             }
@@ -615,7 +635,14 @@ impl File {
             if at >= size {
                 return Err(Errno::ENXIO);
             }
-            let to = if whence == SEEK_DATA { at } else { size };
+            let data = whence == SEEK_DATA;
+            // A file system that keeps no holes: the file is all data,
+            // and its end is its only hole (`vop_stdioctl`'s answer).
+            let to = match f.vnode.vnode().seek_extent(s, at, data)? {
+                Some(to) => to,
+                None if data => at,
+                None => size,
+            };
             *off = to;
             return i64::try_from(to).map_err(|_| Errno::EOVERFLOW);
         }
@@ -678,6 +705,8 @@ impl File {
     pub(crate) fn poll(&self, s: &Sleepable, events: i16, w: Option<&Arc<dyn event::Wake>>) -> i16 {
         use abi::event::{POLLHUP, POLLIN, POLLOUT, POLLRDNORM, POLLSTANDARD, POLLWRNORM};
         match &self.kind {
+            // `path_poll`.
+            FileKind::Vnode(_) if self.is_path() => abi::event::POLLNVAL,
             FileKind::Vnode(f) => match &f.device {
                 // `dead_poll`: the descriptor is gone.
                 Some(_) if f.dead() => {
@@ -906,10 +935,18 @@ impl File {
                 _ => drm::sync_file::ioctl(f, s, req, arg),
             },
             FileKind::Fifo(f) => match req {
+                // `pipe_ioctl`: nothing to read through an end not open
+                // for reading.
                 FIONREAD => {
-                    put(arg, f.readable(s));
+                    let n = if self.flags() & FREAD != 0 {
+                        f.readable(s)
+                    } else {
+                        0
+                    };
+                    put(arg, n);
                     Ok(0)
                 }
+                FIONBIO | FIOASYNC => Ok(0),
                 _ => Err(Errno::ENOTTY),
             },
             FileKind::Pipe(p) => match req {

@@ -82,6 +82,8 @@ pub mod kern {
     pub const OSREV: i32 = 3;
     /// `kern.version` (string).
     pub const VERSION: i32 = 4;
+    /// `kern.maxvnodes` (u_long).
+    pub const MAXVNODES: i32 = 5;
     /// `kern.maxfiles` (int).
     pub const MAXFILES: i32 = 7;
     /// `kern.maxfilesperproc` (int).
@@ -263,6 +265,7 @@ pub const CONSTANTS: &[ConstValue] = &[
     c("KERN_OSREV", kern::OSREV as i64),
     c("KERN_FILE", kern::FILE as i64),
     c("KERN_VERSION", kern::VERSION as i64),
+    c("KERN_MAXVNODES", kern::MAXVNODES as i64),
     c("KERN_MAXFILES", kern::MAXFILES as i64),
     c("KERN_MAXFILESPERPROC", kern::MAXFILESPERPROC as i64),
     c("KERN_MAXPROCPERUID", kern::MAXPROCPERUID as i64),

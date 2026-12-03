@@ -290,6 +290,14 @@ fn fill_process(s: &Sleepable, p: &Process, k: &mut KinfoProc) {
     k.ki_numthreads = i32::try_from(p.thread_count()).unwrap_or(i32::MAX);
     (k.ki_reaper, k.ki_reapsubtree) = crate::proc::reaper_of(p.pid());
     k.ki_flag = P_INMEM;
+    {
+        use crate::proc::p2;
+        let f2 = p.flag2.load(core::sync::atomic::Ordering::Relaxed);
+        if f2 & p2::PROTECTED != 0 {
+            k.ki_flag |= abi::kinfo::P_PROTECTED;
+        }
+        k.ki_flag2 = (f2 & !p2::PROTECTED).cast_signed();
+    }
     k.ki_sflag = PS_INMEM;
     {
         let c = p.cred();

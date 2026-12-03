@@ -289,6 +289,11 @@ pub(super) fn linkat(
         flag & AT_EMPTY_PATH != 0,
         &crate::capsicum::rights::LINKAT_SOURCE,
     )?;
+    // `kern_linkat`: a link to an open file by its descriptor alone is
+    // what `fhopen` is, and needs its privilege (`NIRES_EMPTYPATH`).
+    if flag & AT_EMPTY_PATH != 0 && from.is_empty() {
+        crate::fs::priv_check(crate::cred::Priv::VfsFhopen)?;
+    }
     user_path!(to = path2);
     let t = crate::fs::parent_of(
         s,
@@ -337,6 +342,10 @@ fn check_flags(flag: u64) -> Result<u32, Errno> {
 /// The vnode open on `fd`, with the rights in `need`.
 fn fd_vnode(s: &Sleepable, fd: u64, need: &abi::capsicum::CapRights) -> Result<Arc<Vnode>, Errno> {
     let f = super::io::current_file(s, fd, need)?;
+    // `getvnode`: not an `O_PATH` file, whose operations change nothing.
+    if f.is_path() {
+        return Err(Errno::EBADF);
+    }
     f.vnode().cloned().ok_or(Errno::EINVAL)
 }
 
@@ -964,9 +973,34 @@ fn mount_opts(s: &Sleepable, opts: &[MountOption], flags: u64) -> SysResult {
     let m = match fstype {
         b"tmpfs" => {
             let a = covered.attr(s)?;
-            let mode = num(b"mode", u32::from(a.mode))?;
+            // `tmpfs_mount`: "%ho" for the mode, "%d" for the owner.
+            let mode = match get(b"mode") {
+                None => u32::from(a.mode),
+                Some(v) => core::str::from_utf8(v)
+                    .ok()
+                    .and_then(|t| u32::from_str_radix(t, 8).ok())
+                    .ok_or(Errno::EINVAL)?,
+            };
             let uid = num(b"uid", a.uid)?;
             let gid = num(b"gid", a.gid)?;
+            // `vfs_getopt_size`: a number, then `k`, `m`, `g` or `t`; one
+            // it cannot take (a negative one, say) is no limit, as none is
+            // (`tmpfs_mount` sets `size_max` to 0).
+            let size = get(b"size")
+                .and_then(|v| core::str::from_utf8(v).ok())
+                .and_then(|t| {
+                    let digits = t.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+                    let shift = match &t[digits.len()..] {
+                        "" => 0,
+                        "k" | "K" => 10,
+                        "m" | "M" => 20,
+                        "g" | "G" => 30,
+                        "t" | "T" => 40,
+                        _ => return None,
+                    };
+                    digits.parse::<u64>().ok()?.checked_mul(1 << shift)
+                })
+                .unwrap_or(0);
             vfs::Mount::new(
                 vfs::MountInfo {
                     type_name: "tmpfs",
@@ -974,11 +1008,12 @@ fn mount_opts(s: &Sleepable, opts: &[MountOption], flags: u64) -> SysResult {
                     from: b"tmpfs".to_vec(),
                     io_size: 4096,
                 },
-                Box::new(vfs::tmpfs::TmpFs::new(
+                Box::new(vfs::tmpfs::TmpFs::with_size(
                     u16::try_from(mode & 0o7777).unwrap_or(0o755),
                     uid,
                     gid,
                     crate::mm::space::page_ops(),
+                    size,
                 )),
             )
         }
