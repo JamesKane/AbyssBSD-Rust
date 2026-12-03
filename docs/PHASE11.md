@@ -415,8 +415,7 @@ After P11.3-P11.5, which all change what is measured.
 - Bhyve, first runs (`adb9dc3f`, three runs each): every component of `p2` to `p7` within the
   bound except `sendfile` (1.291, from P11.5's copy) and `dma` (1.194, from P11.5's heap buffers
   of several ranges).
-- `dma.map`: fixed (`171f7120`), 10.4 ns against stock's about 10.6. `p3` as a whole is not yet
-  run again.
+- `dma.map`: fixed (`171f7120`). `p3` at `0f8dfeb8`: every component passes, `dma` 0.941.
 - `sendfile`: file pages are lent again, reached by address and each under a hold of its own
   (`171f7120`; [UNSAFE-REVIEW.md](UNSAFE-REVIEW.md), the eighth review). Kernel TLS stayed at
   1.47: each record's two heap blocks of over 16 KiB were mapped and unmapped, which they have
