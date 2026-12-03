@@ -142,7 +142,9 @@ pub(crate) fn status_line(sid: Option<i32>, pgrp: i32, at_column0: bool) -> Vec<
     };
     let pct =
         (u64::from(pctcpu) * 10_000 + crate::statclock::FSCALE / 2) >> crate::statclock::FSHIFT;
-    let s = crate::kinfo::sleepable();
+    // SAFETY: called only by `Tty::info`, in thread context with no spin
+    // lock held (see there); the token stays a local.
+    let s = unsafe { crate::kinfo::sleepable() };
     let rss_kb = if p.is_zombie() {
         0
     } else {

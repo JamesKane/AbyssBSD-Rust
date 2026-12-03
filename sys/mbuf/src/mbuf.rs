@@ -362,10 +362,12 @@ impl Mbuf {
     /// and keeps what it says it wrote: a copy-in straight into the
     /// buffer, without clearing it first. Returns that count.
     ///
-    /// The bytes `f` is given are not initialized (the copy-in path would
-    /// pay for clearing a cluster it then overwrites), so `f` must write
-    /// every byte it counts and must not read the slice: a count over what
-    /// it wrote leaves old heap contents in the data.
+    /// The bytes `f` is given are not cleared (the copy-in path would pay
+    /// for clearing a cluster it then overwrites): they hold whatever the
+    /// storage held before, so `f` should write every byte it counts. A
+    /// count over what it wrote leaves old heap contents in the data,
+    /// which is a defect of `f` but defined: the bytes are initialized
+    /// ([`hal::mem::freeze`]).
     ///
     /// # Errors
     ///
@@ -384,9 +386,14 @@ impl Mbuf {
         let n = self.0.as_ptr();
         // SAFETY: we own the node. `room` bytes after the data lie in this
         // mbuf's storage, which is writable (`trailing_space` is 0
-        // otherwise) and seen by no one else. `f` only writes them; the
-        // length grows only by what it says it wrote.
-        let b = unsafe { core::slice::from_raw_parts_mut((*n).data.add((*n).len as usize), room) };
+        // otherwise) and seen by no one else: `freeze` may be told they
+        // were written, and from then on they are initialized bytes that
+        // a slice may cover, whatever `f` does with them.
+        let b = unsafe {
+            let at = (*n).data.add((*n).len as usize);
+            hal::mem::freeze(at, room);
+            core::slice::from_raw_parts_mut(at, room)
+        };
         let got = f(b)?.min(room);
         // SAFETY: as above.
         #[allow(clippy::cast_possible_truncation, reason = "at most a cluster")]
@@ -421,20 +428,24 @@ impl Mbuf {
     /// Extends its data `n` bytes at the front into its leading space,
     /// returning them; `None` if there is not that much.
     ///
-    /// The bytes are not initialized (clearing them would cost every
-    /// header of every packet sent): the caller must write all `n` before
-    /// it reads them or the mbuf goes on, or old heap contents go out as
-    /// the header.
+    /// The bytes are not cleared (that would cost every header of every
+    /// packet sent): they hold whatever the storage held before, and the
+    /// caller should write all `n` before the mbuf goes on, or old heap
+    /// contents go out as the header. That would be the caller's defect,
+    /// but defined: the bytes are initialized ([`hal::mem::freeze`]).
     pub fn prepend(&mut self, n: usize) -> Option<&mut [u8]> {
         if n > self.leading_space() {
             return None;
         }
         let p = self.0.as_ptr();
         // SAFETY: we own the node; the bytes are within its writable
-        // storage, per the check.
+        // storage, per the check, and seen by no one else, so `freeze`
+        // may be told they were written; the data then covers only
+        // initialized bytes.
         #[allow(clippy::cast_possible_truncation, reason = "at most its storage")]
         unsafe {
             (*p).data = (*p).data.sub(n);
+            hal::mem::freeze((*p).data, n);
             (*p).len += n as u32;
             Some(core::slice::from_raw_parts_mut((*p).data, n))
         }

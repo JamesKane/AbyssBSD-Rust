@@ -40,12 +40,13 @@ use crate::header::{CMD_INTX_DISABLE, COMMAND};
 
 /// What message-signalled interrupts need from the platform.
 ///
-/// The trait is safe, but the table writes of this module trust it:
-/// [`MsiPlatform::map`] must return only the address of a live, writable
-/// mapping of the `len` bytes asked for, which stays until
-/// [`MsiPlatform::unmap`]. An implementation that returns anything else
-/// has the domain write to memory that is not the table.
-pub trait MsiPlatform: Sync {
+/// # Safety
+/// The table writes of this module go to the address an implementation
+/// returns, with no check: [`MsiPlatform::map`] must return only the
+/// address of a live, writable mapping of the `len` bytes of device
+/// memory at `pa` it was asked for, which stays mapped until
+/// [`MsiPlatform::unmap`] is called for it.
+pub unsafe trait MsiPlatform: Sync {
     /// A message from function `from` that interrupts `cpu`: (address,
     /// data, the root id dispatch will see), with the root allocated. (On
     /// arm64 the ITS translates by the sender, so the message depends on
@@ -118,6 +119,13 @@ pub static PCI_MSI: MsiDomain = MsiDomain {
     sources: SpinLock::new(Vec::new()),
 };
 
+/// What keeps a mapped MSI-X table from being unmapped under a write to
+/// it: every function that copies an input out of the domain's lock and
+/// then writes its table entry does both inside one section, and
+/// [`MsiDomain::remove`] waits for the sections that began before it took
+/// the inputs out, then unmaps.
+static TABLES: epoch::Epoch = epoch::Epoch::new("pci-msi");
+
 impl core::fmt::Debug for MsiDomain {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("MsiDomain").finish_non_exhaustive()
@@ -153,10 +161,13 @@ impl Source {
         match self {
             Self::MsiX { table, entry, .. } => {
                 // SAFETY: the table was mapped for its entries by
-                // `enable_msix` (trusting `MsiPlatform::map`, see the
-                // trait), and the entry is ours; the mapping stays until
-                // `MsiDomain::remove`, whose caller keeps it from running
-                // while an input of the table is in use (see there).
+                // `enable_msix` (a live mapping, by the contract of
+                // `MsiPlatform`), and the entry is ours. The caller got
+                // this source from the domain inside a `TABLES` section
+                // it is still in, and `MsiDomain::remove` unmaps a table
+                // only after every such section has ended (or the caller
+                // is `enable_msix`, before it gives the input to the
+                // domain).
                 unsafe {
                     entry_ptr(table, entry, 0).write_volatile(addr as u32);
                     entry_ptr(table, entry, 1).write_volatile((addr >> 32) as u32);
@@ -238,12 +249,10 @@ impl MsiDomain {
     /// Forgets inputs (after their handlers are removed), unmapping an
     /// MSI-X table once its last entry goes.
     ///
-    /// The caller must have disconnected every input in `hws` and waited
-    /// for its handlers to go first (detach does), and nothing may mask,
-    /// unmask or connect one of them at the same time: those copy the
-    /// input out of the lock before they write its table entry, so a
-    /// removal in between would have them write to an unmapped address.
-    /// Nothing here checks it.
+    /// A mask, unmask, connect or disconnect of one of the inputs on
+    /// another CPU that found it before this took it out finishes its
+    /// table write first: the unmapping waits for it (`TABLES`). Call it
+    /// from a thread, outside any interrupt handler.
     pub fn remove(&self, hws: &[u32]) {
         let mut v = self.sources.lock();
         let mut tables = Vec::new();
@@ -270,6 +279,14 @@ impl MsiDomain {
             })
             .collect();
         drop(v);
+        if unused.is_empty() {
+            return;
+        }
+        // Whoever copied one of these inputs out before the lock was
+        // dropped is in a section that began before now. The wait is a
+        // spin on sections other CPUs are in: `remove` is for thread
+        // context with no spin lock held and preemption on (a detach).
+        TABLES.synchronize(&mut || hal::spin_hint());
         if let Some(p) = PLATFORM.get() {
             for (va, len) in unused {
                 p.unmap(va, len);
@@ -288,6 +305,7 @@ impl IrqDomain for MsiDomain {
     }
 
     fn connect(&self, hw: u32, _: Trigger, _: Polarity, cpu: CpuId) -> Result<u32, IrqError> {
+        let _table = TABLES.enter();
         let Input {
             source: src,
             window,
@@ -311,6 +329,7 @@ impl IrqDomain for MsiDomain {
     }
 
     fn disconnect(&self, hw: u32, cpu: CpuId, root: u32) {
+        let _table = TABLES.enter();
         let Some(src) = self.source(hw) else {
             return;
         };
@@ -322,12 +341,14 @@ impl IrqDomain for MsiDomain {
     }
 
     fn mask(&self, hw: u32) {
+        let _table = TABLES.enter();
         if let Some(s) = self.source(hw) {
             s.set_masked(true);
         }
     }
 
     fn unmask(&self, hw: u32) {
+        let _table = TABLES.enter();
         if let Some(s) = self.source(hw) {
             s.set_masked(false);
         }

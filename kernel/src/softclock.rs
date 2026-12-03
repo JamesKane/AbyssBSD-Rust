@@ -219,14 +219,14 @@ impl Drop for Callout {
 fn on_softclock() -> bool {
     ptr::eq(
         THREAD.load(Ordering::Acquire),
-        ptr::from_ref(sched::current()).cast_mut(),
+        ptr::from_ref(&*sched::current()).cast_mut(),
     )
 }
 
 /// The softclock thread.
 fn run(s: &Sleepable) -> ! {
     THREAD.store(
-        ptr::from_ref(sched::current()).cast_mut(),
+        ptr::from_ref(&*sched::current()).cast_mut(),
         Ordering::Release,
     );
     loop {

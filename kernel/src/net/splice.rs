@@ -35,7 +35,7 @@ fn wake_worker() {
 
 /// The worker (`splice_work_thread`).
 fn worker(s: &Sleepable) {
-    sched::set_thread_priority(sched::current(), sched::Priority::TIMESHARE);
+    sched::set_thread_priority(&sched::current(), sched::Priority::TIMESHARE);
     loop {
         WORK.wait_until(s, inet::splice::pending);
         inet::splice::run();

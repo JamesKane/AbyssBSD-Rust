@@ -250,31 +250,41 @@ static QUEUES: [SpinLock<CpuQueue>; MAX_CPUS] = [const {
 }; MAX_CPUS];
 
 impl CpuQueue {
-    /// # Safety (all methods)
+    /// The state of timer `t`.
     ///
-    /// Every timer in the heap is alive, and the caller holds this queue's
-    /// lock, which guards those timers' state.
-    fn st(t: *const Timer) -> &'static mut TimerState {
-        // SAFETY: see above: `t` is alive and the caller holds the lock
-        // of the queue `t` belongs to. Nothing here checks either, and
-        // the lifetime is the caller's to bound: the reference must not
-        // be used after the lock is released, nor kept across another
-        // call that reaches the same timer's state.
+    /// # Safety
+    ///
+    /// `t` is alive, and the caller holds the lock of the queue `t`
+    /// belongs to, which guards its state. The reference is not used
+    /// after that lock is released, and is not live across another call
+    /// that reaches the same timer's state.
+    unsafe fn st<'a>(t: *const Timer) -> &'a mut TimerState {
+        // SAFETY: the caller's contract: `t` is alive, and the lock held
+        // makes this the only reference to its state.
         unsafe { &mut *(*t).st.get() }
     }
 
     fn deadline(&self, i: usize) -> u64 {
-        Self::st(self.heap[i]).deadline
+        // SAFETY: every timer in the heap is alive (one leaves its queue
+        // before it is dropped), and the queue is reached only under its
+        // lock; the reference ends with this statement.
+        unsafe { Self::st(self.heap[i]) }.deadline
     }
 
     fn place(&mut self, i: usize, t: *const Timer) {
         self.heap[i] = t;
-        Self::st(t).slot = i;
+        // SAFETY: every timer in the heap is alive (one leaves its queue
+        // before it is dropped), and the queue is reached only under its
+        // lock; the reference ends with this statement.
+        unsafe { Self::st(t) }.slot = i;
     }
 
     fn sift_up(&mut self, mut i: usize) {
         let t = self.heap[i];
-        let d = Self::st(t).deadline;
+        // SAFETY: every timer in the heap is alive (one leaves its queue
+        // before it is dropped), and the queue is reached only under its
+        // lock; the reference ends with this statement.
+        let d = unsafe { Self::st(t) }.deadline;
         while i > 0 {
             let parent = (i - 1) / 2;
             if self.deadline(parent) <= d {
@@ -288,7 +298,10 @@ impl CpuQueue {
 
     fn sift_down(&mut self, mut i: usize) {
         let t = self.heap[i];
-        let d = Self::st(t).deadline;
+        // SAFETY: every timer in the heap is alive (one leaves its queue
+        // before it is dropped), and the queue is reached only under its
+        // lock; the reference ends with this statement.
+        let d = unsafe { Self::st(t) }.deadline;
         loop {
             let l = 2 * i + 1;
             if l >= self.heap.len() {
@@ -316,14 +329,23 @@ impl CpuQueue {
 
     fn remove(&mut self, i: usize) -> *const Timer {
         let t = self.heap.swap_remove(i);
-        Self::st(t).slot = NOT_QUEUED;
+        // SAFETY: every timer in the heap is alive (one leaves its queue
+        // before it is dropped), and the queue is reached only under its
+        // lock; the reference ends with this statement.
+        unsafe { Self::st(t) }.slot = NOT_QUEUED;
         if i < self.heap.len() {
             // The last timer moved into the hole: restore heap order
             // around it, in whichever direction it is out of place.
             let moved = self.heap[i];
-            Self::st(moved).slot = i;
+            // SAFETY: every timer in the heap is alive (one leaves its queue
+            // before it is dropped), and the queue is reached only under its
+            // lock; the reference ends with this statement.
+            unsafe { Self::st(moved) }.slot = i;
             self.sift_down(i);
-            self.sift_up(Self::st(moved).slot);
+            // SAFETY: every timer in the heap is alive (one leaves its queue
+            // before it is dropped), and the queue is reached only under its
+            // lock; the reference ends with this statement.
+            self.sift_up(unsafe { Self::st(moved) }.slot);
         }
         t
     }
@@ -373,11 +395,17 @@ impl Timer {
         let mut q = QUEUES[c].lock();
         // The slot by value: `remove` takes its own reference to the
         // state, so none of ours may be live across it.
-        let slot = CpuQueue::st(me).slot;
+        // SAFETY: `me` is this timer, alive, and `q` is the lock of its
+        // queue; the reference is used at once, before any other call
+        // that reaches the timer's state.
+        let slot = unsafe { CpuQueue::st(me) }.slot;
         if slot != NOT_QUEUED {
             q.remove(slot);
         }
-        let st = CpuQueue::st(me);
+        // SAFETY: `me` is this timer, alive, and `q` is the lock of its
+        // queue; the reference is last used three lines down, before
+        // `push` reaches the timer's state.
+        let st = unsafe { CpuQueue::st(me) };
         st.deadline = deadline;
         st.func = func;
         st.arg = arg;
@@ -400,7 +428,10 @@ impl Timer {
         let me = ptr::from_ref(self);
         let c = self.cpu.index();
         let mut q = QUEUES[c].lock();
-        let slot = CpuQueue::st(me).slot;
+        // SAFETY: `me` is this timer, alive, and `q` is the lock of its
+        // queue; the reference is used at once, before any other call
+        // that reaches the timer's state.
+        let slot = unsafe { CpuQueue::st(me) }.slot;
         if slot == NOT_QUEUED {
             return false;
         }
@@ -426,7 +457,10 @@ impl Timer {
             // a timer seen neither queued nor running here stays so
             // (nobody else may arm a timer that is being drained).
             let mut q = QUEUES[c].lock();
-            let slot = CpuQueue::st(me).slot;
+            // SAFETY: `me` is this timer, alive, and `q` is the lock of its
+            // queue; the reference is used at once, before any other call
+            // that reaches the timer's state.
+            let slot = unsafe { CpuQueue::st(me) }.slot;
             if slot != NOT_QUEUED {
                 q.remove(slot);
                 NEXT_CALLOUT[c].store(q.first_deadline(), Ordering::Relaxed);
@@ -460,12 +494,19 @@ static NEXT_CALLOUT: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(UNARMED) };
 static PROGRAMMED: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(UNARMED) }; MAX_CPUS];
 
 /// Makes sure this CPU's event timer fires by its next deadline.
-/// Interrupts must be masked.
+/// Interrupts must be masked: checked, in a debug kernel.
 fn reprogram() {
+    debug_assert!(
+        !crate::arch::cpu::interrupts_enabled(),
+        "the timer is programmed with interrupts on"
+    );
     let cpu = hal::cpu_id();
     let next_callout =
         Some(NEXT_CALLOUT[cpu.index()].load(Ordering::Relaxed)).filter(|&d| d != UNARMED);
-    let slice = sched::slice_deadline(ns_to_ticks(SLICE_NS));
+    // SAFETY: interrupts are masked: every caller is an interrupt
+    // handler, the switch path, or holds a queue lock that masks them
+    // (and a debug kernel checks, above).
+    let slice = unsafe { sched::slice_deadline(ns_to_ticks(SLICE_NS)) };
     let programmed = &PROGRAMMED[cpu.index()];
     if let Some(deadline) = [next_callout, slice].into_iter().flatten().min()
         && deadline < programmed.load(Ordering::Relaxed)
@@ -513,7 +554,10 @@ pub(crate) fn on_timer(cx: &IrqCx) {
         }
         let t = q.remove(0);
         let (func, arg) = {
-            let st = CpuQueue::st(t);
+            // SAFETY: `t` was in the heap, so it is alive (a timer leaves its
+            // queue before it is dropped), and `q` is the lock of its queue;
+            // the reference ends with the block.
+            let st = unsafe { CpuQueue::st(t) };
             (st.func, st.arg)
         };
         q.running = t;
@@ -523,7 +567,9 @@ pub(crate) fn on_timer(cx: &IrqCx) {
         func(arg, cx);
         QUEUES[cpu.index()].lock().running = ptr::null();
     }
-    sched::tick(ns_to_ticks(SLICE_NS));
+    // SAFETY: the timer interrupt's handler, which runs with interrupts
+    // masked.
+    unsafe { sched::tick(ns_to_ticks(SLICE_NS)) };
     reprogram();
     // The generic timer's interrupt is a level: left enabled with a past
     // deadline it fires again at once. (x86's one-shot modes disarm

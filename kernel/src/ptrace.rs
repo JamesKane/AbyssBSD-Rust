@@ -957,7 +957,7 @@ fn request(
             }
             Ok(tids.len() as u64)
         }
-        PT_VM_TIMESTAMP => Ok(u64::from(p.space().timestamp())),
+        PT_VM_TIMESTAMP => Ok(u64::from(p.space().timestamp(s))),
         PT_VM_ENTRY => vm_entry(s, p, addr),
         PT_SC_REMOTE => sc_remote(s, p, td2, addr, data),
         PT_COREDUMP => coredump(s, me, p, addr, data),
@@ -1147,13 +1147,13 @@ fn io(s: &Sleepable, p: &Process, td2: &UserThread, addr: u64) -> Result<u64, Er
 fn vm_entry(s: &Sleepable, p: &Process, addr: u64) -> Result<u64, Errno> {
     let mut pve = UserPtr::<PtraceVmEntry>::new(addr).read()?;
     let space = p.space();
-    if pve.pve_entry != 0 && pve.pve_timestamp != space.timestamp().cast_signed() {
+    if pve.pve_entry != 0 && pve.pve_timestamp != space.timestamp(s).cast_signed() {
         return Err(Errno::EINVAL);
     }
     let want = usize::try_from(pve.pve_entry).map_err(|_| Errno::EINVAL)?;
     let e = crate::kinfo::vm::entry(s, p, want).ok_or(Errno::ENOENT)?;
     pve.pve_entry = pve.pve_entry.saturating_add(1);
-    pve.pve_timestamp = space.timestamp().cast_signed();
+    pve.pve_timestamp = space.timestamp(s).cast_signed();
     pve.pve_start = e.kve_start;
     pve.pve_end = e.kve_end - 1;
     pve.pve_offset = e.kve_offset;
@@ -1442,30 +1442,53 @@ pub(crate) fn read_fpregs(t: &UserThread) -> Result<Fpreg, Errno> {
         return Ok(machdep::fill_fpregs(image.bytes()));
     }
     let st = t.sched().ok_or(Errno::EBUSY)?;
-    let (ptr, len) = st.fpu_area().ok_or(Errno::EINVAL)?;
-    // SAFETY: `t` is not the caller and is stopped (for its debugger: the
-    // request checked; or at the boundary for a core dump), so off CPU,
-    // its state saved in those `len` bytes; it stays stopped while this
-    // reads, and nothing writes the area meanwhile.
-    let area = unsafe { core::slice::from_raw_parts(ptr, len) };
-    Ok(machdep::fill_fpregs(area))
+    parked(&st, || {
+        // SAFETY: `parked` runs this while `t` is asleep and off CPU.
+        let (ptr, len) = unsafe { st.fpu_area() }?;
+        // SAFETY: the thread's state is saved in those `len` bytes, and
+        // it is not switched in (which would load and later save them)
+        // while `parked` holds it asleep.
+        let area = unsafe { core::slice::from_raw_parts(ptr, len) };
+        Some(machdep::fill_fpregs(area))
+    })?
+    .ok_or(Errno::EINVAL)
+}
+
+/// Runs `f` while `st`, a thread stopped for its debugger or for a core
+/// dump, is asleep and off CPU (`Thread::while_asleep`). Stopped threads
+/// sleep, but each wakeup of the stop queue (`PT_RESUME`, a signal) runs
+/// them once around their wait, which loads and saves their state: this
+/// waits for the thread to be asleep again. `EBUSY` if it does not settle
+/// (it was resumed or killed meanwhile).
+fn parked<R>(st: &sched::Thread, mut f: impl FnMut() -> R) -> Result<R, Errno> {
+    for _ in 0..100_000 {
+        if let Some(r) = st.while_asleep(&mut f) {
+            return Ok(r);
+        }
+        sched::yield_now();
+    }
+    Err(Errno::EBUSY)
 }
 
 /// `set_fpregs`.
 fn write_fpregs(t: &UserThread, r: &Fpreg) -> Result<(), Errno> {
-    let st = t.sched().ok_or(Errno::EBUSY)?;
-    let (ptr, len) = st.fpu_area().ok_or(Errno::EINVAL)?;
     // The caller's own registers are live, not in its area; no request
     // sets its own (`can_ptrace` is of another process).
     if is_current(t) {
         return Err(Errno::EBUSY);
     }
-    // SAFETY: as in `read_fpregs`, and nothing else reads the area
-    // meanwhile (one request at a time); the thread loads it as it next
-    // runs.
-    let area = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
-    machdep::set_fpregs(area, r);
-    Ok(())
+    let st = t.sched().ok_or(Errno::EBUSY)?;
+    parked(&st, || {
+        // SAFETY: `parked` runs this while `t` is asleep and off CPU.
+        let (ptr, len) = unsafe { st.fpu_area() }?;
+        // SAFETY: as in `read_fpregs`; nothing else reads or writes the
+        // area meanwhile (one request at a time, and the thread is held
+        // asleep); the thread loads it as it next runs.
+        let area = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
+        machdep::set_fpregs(area, r);
+        Some(())
+    })?
+    .ok_or(Errno::EINVAL)
 }
 
 /// Thread `t`'s user thread register `which` (0: amd64's FS base or
@@ -1478,9 +1501,10 @@ fn user_tls(t: &UserThread, which: usize) -> u64 {
         // switch saves and loads them).
         return [hal::user::tls(), hal::user::tls2()][which];
     }
-    // SAFETY: `t` is not the caller and is stopped (for its debugger, or
-    // at the boundary for a core dump), so off CPU.
-    t.sched().map_or(0, |st| unsafe { st.user_tls() }[which])
+    t.sched().map_or(0, |st| {
+        // SAFETY: `parked` runs this while `t` is asleep and off CPU.
+        parked(&st, || unsafe { st.user_tls() }[which]).unwrap_or(0)
+    })
 }
 
 /// `fill_dbregs`: no hardware breakpoints or watchpoints are given out.
@@ -1888,11 +1912,23 @@ pub(crate) fn xsave_area(t: &UserThread) -> Option<Vec<u8>> {
     if is_current(t) {
         return Some(crate::signal::FpuImage::saved()?.bytes().to_vec());
     }
-    let (ptr, len) = t.sched()?.fpu_area()?;
-    // SAFETY: `t` is not the caller and is stopped (at the boundary, for
-    // a core dump), so off CPU, its state saved in those `len` bytes;
-    // nothing changes it while this copies.
-    Some(unsafe { core::slice::from_raw_parts(ptr, len) }.to_vec())
+    let st = t.sched()?;
+    // The size first, then a copy into memory made beforehand: nothing
+    // allocates while the thread is held asleep.
+    // SAFETY: `parked` runs this while `t` is asleep and off CPU.
+    let len = parked(&st, || unsafe { st.fpu_area() }.map(|(_, len)| len)).ok()??;
+    let mut out = alloc::vec![0u8; len];
+    parked(&st, || {
+        // SAFETY: as above.
+        let (ptr, len) = unsafe { st.fpu_area() }?;
+        let n = len.min(out.len());
+        // SAFETY: the thread's state is saved in those `len` bytes and is
+        // not loaded or saved while it is held asleep; `out` has `n`.
+        unsafe { core::ptr::copy_nonoverlapping(ptr, out.as_mut_ptr(), n) };
+        Some(())
+    })
+    .ok()??;
+    Some(out)
 }
 
 /// The tracer of `p` (its debugger's pid), 0 if none (`ki_tracer`).

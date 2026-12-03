@@ -55,6 +55,11 @@ impl Epoch {
         let preempt = crate::preempt_disable();
         let cpu = hal::cpu_id().index();
         let slot = &self.cpus[cpu];
+        // Interrupts are masked from the depth's change to the epoch's
+        // publication: a handler that entered in between would find the
+        // depth raised, publish nothing, and read with no section that
+        // `synchronize` can see.
+        let irq = hal::irq::disable();
         let depth = enter_depth(&slot.depth);
         if depth == 0 {
             let e = self.global.load(Ordering::Relaxed);
@@ -69,6 +74,7 @@ impl Epoch {
                 core::sync::atomic::fence(Ordering::SeqCst);
             }
         }
+        hal::irq::restore(irq);
         EpochGuard {
             epoch: self,
             cpu,

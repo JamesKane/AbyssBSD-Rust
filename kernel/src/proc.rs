@@ -1616,7 +1616,7 @@ impl Process {
     fn bank_current_usage(&self) {
         self.dead_runtime
             .fetch_add(sched::current_runtime(), Ordering::Relaxed);
-        let (user, sys) = crate::kinfo::thread_times(sched::current());
+        let (user, sys) = crate::kinfo::thread_times(&sched::current());
         self.dead_times[0].fetch_add(user, Ordering::Relaxed);
         self.dead_times[1].fetch_add(sys, Ordering::Relaxed);
         let (v, i) = sched::current().context_switches();
@@ -2074,7 +2074,7 @@ impl Process {
         crate::umtx::exec(s, &me);
         // No way back from here.
         let old = self.replace_space(Arc::clone(&space));
-        sched::set_address_space(Some(space as Arc<dyn sched::AddressSpace>));
+        crate::mm::space::install(Some(space));
         if self.vforked.load(Ordering::Acquire) {
             // The old space is the parent's. A child that asked to be
             // traced takes its signals to the debugger from now on
@@ -2518,7 +2518,9 @@ impl Process {
         drop(t);
         p.suspension_changed();
         drop(p);
-        drop(sched::set_owner(None));
+        // SAFETY: no value is set, and no borrow of the old one is live
+        // here.
+        drop(unsafe { sched::set_owner(None) });
         sched::exit()
     }
 
@@ -2540,7 +2542,7 @@ impl Process {
         let vforked = self.vforked.load(Ordering::Acquire);
         // This CPU lets go of the space too (others it ran on hold it
         // until they load another).
-        sched::set_address_space(None);
+        crate::mm::space::install(None);
         space::unload();
         // The process keeps an empty space; the old one goes now. Dropping
         // its last reference frees the tables and pages at once; if some
@@ -2819,7 +2821,9 @@ impl Process {
         if let Some(p) = Self::current() {
             p.exit(s, how);
         }
-        drop(sched::set_owner(None));
+        // SAFETY: no value is set, and no borrow of the old one is live
+        // here.
+        drop(unsafe { sched::set_owner(None) });
         sched::exit()
     }
 
@@ -3158,13 +3162,14 @@ fn enter(s: &Sleepable, arg: usize) -> ! {
         let start = unsafe { alloc::boxed::Box::from_raw(arg as *mut Start) };
         *start
     };
-    sched::set_address_space(Some(
-        thread.process().space() as Arc<dyn sched::AddressSpace>
-    ));
+    crate::mm::space::install(Some(thread.process().space()));
     // Signals posted from here on interrupt the thread; ones posted before,
     // and a stop or single-threading under way, are looked at below.
     thread.set_sched(Some(sched::current_thread()));
-    sched::set_owner(Some(thread));
+    // SAFETY: a `UserThread`, the one type the kernel's readers of
+    // `sched::owner_at` cast to (this is the only call with a value); no
+    // borrow of an older value is live, the thread having had none.
+    unsafe { sched::set_owner(Some(thread)) };
     // A forked thread has its creator's FP registers, but has not started
     // SVE (FreeBSD's `vfp_new_thread`).
     #[cfg(target_arch = "aarch64")]

@@ -22,8 +22,15 @@ pub(crate) fn init(info: &BootInfo) {
         kprintln!("symbols: none (backtraces will be raw addresses)");
         return;
     };
-    let symtab = crate::boot::phys_bytes(s.symtab);
-    let strtab = crate::boot::phys_bytes(s.strtab);
+    // SAFETY: the loader's boot information names the two tables it
+    // loaded: boot data, RAM in the DMAP, which the memory map keeps from
+    // the allocator and which is only read from here on.
+    let (symtab, strtab) = unsafe {
+        (
+            crate::boot::phys_bytes(s.symtab),
+            crate::boot::phys_bytes(s.strtab),
+        )
+    };
     match SymbolTable::new(symtab, strtab) {
         Ok(table) => {
             *SYMBOLS.lock() = Some(Symbols {

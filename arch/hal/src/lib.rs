@@ -91,6 +91,27 @@ impl Context {
         let fp = self.regs[1];
         fp
     }
+
+    /// As [`Context::frame_pointer`], for a context whose thread another
+    /// CPU may switch meanwhile: one volatile load of the word through
+    /// the pointer, with no reference to the context. The value may be
+    /// the one of an earlier or a later switch.
+    ///
+    /// # Safety
+    /// `this` must point at a `Context` that stays allocated for the
+    /// call. Nothing is asked about who writes it.
+    #[must_use]
+    pub unsafe fn frame_pointer_racy(this: *const Self) -> u64 {
+        #[cfg(target_arch = "aarch64")]
+        const WORD: usize = 10;
+        #[cfg(not(target_arch = "aarch64"))]
+        const WORD: usize = 1;
+        // SAFETY: the word is inside the context, which is allocated by
+        // this function's contract; the load is volatile, so a store by
+        // the switch code on another CPU (assembly, a whole aligned
+        // word) gives the old or the new value, not a torn one.
+        unsafe { (&raw const (*this).regs[WORD]).read_volatile() }
+    }
 }
 
 /// A new thread's first function: called with the argument given to
@@ -1009,6 +1030,52 @@ pub mod dma {
         {
             core::sync::atomic::compiler_fence(Ordering::SeqCst);
             fence(Ordering::SeqCst);
+        }
+    }
+}
+
+/// Memory whose contents the compiler knows nothing about.
+pub mod mem {
+    /// Makes the `len` bytes at `p` initialized without changing them:
+    /// afterwards each byte holds some fixed value (whatever the memory
+    /// held), and may be read or lent as `u8`. For buffers that are
+    /// handed out to be overwritten (a packet's storage before a copy-in)
+    /// where clearing them first would cost a pass over the data.
+    ///
+    /// It is an empty block of assembly that is declared able to write
+    /// memory. The language treats such a block as code it cannot see
+    /// that may have stored any values through the pointer it was given,
+    /// so what is read afterwards is what the machine holds, not an
+    /// uninitialized value; no instruction is emitted. What the bytes
+    /// hold is whatever was there before (old heap contents): a caller
+    /// that lets them out unwritten leaks those, which is its own defect
+    /// but not undefined behavior.
+    ///
+    /// # Safety
+    ///
+    /// `p .. p + len` lies in one allocation that the caller may write
+    /// and that nothing else reads or writes meanwhile (as for
+    /// `ptr::write_bytes`), in ordinary kernel memory (not device
+    /// registers, and not memory another agent may change under the
+    /// kernel).
+    #[inline(always)]
+    pub unsafe fn freeze(p: *mut u8, len: usize) {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        // SAFETY: the block has no instructions. It is not marked
+        // `nomem` or `readonly`, so the compiler must take it to have
+        // written the caller's range, which the caller may write.
+        unsafe {
+            core::arch::asm!(
+                "/* {p} {len} */",
+                p = in(reg) p,
+                len = in(reg) len,
+                options(nostack, preserves_flags)
+            );
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        // SAFETY: the caller may write the range.
+        unsafe {
+            core::ptr::write_bytes(p, 0, len);
         }
     }
 }

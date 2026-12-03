@@ -128,9 +128,23 @@ pub(crate) fn nmi(report: &arch::TrapReport) {
     {
         core::hint::spin_loop();
     }
+    let cpu = hal::cpu_id().index();
+    NMI_REPORT[cpu].store(true, Ordering::Relaxed);
     nmi_report(report);
+    NMI_REPORT[cpu].store(false, Ordering::Relaxed);
     // Release: this report is out before the next starts.
     PRINTING.store(false, Ordering::Release);
+}
+
+/// Each CPU: whether it is printing an NMI's report. Such a report never
+/// breaks the console's lock, even during a panic: the NMI may have
+/// interrupted the panicking CPU while it holds the lock, or have woken a
+/// stopped CPU while the panicking one prints.
+static NMI_REPORT: [AtomicBool; hal::MAX_CPUS] = [const { AtomicBool::new(false) }; hal::MAX_CPUS];
+
+/// Whether this CPU is inside an NMI's report (see [`NMI_REPORT`]).
+pub(crate) fn in_nmi_report() -> bool {
+    NMI_REPORT[hal::cpu_id().index()].load(Ordering::Relaxed)
 }
 
 fn nmi_report(report: &arch::TrapReport) {
@@ -175,7 +189,15 @@ pub(crate) fn backtrace_here() {
 
 fn backtrace(fp: u64) {
     out!("backtrace:\n");
-    for (i, ret) in arch::backtrace::walk(fp).enumerate() {
+    // SAFETY: every caller passes the frame pointer register of this
+    // stack: its own, or that of the kernel code a trap on this CPU
+    // interrupted, which does not run again while this handler does.
+    // Interrupted code may have had another value in the register (it is
+    // a frame pointer only by convention): the walk reads through fault
+    // probes and never a user address, and what is left, a read of a
+    // device's register that such a value happens to name, is accepted
+    // on the way to a panic's halt or in an NMI's report.
+    for (i, ret) in unsafe { arch::backtrace::walk(fp) }.enumerate() {
         out!("  #{i:<2} {}\n", Symbolized::ret(ret));
     }
 }

@@ -910,7 +910,9 @@ pub(crate) fn init(s: &Sleepable) {
             if new.is_some() {
                 return Err(Errno::EPERM);
             }
-            let s = crate::kinfo::sleepable();
+            // SAFETY: a sysctl handler runs in the thread that made the request,
+            // holding no spin lock, and the token stays a local of the handler.
+            let s = unsafe { crate::kinfo::sleepable() };
             out.extend_from_slice(with_mesh(&s, f).as_bytes());
             out.push(0);
             Ok(())

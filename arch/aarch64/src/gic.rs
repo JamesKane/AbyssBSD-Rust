@@ -185,17 +185,17 @@ pub fn distributor_iidr() -> u32 {
 /// Finds the redistributor for the CPU with `mpidr` in the region at
 /// `base` (a kernel virtual address) of `len` bytes.
 ///
-/// The region must be a mapped redistributor region, as the firmware
-/// tables describe it: its registers are read at `base` on. Not an
-/// `unsafe fn` only because the kernel's interrupt set-up is its caller.
+/// # Safety
+/// `base` to `base + len` must be a mapped redistributor region, as the
+/// firmware tables describe it: its registers are read at `base` on.
 #[must_use]
-pub fn find_redistributor(base: u64, len: u64, mpidr: u64) -> Option<u64> {
+pub unsafe fn find_redistributor(base: u64, len: u64, mpidr: u64) -> Option<u64> {
     // GICR_TYPER's affinity is Aff3.Aff2.Aff1.Aff0 in 32 bits.
     let want = (((mpidr >> 32) & 0xff) << 24) | (mpidr & 0xff_ffff);
     let mut rd_base = base;
     while rd_base + 2 * GICR_FRAME <= base + len {
-        // SAFETY: a mapped redistributor in the region, by the rule in
-        // this function's comment, which a safe function cannot check.
+        // SAFETY: a mapped redistributor in the region, by this
+        // function's contract.
         let (r, _) = unsafe { redistributor(rd_base) };
         let typer = r.read(GicrRd::TYPER);
         if typer.field(RTYPER_AFFINITY) == want {
@@ -279,12 +279,12 @@ pub enum LpiError {
 /// The redistributor's processor number (an ITS without physical target
 /// addresses names redistributors by it).
 ///
+/// # Safety
 /// `gicr` must be a mapped redistributor, one [`find_redistributor`]
 /// returned: its registers are read there.
 #[must_use]
-pub fn processor_number(gicr: u64) -> u16 {
-    // SAFETY: a mapped redistributor, by the rule in this function's
-    // comment, which a safe function cannot check.
+pub unsafe fn processor_number(gicr: u64) -> u16 {
+    // SAFETY: a mapped redistributor, by this function's contract.
     let (r, _) = unsafe { redistributor(gicr) };
     // A 16-bit field.
     u16::try_from(r.read(GicrRd::TYPER).field(RTYPER_PROCESSOR)).unwrap_or(0)
@@ -329,11 +329,12 @@ pub unsafe fn enable_lpis(gicr: u64, prop: u64, id_bits: u32, pend: u64) -> Resu
 /// Enables a private interrupt (SGI or PPI, `id < 32`) on this CPU, whose
 /// redistributor is at `gicr`.
 ///
+/// # Safety
 /// `gicr` must be this CPU's mapped redistributor, one
 /// [`find_redistributor`] returned: its registers are written there.
-pub fn enable_private(gicr: u64, id: u32, edge: bool) {
-    // SAFETY: this CPU's mapped redistributor, by the rule in this
-    // function's comment, which a safe function cannot check.
+pub unsafe fn enable_private(gicr: u64, id: u32, edge: bool) {
+    // SAFETY: this CPU's mapped redistributor, by this function's
+    // contract.
     let (_, sgi) = unsafe { redistributor(gicr) };
     if (16..32).contains(&id) {
         // SGIs are always edge-triggered; PPIs are configured in ICFGR1.

@@ -58,7 +58,25 @@ fn name_of(raw: &[u8]) -> alloc::string::String {
 fn kstack(t: &crate::uthread::UserThread) -> alloc::boxed::Box<KinfoKstack> {
     let mut k: alloc::boxed::Box<KinfoKstack> = super::zeroed();
     k.kkst_tid = t.tid();
-    let Some(fp) = t.sched().and_then(|s| s.saved_frame_pointer()) else {
+    // The addresses are copied out while the stack cannot be freed, and
+    // named afterwards (the closure runs under a spin lock).
+    let frames = t.sched().and_then(|s| {
+        s.with_saved_stack(|fp, top| {
+            let mut frames = [0u64; STACK_MAX];
+            // Every kernel stack has at least this much below its top.
+            let low = top.saturating_sub(crate::threads::STACK_PAGES * 4096);
+            // SAFETY: `low..top` is inside the thread's kernel stack,
+            // mapped memory that `with_saved_stack` keeps from being
+            // freed while this closure runs. The thread may run and
+            // change it meanwhile, which the walk allows.
+            let walk = unsafe { crate::arch::backtrace::walk_within(fp, low, top) };
+            for (slot, ret) in frames.iter_mut().zip(walk) {
+                *slot = ret;
+            }
+            frames
+        })
+    });
+    let Some(frames) = frames else {
         k.kkst_state = KKST_STATE_RUNNING;
         return k;
     };
@@ -66,7 +84,7 @@ fn kstack(t: &crate::uthread::UserThread) -> alloc::boxed::Box<KinfoKstack> {
         buf: &mut k.kkst_trace,
         len: 0,
     };
-    for (i, ret) in crate::arch::backtrace::walk(fp).take(STACK_MAX).enumerate() {
+    for (i, ret) in frames.into_iter().take_while(|&r| r != 0).enumerate() {
         // A return address names the call before it.
         let pc = ret.saturating_sub(1);
         let (name, off) = crate::symbols::lookup(pc).map_or_else(

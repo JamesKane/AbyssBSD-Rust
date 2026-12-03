@@ -27,7 +27,7 @@
 
 use core::sync::atomic::{AtomicPtr, Ordering};
 
-use crate::{PerCpu, Thread, current, this_cpu};
+use crate::{PerCpu, Thread, current_ref, this_cpu};
 
 pub(crate) const AREA: u8 = 0;
 pub(crate) const LIVE: u8 = 1;
@@ -100,7 +100,7 @@ pub(crate) unsafe fn switch_out(t: &Thread) {
 /// The part of a switch in that is FP/SIMD, for the thread now running:
 /// load its state, or set TS for one that has none to load.
 pub(crate) fn switch_in(c: &PerCpu) {
-    let t = current();
+    let t = current_ref();
     let Some(f) = &t.fpu else { return };
     if !hal::fpu::LAZY {
         // SAFETY: the area holds this thread's state, saved when it last
@@ -127,7 +127,7 @@ pub fn device_not_available() -> bool {
         return false;
     }
     let irq = hal::irq::disable();
-    let t = current();
+    let t = current_ref();
     let c = this_cpu();
     let done = match &t.fpu {
         None => false,
@@ -161,7 +161,7 @@ pub fn device_not_available() -> bool {
 /// the next FP/SIMD instruction loads it. amd64 only.
 pub fn drop_state() {
     let irq = hal::irq::disable();
-    let t = current();
+    let t = current_ref();
     if t.fpu.is_some() && hal::fpu::LAZY {
         t.fpu_state.store(INIT, Ordering::Relaxed);
         ts(this_cpu(), true);
@@ -179,7 +179,7 @@ pub fn drop_state() {
 /// `hal::fpu::ALIGN`.
 pub unsafe fn read_state(dst: *mut u8) {
     let irq = hal::irq::disable();
-    let t = current();
+    let t = current_ref();
     match &t.fpu {
         Some(_) if t.fpu_state.load(Ordering::Relaxed) == LIVE => {
             // SAFETY: per the contract; `LIVE` means TS is clear.
@@ -215,7 +215,7 @@ pub unsafe fn read_state(dst: *mut u8) {
 /// the CPU loads without faulting (saved, initial, or checked).
 pub unsafe fn write_state(src: *const u8) {
     let irq = hal::irq::disable();
-    let t = current();
+    let t = current_ref();
     if let Some(f) = &t.fpu {
         if !hal::fpu::LAZY || t.fpu_state.load(Ordering::Relaxed) == LIVE {
             // SAFETY: per the contract; `LIVE` means TS is clear.
@@ -240,7 +240,7 @@ pub unsafe fn write_state(src: *const u8) {
 /// `area` is a fresh save area of the HAL's size.
 pub(crate) unsafe fn inherit(area: *mut u8) -> u8 {
     let irq = hal::irq::disable();
-    let t = current();
+    let t = current_ref();
     let state = match &t.fpu {
         Some(_) if !hal::fpu::LAZY || t.fpu_state.load(Ordering::Relaxed) == LIVE => {
             // SAFETY: per the contract; `LIVE` means TS is clear.
@@ -261,10 +261,12 @@ pub(crate) unsafe fn inherit(area: *mut u8) -> u8 {
 
 /// `t`'s area, holding its state, for a debugger to read or change while
 /// it is stopped: an `INIT` thread's initial state is put there first, and
-/// a thread that is the caller with live registers saves them. `t` must
-/// be the caller or be off CPU and stay off: nothing here checks it, and
-/// the copy below races with the save and load of a thread that runs.
-pub(crate) fn materialize(t: &Thread) {
+/// a thread that is the caller with live registers saves them.
+///
+/// # Safety
+/// `t` must be the caller or be off CPU and stay off for the call: the
+/// copy below races with the save and load of a thread that runs.
+pub(crate) unsafe fn materialize(t: &Thread) {
     if !hal::fpu::LAZY {
         return;
     }
@@ -276,13 +278,13 @@ pub(crate) fn materialize(t: &Thread) {
             if !init.is_null() {
                 // SAFETY: save areas of the HAL's size, distinct; `t` is
                 // the caller (interrupts are masked) or off CPU (this
-                // function's rule), so no CPU saves into or loads from
+                // function's contract), so no CPU saves into or loads from
                 // its area meanwhile.
                 unsafe { core::ptr::copy_nonoverlapping(init, f.as_ptr(), hal::fpu::area_size()) };
                 t.fpu_state.store(AREA, Ordering::Relaxed);
             }
         }
-        LIVE if core::ptr::eq(t, current()) => {
+        LIVE if core::ptr::eq(t, current_ref()) => {
             // SAFETY: the running thread's own area; `LIVE` means TS is
             // clear. It stays `LIVE`: the registers are still its own.
             unsafe { hal::fpu::save(f.as_ptr()) };
@@ -297,7 +299,7 @@ pub(crate) fn materialize(t: &Thread) {
 /// live and what TS was.
 pub(crate) fn simd_enter() -> (bool, bool) {
     let c = this_cpu();
-    let t = current();
+    let t = current_ref();
     let was_ts = c.fpu_ts.get();
     let mut was_live = false;
     if hal::fpu::LAZY {
@@ -318,7 +320,7 @@ pub(crate) fn simd_enter() -> (bool, bool) {
 /// Ends the section: loads back what `simd_enter` saved, or restores TS.
 pub(crate) fn simd_leave(was_live: bool, was_ts: bool) {
     let c = this_cpu();
-    let t = current();
+    let t = current_ref();
     if was_live && let Some(f) = &t.fpu {
         // SAFETY: the area holds the state `simd_enter` saved, and no
         // switch has happened since (preemption is held off).

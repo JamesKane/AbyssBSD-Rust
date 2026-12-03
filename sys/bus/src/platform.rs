@@ -6,7 +6,15 @@ use sysctl::Tree;
 use vm::dma::DmaMemory;
 
 /// Kernel services the manager needs.
-pub trait Platform: Sync {
+///
+/// # Safety
+/// The manager and the grants it hands to drivers read and write device
+/// registers at the addresses an implementation returns, with no check:
+/// [`Platform::map_device`] and [`Platform::map_device_wc`] must return
+/// only the address of a live mapping of the `len` bytes at `pa` they
+/// were asked for, which stays mapped until [`Platform::unmap_device`] is
+/// called for it.
+pub unsafe trait Platform: Sync {
     /// Maps `len` bytes of device registers at physical `pa` uncached;
     /// returns the virtual address.
     fn map_device(&self, pa: u64, len: u64) -> Option<usize>;

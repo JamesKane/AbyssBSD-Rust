@@ -118,19 +118,20 @@ pub struct Fault;
 /// Reads the 8-byte value at `addr`, returning [`Fault`] instead of
 /// crashing if the address is not mapped readable.
 ///
-/// For addresses that are ordinary memory if they are anything: its
-/// caller, the backtrace walker, passes frame pointers. A mapped address
-/// is really read, so do not pass a device register: the read may have
-/// effects, and an external abort from it arrives as a system error
-/// interrupt, which no fixup covers.
-pub fn probe_read(addr: u64) -> Result<u64, Fault> {
+/// # Safety
+/// `addr` must be ordinary memory if it is mapped at all (the backtrace
+/// walker's frame pointers, tests): a mapped address is really read, with
+/// no regard to who writes it. It must not be a device register: the
+/// read may have effects, and an external abort from it arrives as a
+/// system error interrupt, which no fixup covers.
+pub unsafe fn probe_read(addr: u64) -> Result<u64, Fault> {
     if !addr.is_multiple_of(8) {
         return Err(Fault);
     }
     // SAFETY: the probe's only memory access is covered by a fixup entry,
     // so an unmapped address returns `faulted` instead of trapping
     // fatally. A mapped one is read: harmless for memory, which is what
-    // the rule above keeps callers to.
+    // this function's contract keeps callers to.
     let p = unsafe { abyss_probe_read_u64(addr) };
     if p.faulted == 0 {
         Ok(p.value)

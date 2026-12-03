@@ -126,15 +126,15 @@ pub unsafe fn psci_call(conduit: Conduit, fid: u64, a1: u64, a2: u64, a3: u64) -
 /// physical `entry` with `x0` = `context`. Returns the PSCI status (0 is
 /// success).
 ///
-/// The CPU runs whatever is at `entry`, with the MMU off. Only the
-/// start-up of the other processors may call this, with the physical
-/// address of `abyss_ap_start` and of an `ApBoot` cleaned to the point of
-/// coherency; the function is safe only because that is its one caller.
-pub fn psci_cpu_on(conduit: Conduit, mpidr: u64, entry: u64, context: u64) -> i64 {
+/// # Safety
+/// The CPU runs whatever is at `entry`, with the MMU off. `entry` must be
+/// the physical address of `abyss_ap_start` and `context` that of an
+/// `ApBoot` cleaned to the point of coherency, which stays valid until
+/// the started CPU has left it.
+pub unsafe fn psci_cpu_on(conduit: Conduit, mpidr: u64, entry: u64, context: u64) -> i64 {
     const CPU_ON: u64 = 0xc400_0003;
     // SAFETY: CPU_ON changes nothing on this CPU; the one it starts runs
-    // at `entry`, which is the entry code by the rule in this function's
-    // comment.
+    // at `entry`, which is the entry code by this function's contract.
     unsafe { psci_call(conduit, CPU_ON, mpidr, entry, context) }
 }
 

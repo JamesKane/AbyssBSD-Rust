@@ -49,6 +49,9 @@ struct KernelAcpi;
 
 impl acpi::Ops for KernelAcpi {
     fn mem_read(&self, pa: u64, bytes: u8) -> Option<u64> {
+        if !matches!(bytes, 1 | 2 | 4 | 8) {
+            return None;
+        }
         let va = va_of(pa, bytes)?;
         let p = core::ptr::with_exposed_provenance::<u8>(usize::try_from(va).ok()?);
         if bytes > 1 && pa.is_multiple_of(u64::from(bytes)) {
@@ -56,9 +59,8 @@ impl acpi::Ops for KernelAcpi {
             // side effects.
             // SAFETY: `va_of` gave a mapping covering `bytes` bytes (RAM
             // in the DMAP, or a device page mapped for AML), aligned to
-            // the width. The width is trusted to be 1, 2, 4 or 8, as the
-            // `Ops` contract says and the interpreter keeps: the last arm
-            // reads 8 bytes whatever `bytes` is.
+            // the width, which is 2, 4 or 8 (checked above), so the last
+            // arm reads 8 bytes only when 8 were asked for.
             return Some(unsafe {
                 match bytes {
                     2 => u64::from(p.cast::<u16>().read_volatile()),
@@ -76,11 +78,14 @@ impl acpi::Ops for KernelAcpi {
     }
 
     fn mem_write(&self, pa: u64, bytes: u8, v: u64) -> Option<()> {
+        if !matches!(bytes, 1 | 2 | 4 | 8) {
+            return None;
+        }
         let va = va_of(pa, bytes)?;
         let p = core::ptr::with_exposed_provenance_mut::<u8>(usize::try_from(va).ok()?);
         if bytes > 1 && pa.is_multiple_of(u64::from(bytes)) {
             // SAFETY: as in `mem_read`, aligned to the width, which is
-            // trusted to be 1, 2, 4 or 8 (the last arm writes 8 bytes).
+            // 2, 4 or 8 (checked above; the last arm writes 8 bytes).
             // AML may name any address, RAM the kernel uses included, and
             // the write then goes through the DMAP: the firmware's AML is
             // trusted code, which FreeBSD lets write memory the same way.

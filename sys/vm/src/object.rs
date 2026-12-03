@@ -42,7 +42,15 @@ use sync::PreemptLock;
 use crate::Pfn;
 
 /// What objects need from the physical allocator.
-pub trait PageOps: Sync {
+///
+/// # Safety
+/// An object trusts the address [`PageOps::page_ptr`] returns: it reads,
+/// zeroes and writes a page through it and lends it to devices as DMA
+/// memory. An implementation must return `None` or the address of the
+/// whole page `pfn`, the same and valid for reads and writes for as long
+/// as the page is allocated (from the `alloc` that returned it to its
+/// `free`).
+pub unsafe trait PageOps: Sync {
     /// A zeroed page, or `None` when memory is exhausted.
     fn alloc_zeroed(&self) -> Option<Pfn>;
     /// A new page holding a copy of `from`, or `None` when memory is
@@ -68,13 +76,8 @@ pub trait PageOps: Sync {
     fn access(&self, pfn: Pfn, f: &mut dyn FnMut(&mut [u8]));
     /// Where page `pfn`'s bytes lie for as long as it is allocated (a
     /// direct map), so a device can take them without a copy; `None` if
-    /// pages have no such fixed place.
-    ///
-    /// The trait is safe, but the object trusts this address: it reads,
-    /// zeroes and writes a page through it and lends it to devices as DMA
-    /// memory. An implementation must return only the address of the
-    /// whole page `pfn`, the same and valid for reads and writes for as
-    /// long as the page is allocated.
+    /// pages have no such fixed place. What it returns is under the
+    /// trait's safety contract.
     fn page_ptr(&self, _pfn: Pfn) -> Option<core::ptr::NonNull<u8>> {
         None
     }
@@ -830,32 +833,52 @@ impl PageRun {
 
     /// The bytes, if they lie in one range (a run within one page).
     ///
-    /// The run does not own the page alone: only a caller that knows
-    /// nothing writes the page meanwhile (no user mapping of it, no
-    /// `write` through the object) may read the slice. One that cannot
-    /// know takes the ranges by address, as [`DmaBuf`] lends them.
+    /// # Safety
+    /// The run does not own the page alone: nothing may write the page
+    /// while the slice lives (no user mapping of it, no `write` through
+    /// the object, no device reading into it). A caller that cannot know
+    /// takes the ranges by address, as [`DmaBuf`] lends them, or a copy
+    /// ([`Self::to_vec`]).
+    ///
+    /// [`DmaBuf`]: crate::dma::DmaBuf
     #[must_use]
-    pub fn contiguous(&self) -> Option<&[u8]> {
+    pub unsafe fn contiguous(&self) -> Option<&[u8]> {
         match self.ranges.as_slice() {
             // SAFETY: `n` bytes of a page the run holds (see the type),
-            // never written through it. That nothing else writes the page
-            // while the slice lives is the caller's to keep (see above).
+            // never written through it; nothing else writes the page
+            // while the slice lives, by this function's contract.
             &[(p, n)] => Some(unsafe { core::slice::from_raw_parts(p.as_ptr(), n) }),
             _ => None,
         }
     }
 
-    /// The bytes, copied. As with [`Self::contiguous`], the caller must
-    /// know that nothing writes the pages during the copy.
+    /// The bytes, copied. A page that is written during the copy (the run
+    /// does not own it alone) gives old or new bytes; no reference to the
+    /// pages is made.
     #[must_use]
     pub fn to_vec(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.len());
-        for &(p, n) in &self.ranges {
-            // SAFETY: `n` bytes of a page the run holds (see the type).
-            out.extend_from_slice(unsafe { core::slice::from_raw_parts(p.as_ptr(), n) });
-        }
-        out
+        copy_ranges(&self.ranges, self.len())
     }
+}
+
+/// The `len` bytes of `ranges`, copied through their addresses, with no
+/// reference to memory that the caller may not own alone.
+fn copy_ranges(ranges: &[(core::ptr::NonNull<u8>, usize)], len: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(len);
+    let mut done = 0;
+    for &(p, n) in ranges {
+        assert!(n <= len - done, "ranges longer than their sum");
+        // SAFETY: `n` readable bytes of a page the lender of `ranges`
+        // holds (see `PageRun` and `FreshSlice`), copied into the spare
+        // capacity of `out`, which has room for `n` more by the check
+        // above and is a different allocation.
+        unsafe { core::ptr::copy_nonoverlapping(p.as_ptr(), out.as_mut_ptr().add(done), n) };
+        done += n;
+    }
+    // SAFETY: the first `done` bytes were written just above, and `done`
+    // is at most the capacity.
+    unsafe { out.set_len(done) };
+    out
 }
 
 impl core::fmt::Debug for PageRun {
@@ -1023,12 +1046,7 @@ impl FreshSlice {
     }
 
     fn to_vec(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.len());
-        for &(p, n) in &self.ranges {
-            // SAFETY: `n` bytes of a page the slice holds (see the type).
-            out.extend_from_slice(unsafe { core::slice::from_raw_parts(p.as_ptr(), n) });
-        }
-        out
+        copy_ranges(&self.ranges, self.len())
     }
 }
 

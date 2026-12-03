@@ -14,7 +14,10 @@ pub(crate) fn init(info: &BootInfo) {
         kprintln!("md: none");
         return;
     };
-    let bytes = crate::boot::phys_bytes(r);
+    // SAFETY: the loader's boot information names the memory disk it
+    // loaded: boot data, RAM in the DMAP, which the memory map keeps from
+    // the allocator and which is only read from here on.
+    let bytes = unsafe { crate::boot::phys_bytes(r) };
     let mut files = 0;
     for e in Archive::new(bytes).entries() {
         match e {

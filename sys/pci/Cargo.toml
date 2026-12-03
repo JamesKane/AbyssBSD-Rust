@@ -11,6 +11,7 @@ bus = { path = "../bus" }
 devtree = { path = "../../lib/firmware/devtree" }
 hal = { path = "../../arch/hal" }
 iommu-framework = { path = "../iommu" }
+epoch = { path = "../epoch" }
 irq = { path = "../irq" }
 sync = { path = "../sync" }
 vm = { path = "../vm" }

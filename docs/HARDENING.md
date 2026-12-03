@@ -56,19 +56,21 @@ Read from stock FreeBSD 15.1-RELEASE (`sysctl machdep.mitigations vm.pmap.pti`),
   through, so the guest cannot see that the processor is immune to Meltdown (`RDCL_NO`). The
   performance harness has always set `vm.pmap.pti=0` in the FreeBSD guest for that reason
   (PERFORMANCE.md §4).
-- **The X870E (Ryzen 9 7900X)** was not read for this document (the physical machines are left
-  alone during P11). From the source (`sys/x86/x86/cpu_machdep.c`, `sys/amd64/amd64/initcpu.c`,
-  `pmap.c`): an AMD processor never gets page-table isolation, IBRS is off by default, and the
-  return stack buffer flush is on with SMEP. So the same one setting applies. To confirm at the
-  P11 exit: `sysctl machdep.mitigations vm.pmap.pti` under its FreeBSD.
-- **The Orange Pi 6 Plus (Cortex-A720 and A520)** was not read either (the board is lent). From
-  the source (`sys/arm64/arm64/cpu_errata.c`, `spec_workaround.c`): FreeBSD's workarounds are a
-  firmware call on Cortex-A57, A72, A73, A75 and ThunderX2, and `SMCCC_ARCH_WORKAROUND_2` where
-  the firmware offers it for the speculative store bypass. Neither core of the board is in the
-  first list; whether its firmware offers the second is to be read on the board (`dmesg` says
-  nothing when it is absent). `machdep.mitigations` exists on arm64 and is empty, as on FreeBSD.
-  FreeBSD also repeats TLB invalidations on a list of Arm cores (`pmap_multiple_tlbi_check`);
-  neither of the board's is on it.
+- **The X870E (Ryzen 9 7900X)**, read under its FreeBSD 15.1-RELEASE on 2026-12-02
+  (`tests/corpus/x870e/freebsd/sysctl-mitigations.txt`): `machdep.mitigations.flush_rsb_ctxsw: 1`,
+  `ibrs.active: 0` (`ibrs.disable: 1`), `ssb.active: 0`, `mds.state: inactive`,
+  `taa.state: TSX not present`, `rngds.state` and `zenbleed.state: Not applicable`,
+  `vm.pmap.pti: 0`. The same one setting as on the Intel machine, and AbyssBSD applies it.
+- **The Orange Pi 6 Plus (Cortex-A720 and A520)**, read from the board's FreeBSD (16.0-CURRENT,
+  the FreeBSD it has; `tests/corpus/opi6p/freebsd/sysctl-a.txt`, captured 2026-11-09):
+  `hw.feat.feat_csv2_missing: 0` (the branch predictor hardening call is not in use),
+  `hw.feat.feat_ssbs_missing: 0` (nor the speculative store bypass workaround),
+  `hw.feat.errata_multi_tlbi: 0` (nor the repeated TLB invalidation), and no leaf under
+  `machdep.mitigations`. So stock applies no mitigation there, which agrees with the 15.1 source
+  (`sys/arm64/arm64/spec_workaround.c`, `cpu_errata.c`: the firmware calls are for Cortex-A57,
+  A72, A73, A75 and ThunderX2 and for processors without `SSBS`). AbyssBSD applies none.
+  `machdep.mitigations` exists and is empty, as there. The same capture has
+  `hw.feat.feat_pauth: 1`: stock's kernel uses pointer authentication on the board (§4).
 
 **Not implemented, and what it means.** Everything in the table but the return stack buffer
 flush. On the reference machines stock leaves all of it off, so the posture is the same. On a
@@ -120,13 +122,22 @@ In short:
 | arm64: a CPU with a longer SVE vector length than the boot CPU's would write past a thread's save area | every CPU is set to the boot CPU's length; one that cannot be is a panic at start |
 | arm64: firmware calls did not say that the firmware may change `x4` to `x17` | declared |
 
+The second review, of what those fixes changed, found three more, and the list's own seeds one:
+
+| Defect | Fix |
+|---|---|
+| An NMI's report during a panic forced the console's lock while the panicking CPU held it | an NMI's report never forces it |
+| `ptrace` and a core dump read or wrote a stopped thread's saved floating point state and thread pointers while a wakeup of the stop queue could be switching the thread in and out | the access runs with the thread held asleep (`Thread::while_asleep`) |
+| `nvme`: an attach that failed after enabling the controller freed the queues the controller still had | the controller is disabled, waited for, and its bus mastering turned off first |
+| `sendfile` lends a file's page to the network stack while a write can change it | Open, and not a memory error: the page is held, so the bytes are always mapped memory of the right size; a changed byte costs a retransmission. FreeBSD's `sendfile` does the same. Rust's rules for a shared slice are not met (UNSAFE-REVIEW.md) |
+
 ### Seen before P11.5
 
 | Defect | Memory-safety bug? |
 |---|---|
-| `panthor` (and `sky1_gpt0`) leave a grant outstanding at shutdown; a debug kernel panics on it | No. A grant is an owned handle to a resource; one left outstanding keeps its resource reserved, and nothing is freed under it. The bus manager counts them at detach and says so (`sys/bus/src/manager.rs`, `check_ledger`); the panic is a debug assertion on that count. Open as a driver defect (it needs the board) |
-| arm64 in QEMU: an external abort during a `virtio` device's reset, once | No: QEMU's. QEMU 10.1 and 10.2 can send a guest's device access to the wrong device (BUILD-AND-TEST.md §6); none in 20 forced runs on 11.1.2 and 10 on 11.1.3, which the arm64 tests now need |
-| arm64 in QEMU: `nvme0: attach failed: controller fatal status`, three times on one day | Not shown to be ours. Seen only under QEMU 10.2, as the controller was being set up beside another PCI function, which is what the same QEMU defect produces; not in any run on QEMU 11. The driver reports the controller's status and fails the attach: no memory is used wrongly on that path. Closed with the QEMU defect; a sighting on QEMU 11 reopens it |
+| `panthor` and `sky1_gpt0` leave a grant outstanding at shutdown; a debug kernel panics on it | No, and fixed. A grant is an owned handle (`MmioGrant`, `IoGrant`, `IrqLine`, `sys/bus/src/driver.rs`): the mapping and the claim are taken down only in the handle's own drop, so one that outlives detach keeps its mapping valid and its range claimed; detach frees only the driver's instance, to which nothing but the removed interrupt handlers pointed. Both drivers forbid `unsafe`. The cause in both was a sysctl of the device whose closure held the registers and was removed after the count: fixed in `ccb63af8` (the bus removes a device's sysctls before it counts). `panthor` had a second way: a DRM file still open at detach kept the registers through the card. Fixed in P11.5 as `sky1-dp` did it: the driver gives the register window back when it stops, and a late request gets `ENODEV`. Not yet confirmed on the board (it is lent) |
+| arm64 in QEMU: an external abort during a `virtio` device's reset, once | No: QEMU's. QEMU 10.1 and 10.2 can send a guest's device access to the wrong device (BUILD-AND-TEST.md §6, with the cause read from QEMU's source and a dump of one case). Looked for again on QEMU 11: none in 20 forced runs on 11.1.2 and 10 on 11.1.3 (2026-11-30, 2026-12-02), two full arm64 boot tiers, and 45 more boots on 11.1.3 for this list (2026-12-02: every device attached, no abort, no panic) |
+| arm64 in QEMU: `nvme0: attach failed: controller fatal status`, three times on one day | The failure itself: not reproduced, and seen only under QEMU 10.2 as the controller was being set up beside another PCI function, which is what that QEMU's defect produces. In the 45 boots on 11.1.3 above `nvme0` attached 45 times. What the failure did in the driver was read for this list, and that was a memory-safety defect, now fixed: an attach that failed after enabling the controller (this exit, a failed identify, no memory) returned with the controller still enabled, or disabled but not waited for, and freed the queues it had been given. Every such exit now disables the controller, waits, and turns bus mastering off before the memory goes back (`give_up`, as FreeBSD's failed attach does). The failing exits have no test: nothing here makes QEMU's controller fail its start |
 | The Orange Pi 6 Plus does not come back from a reboot, four times in about 140 | No. Also from stock FreeBSD, after the system has shut down and called the firmware (PSCI `SYSTEM_RESET`): compat-deviations, "Defects seen once and not reproduced" |
 | The X870E stayed dark after one reboot at the end of a benchmark run, once | Unknown cause, no log, not seen in the reboots since; the same record applies. Nothing shows a memory-safety bug, and nothing can: a next sighting needs the persistent log |
 | `panthor` takes two locks in an order the lock-order checker reports | No: a possible deadlock, not a memory error. Open as a driver defect |

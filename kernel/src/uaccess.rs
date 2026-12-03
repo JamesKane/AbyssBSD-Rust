@@ -109,12 +109,25 @@ fn in_user(addr: u64, len: usize) -> bool {
 
 /// Copies `dst.len()` bytes from user address `src`.
 pub(crate) fn copy_in(dst: &mut [u8], src: u64) -> Result<(), Fault> {
-    if !in_user(src, dst.len()) {
+    // SAFETY: `dst` is writable for its length.
+    unsafe { copy_in_raw(dst.as_mut_ptr(), dst.len(), src) }
+}
+
+/// Copies `len` bytes from user address `src` to `dst`, which need not be
+/// initialized: every byte is written, or the copy fails.
+///
+/// # Safety
+///
+/// `dst` is writable for `len` bytes, and nothing else uses them
+/// meanwhile.
+#[inline]
+unsafe fn copy_in_raw(dst: *mut u8, len: usize, src: u64) -> Result<(), Fault> {
+    if !in_user(src, len) {
         return Err(Fault);
     }
-    // SAFETY: `dst` is writable for its length, and the user range was
-    // checked above.
-    unsafe { arch::user::copy_from_user(dst.as_mut_ptr(), src, dst.len()) }.map_err(|_| Fault)
+    // SAFETY: `dst` is writable for `len` bytes (the caller's contract),
+    // and the user range was checked above.
+    unsafe { arch::user::copy_from_user(dst, src, len) }.map_err(|_| Fault)
 }
 
 /// Copies `src` to user address `dst`.
@@ -264,14 +277,10 @@ impl<T: Plain> UserPtr<T> {
     /// Reads the value.
     pub(crate) fn read(self) -> Result<T, Fault> {
         let mut v = MaybeUninit::<T>::uninit();
-        // SAFETY: the buffer is the value's own storage, `size_of::<T>()`
-        // bytes. They are not initialized yet, which a slice of `u8`
-        // strictly asks for: nothing reads them through it, `copy_in`
-        // only passes it to the copy routine, which writes every byte or
-        // fails, and the value is assumed initialized only after `Ok`.
-        let bytes =
-            unsafe { core::slice::from_raw_parts_mut(v.as_mut_ptr().cast::<u8>(), size_of::<T>()) };
-        copy_in(bytes, self.addr)?;
+        // SAFETY: the buffer is the value's own storage, writable for
+        // `size_of::<T>()` bytes. They are not initialized, so no slice
+        // of them is made: the copy routine gets the pointer.
+        unsafe { copy_in_raw(v.as_mut_ptr().cast::<u8>(), size_of::<T>(), self.addr) }?;
         // SAFETY: every byte was written, and any bit pattern is a valid
         // `T` (`Plain`).
         Ok(unsafe { v.assume_init() })
@@ -280,14 +289,10 @@ impl<T: Plain> UserPtr<T> {
     /// Reads the value into `v`, in place: for a large one (a context)
     /// that would otherwise be copied again on its way out.
     pub(crate) fn read_into(self, v: &mut MaybeUninit<T>) -> Result<&T, Fault> {
-        // SAFETY: the buffer is the value's own storage, `size_of::<T>()`
-        // bytes. They are not initialized yet, which a slice of `u8`
-        // strictly asks for: nothing reads them through it, `copy_in`
-        // only passes it to the copy routine, which writes every byte or
-        // fails, and the value is assumed initialized only after `Ok`.
-        let bytes =
-            unsafe { core::slice::from_raw_parts_mut(v.as_mut_ptr().cast::<u8>(), size_of::<T>()) };
-        copy_in(bytes, self.addr)?;
+        // SAFETY: the buffer is the value's own storage, writable for
+        // `size_of::<T>()` bytes. They are not initialized, so no slice
+        // of them is made: the copy routine gets the pointer.
+        unsafe { copy_in_raw(v.as_mut_ptr().cast::<u8>(), size_of::<T>(), self.addr) }?;
         // SAFETY: every byte was written, and any bit pattern is a valid
         // `T` (`Plain`).
         Ok(unsafe { v.assume_init_ref() })

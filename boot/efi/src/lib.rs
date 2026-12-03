@@ -19,6 +19,7 @@ mod tests;
 use core::ffi::c_void;
 use core::fmt::{self, Write as _};
 use core::marker::PhantomData;
+use core::ptr::NonNull;
 
 pub use devpath::DevicePath;
 pub use file::{File, Mode};
@@ -69,7 +70,10 @@ const _: () = {
 /// The firmware's system table while boot services are active.
 #[derive(Debug)]
 pub struct SystemTable {
-    raw: &'static raw::SystemTable,
+    /// The firmware's table. Firmware owns that memory and may write it
+    /// during any service call, so no reference is ever made over it:
+    /// every use reads the fields it needs through this pointer.
+    raw: NonNull<raw::SystemTable>,
 }
 
 impl SystemTable {
@@ -82,73 +86,82 @@ impl SystemTable {
     /// second `SystemTable` that outlives an `exit_boot_services` call on
     /// this one.
     pub unsafe fn from_raw(ptr: *const raw::SystemTable) -> Option<Self> {
-        // SAFETY: the caller guarantees `ptr` is null or the live system
+        let raw = NonNull::new(ptr.cast_mut())?;
+        // SAFETY: the caller guarantees a non-null `ptr` is the live system
         // table, which firmware keeps mapped and initialised for as long as
-        // boot services run (and after: it is runtime data). A shared
-        // reference also needs the table not to be written while the
-        // reference lives, and firmware owns the memory: a service call may
-        // rewrite fields (`InstallConfigurationTable` by a firmware driver
-        // changes the table count, pointer and checksum; `ExitBootServices`
-        // clears the boot-time fields). This wrapper relies on firmware
-        // writing only inside a service call, while the wrapper reads fields
-        // only between calls; the language's rule (no write while the
-        // reference lives) is stricter than that, and only reading through
-        // the raw pointer at each use would meet it.
-        let raw = unsafe { ptr.as_ref() }?;
-        (raw.hdr.signature == raw::SystemTable::SIGNATURE).then_some(Self { raw })
+        // boot services run (and after: it is runtime data). The field is
+        // read by value through the pointer; no reference is made.
+        let signature = unsafe { (&raw const (*raw.as_ptr()).hdr.signature).read() };
+        (signature == raw::SystemTable::SIGNATURE).then_some(Self { raw })
     }
 
-    fn bs(&self) -> &raw::BootServices {
-        // SAFETY: a conforming system table has a valid boot services
-        // pointer while boot services run, which `self` existing implies.
-        // Firmware owns that table too; the wrapper only reads function
-        // pointers from it, which firmware does not change under a running
-        // image (the assumption `from_raw` describes).
-        unsafe { &*self.raw.boot_services }
+    /// The boot services table. Firmware owns it, as it does the system
+    /// table, so callers read each function pointer by value through this
+    /// pointer and make no reference over the table.
+    fn bs(&self) -> *const raw::BootServices {
+        // SAFETY: the system table is mapped and initialised (`from_raw`);
+        // the field is read by value through the pointer.
+        unsafe { (&raw const (*self.raw.as_ptr()).boot_services).read() }
     }
 
     /// The raw table address, for the kernel handoff.
     pub fn as_ptr(&self) -> *const raw::SystemTable {
-        self.raw
+        self.raw.as_ptr()
     }
 
     /// UEFI revision, e.g. `0x0002_0046` for 2.70.
     pub fn revision(&self) -> u32 {
-        self.raw.hdr.revision
+        // SAFETY: the system table is mapped and initialised (`from_raw`);
+        // the field is read by value through the pointer.
+        unsafe { (&raw const (*self.raw.as_ptr()).hdr.revision).read() }
     }
 
     /// The firmware vendor and revision.
     pub fn firmware(&self) -> Firmware {
-        Firmware {
-            vendor: self.raw.firmware_vendor,
-            revision: self.raw.firmware_revision,
-        }
+        let st = self.raw.as_ptr();
+        // SAFETY: the system table is mapped and initialised (`from_raw`);
+        // both fields are read by value through the pointer.
+        let (vendor, revision) = unsafe {
+            (
+                (&raw const (*st).firmware_vendor).read(),
+                (&raw const (*st).firmware_revision).read(),
+            )
+        };
+        Firmware { vendor, revision }
     }
 
     /// The console output device.
     pub fn console(&self) -> Console<'_> {
         Console {
-            out: self.raw.con_out,
+            // SAFETY: the system table is mapped and initialised
+            // (`from_raw`); the field is read by value through the pointer.
+            out: unsafe { (&raw const (*self.raw.as_ptr()).con_out).read() },
             _st: PhantomData,
         }
     }
 
-    /// The vendor configuration tables (ACPI, SMBIOS, …).
-    pub fn configuration_tables(&self) -> &'static [raw::ConfigurationTable] {
-        config_tables(self.raw)
+    /// The vendor configuration tables (ACPI, SMBIOS, …), each entry copied
+    /// out of the firmware's array when the iterator reaches it.
+    pub fn configuration_tables(&self) -> ConfigurationTables<'_> {
+        ConfigurationTables {
+            st: self.raw,
+            next: 0,
+            _st: PhantomData,
+        }
     }
 
     /// The configuration table with `guid`, if present.
     pub fn configuration_table(&self, guid: Guid) -> Option<*const c_void> {
         self.configuration_tables()
-            .iter()
             .find(|t| t.vendor_guid.get() == guid)
             .map(|t| t.vendor_table)
     }
 
     /// The runtime services table.
     pub fn runtime_services(&self) -> *const raw::RuntimeServices {
-        self.raw.runtime_services
+        // SAFETY: the system table is mapped and initialised (`from_raw`);
+        // the field is read by value through the pointer.
+        unsafe { (&raw const (*self.raw.as_ptr()).runtime_services).read() }
     }
 
     /// Allocates `pages` 4 KiB pages of `kind` memory.
@@ -160,7 +173,7 @@ impl SystemTable {
         };
         // SAFETY: `addr` is a valid out-pointer; the arguments follow the
         // AllocatePages contract.
-        unsafe { (self.bs().allocate_pages)(ty, kind.0, pages, &raw mut addr) }.ok()?;
+        unsafe { ((*self.bs()).allocate_pages)(ty, kind.0, pages, &raw mut addr) }.ok()?;
         Ok(addr)
     }
 
@@ -171,14 +184,14 @@ impl SystemTable {
     /// Nothing may use the pages afterwards.
     pub unsafe fn free_pages(&self, addr: u64, pages: usize) -> Result<()> {
         // SAFETY: the caller gives up the pages.
-        unsafe { (self.bs().free_pages)(addr, pages) }.ok()
+        unsafe { ((*self.bs()).free_pages)(addr, pages) }.ok()
     }
 
     /// Allocates `size` bytes of pool memory of `kind`, 8-byte aligned.
     pub fn allocate_pool(&self, kind: MemoryType, size: usize) -> Result<*mut u8> {
         let mut p = core::ptr::null_mut();
         // SAFETY: valid out-pointer.
-        unsafe { (self.bs().allocate_pool)(kind.0, size, &raw mut p) }.ok()?;
+        unsafe { ((*self.bs()).allocate_pool)(kind.0, size, &raw mut p) }.ok()?;
         Ok(p)
     }
 
@@ -190,7 +203,7 @@ impl SystemTable {
     /// afterwards.
     pub unsafe fn free_pool(&self, p: *mut u8) -> Result<()> {
         // SAFETY: per the caller's contract.
-        unsafe { (self.bs().free_pool)(p) }.ok()
+        unsafe { ((*self.bs()).free_pool)(p) }.ok()
     }
 
     /// Bytes needed for the memory map right now, with slack for the
@@ -200,7 +213,7 @@ impl SystemTable {
         // SAFETY: a zero-size query with a null buffer is allowed and only
         // writes the out-parameters.
         let status = unsafe {
-            (self.bs().get_memory_map)(
+            ((*self.bs()).get_memory_map)(
                 &raw mut size,
                 core::ptr::null_mut(),
                 &raw mut key,
@@ -220,7 +233,7 @@ impl SystemTable {
 
     /// Reads the current memory map into `buf`.
     pub fn memory_map<'b>(&self, buf: &'b mut [u8]) -> Result<MemoryMap<'b>> {
-        memory_map(self.bs(), buf)
+        memory_map(self, buf)
     }
 
     /// The protocol `P` on `handle`.
@@ -228,7 +241,7 @@ impl SystemTable {
         let guid = raw::RawGuid::new(P::GUID);
         let mut out = core::ptr::null_mut();
         // SAFETY: valid GUID and out-pointer.
-        unsafe { (self.bs().handle_protocol)(handle, &raw const guid, &raw mut out) }.ok()?;
+        unsafe { ((*self.bs()).handle_protocol)(handle, &raw const guid, &raw mut out) }.ok()?;
         if out.is_null() {
             return Err(Status::NOT_FOUND);
         }
@@ -241,7 +254,7 @@ impl SystemTable {
         let mut out = core::ptr::null_mut();
         // SAFETY: valid GUID and out-pointer; no registration key.
         unsafe {
-            (self.bs().locate_protocol)(&raw const guid, core::ptr::null_mut(), &raw mut out)
+            ((*self.bs()).locate_protocol)(&raw const guid, core::ptr::null_mut(), &raw mut out)
         }
         .ok()?;
         if out.is_null() {
@@ -264,7 +277,7 @@ impl SystemTable {
         let (mut n, mut buf) = (0usize, core::ptr::null_mut());
         // SAFETY: `ByProtocol` (2) with a valid GUID and out-pointers.
         unsafe {
-            (self.bs().locate_handle_buffer)(
+            ((*self.bs()).locate_handle_buffer)(
                 2,
                 &raw const guid,
                 core::ptr::null_mut(),
@@ -321,7 +334,7 @@ impl SystemTable {
         // SAFETY: valid NUL-terminated name, GUID, and buffer; the runtime
         // services table is valid while boot services run.
         unsafe {
-            ((*self.raw.runtime_services).get_variable)(
+            ((*self.runtime_services()).get_variable)(
                 name.as_ptr(),
                 &raw const guid,
                 &raw mut attrs,
@@ -343,7 +356,7 @@ impl SystemTable {
         let guid = raw::RawGuid::new(vendor);
         // SAFETY: as for `get_variable`.
         unsafe {
-            ((*self.raw.runtime_services).set_variable)(
+            ((*self.runtime_services()).set_variable)(
                 name.as_ptr(),
                 &raw const guid,
                 NV_BS_RT,
@@ -358,13 +371,13 @@ impl SystemTable {
     /// five minutes after boot).
     pub fn disable_watchdog(&self) -> Result<()> {
         // SAFETY: a zero timeout with no data disables the watchdog.
-        unsafe { (self.bs().set_watchdog_timer)(0, 0, 0, core::ptr::null()) }.ok()
+        unsafe { ((*self.bs()).set_watchdog_timer)(0, 0, 0, core::ptr::null()) }.ok()
     }
 
     /// Busy-waits for `us` microseconds.
     pub fn stall(&self, us: usize) {
         // SAFETY: Stall has no preconditions.
-        let _ = unsafe { (self.bs().stall)(us) };
+        let _ = unsafe { ((*self.bs()).stall)(us) };
     }
 
     /// Asks firmware to power the machine off or reset it.
@@ -386,12 +399,12 @@ impl SystemTable {
         let bs = self.bs();
         for _ in 0..2 {
             let (key, len, desc_size) = {
-                let map = memory_map(bs, buf)?;
+                let map = memory_map(&self, buf)?;
                 (map.key, map.byte_len(), map.descriptor_size())
             };
             // SAFETY: `image` is our image handle and `key` is current, or
             // firmware rejects the call and we retry with a fresh map.
-            if unsafe { (bs.exit_boot_services)(image, key) } == Status::SUCCESS {
+            if unsafe { ((*bs).exit_boot_services)(image, key) } == Status::SUCCESS {
                 let rt = RuntimeTable { raw: self.raw };
                 // Boot services are gone; describe the map already read.
                 let map = MemoryMap::new(&buf[..len], key, desc_size)?;
@@ -402,22 +415,53 @@ impl SystemTable {
     }
 }
 
-fn config_tables(raw: &'static raw::SystemTable) -> &'static [raw::ConfigurationTable] {
-    if raw.configuration_table.is_null() {
-        return &[];
-    }
-    // SAFETY: firmware publishes `number_of_table_entries` entries at
-    // `configuration_table`, in memory that stays valid after boot services
-    // (runtime data).
-    unsafe { core::slice::from_raw_parts(raw.configuration_table, raw.number_of_table_entries) }
+/// The entries of the firmware's configuration table array, by value.
+///
+/// Firmware may replace the array during a service call
+/// (`InstallConfigurationTable`), so each step reads the array's address
+/// and length from the system table again and copies one entry out.
+#[derive(Debug)]
+pub struct ConfigurationTables<'st> {
+    st: NonNull<raw::SystemTable>,
+    next: usize,
+    _st: PhantomData<&'st SystemTable>,
 }
 
-fn memory_map<'b>(bs: &raw::BootServices, buf: &'b mut [u8]) -> Result<MemoryMap<'b>> {
+impl Iterator for ConfigurationTables<'_> {
+    type Item = raw::ConfigurationTable;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let st = self.st.as_ptr();
+        // SAFETY: the system table is mapped and initialised
+        // (`SystemTable::from_raw`); both fields are read by value through
+        // the pointer.
+        let (tables, count) = unsafe {
+            (
+                (&raw const (*st).configuration_table).read(),
+                (&raw const (*st).number_of_table_entries).read(),
+            )
+        };
+        if tables.is_null() || self.next >= count {
+            return None;
+        }
+        // SAFETY: firmware publishes `count` entries at `tables`, and
+        // `next` is below `count`; the entry is copied out, so nothing
+        // refers to the firmware's array afterwards.
+        let entry = unsafe { tables.add(self.next).read() };
+        self.next += 1;
+        Some(entry)
+    }
+}
+
+fn memory_map<'b>(st: &SystemTable, buf: &'b mut [u8]) -> Result<MemoryMap<'b>> {
     let (mut size, mut key, mut desc_size, mut version) = (buf.len(), 0, 0, 0);
-    // SAFETY: `buf` is writable for `size` bytes; descriptors are written
-    // with unaligned-safe stride handling on the read side.
+    let bs = st.bs();
+    // SAFETY: `bs` is the live boot services table (`st` existing implies
+    // it), and the function pointer is read from it by value;
+    // `buf` is writable for `size` bytes; descriptors are written with
+    // unaligned-safe stride handling on the read side.
     unsafe {
-        (bs.get_memory_map)(
+        ((*bs).get_memory_map)(
             &raw mut size,
             buf.as_mut_ptr().cast(),
             &raw mut key,
@@ -429,19 +473,25 @@ fn memory_map<'b>(bs: &raw::BootServices, buf: &'b mut [u8]) -> Result<MemoryMap
     MemoryMap::new(&buf[..size], key, desc_size)
 }
 
-fn reset(raw: &raw::SystemTable, kind: ResetKind, status: Status) -> ! {
+fn reset(raw: NonNull<raw::SystemTable>, kind: ResetKind, status: Status) -> ! {
+    // SAFETY: `raw` is the system table a `SystemTable` or `RuntimeTable`
+    // holds, mapped for the life of the system; the field is read by value
+    // through the pointer.
+    let rt = unsafe { (&raw const (*raw.as_ptr()).runtime_services).read() };
     // SAFETY: the runtime services table is valid for the life of the
-    // system, before and after ExitBootServices.
-    let rt = unsafe { &*raw.runtime_services };
-    // SAFETY: `ResetSystem` takes no data when `data_size` is zero.
-    unsafe { (rt.reset_system)(kind as u32, status, 0, core::ptr::null()) }
+    // system, before and after ExitBootServices, and the function pointer
+    // is read from it by value; `ResetSystem` takes no data when
+    // `data_size` is zero.
+    unsafe { ((*rt).reset_system)(kind as u32, status, 0, core::ptr::null()) }
 }
 
 /// The system table after `ExitBootServices`: runtime services and
 /// configuration tables only.
 #[derive(Debug)]
 pub struct RuntimeTable {
-    raw: &'static raw::SystemTable,
+    /// The firmware's table, read through the pointer at each use (see
+    /// [`SystemTable`]).
+    raw: NonNull<raw::SystemTable>,
 }
 
 impl RuntimeTable {

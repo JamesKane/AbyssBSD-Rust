@@ -380,8 +380,10 @@ fn absent_port(s: &Serial) -> Option<u16> {
     let Serial::Ns16550Port { port } = *s else {
         return None;
     };
-    // SAFETY: only reads and writes the port's scratch register.
-    let ports = Ports(unsafe { crate::arch::cpu::PortBlock::new(port) });
+    // SAFETY: the eight ports are the serial port's own registers (the
+    // loader used it), and the probe reads and writes only its scratch
+    // register.
+    let ports = Ports(unsafe { crate::arch::cpu::PortBlock::new(port, 8) });
     (!uart_16550::Uart::present(&ports)).then_some(port)
 }
 
@@ -407,7 +409,7 @@ pub(crate) fn init(info: &BootInfo) {
                 Serial::Ns16550Port { port } => {
                     // SAFETY: a UART answered at this port, or firmware
                     // described it.
-                    let ports = Ports(unsafe { crate::arch::cpu::PortBlock::new(port) });
+                    let ports = Ports(unsafe { crate::arch::cpu::PortBlock::new(port, 8) });
                     SerialSink::Port(uart_16550::Uart::init(ports))
                 }
                 #[cfg(not(target_arch = "x86_64"))]
@@ -616,6 +618,81 @@ pub(crate) fn dual_report() -> Option<&'static str> {
     })
 }
 
+/// A framebuffer's pixels for `vt`, written through a raw pointer: the
+/// memory is also written by the graphics card's driver on the loader's
+/// framebuffer (`gopkms`) and by programs that map it (`vtcons`), so no
+/// reference to it is ever made.
+#[derive(Debug)]
+pub(crate) struct FramePixels {
+    base: *mut u32,
+    len: usize,
+}
+
+// SAFETY: the pixels are device memory mapped for the life of the kernel
+// (`FramePixels::new`), reached only through the raw pointer, from
+// whichever thread holds the value.
+unsafe impl Send for FramePixels {}
+
+impl FramePixels {
+    /// The `len` pixels at `base`.
+    ///
+    /// # Safety
+    ///
+    /// `base` is aligned for a pixel, and `len` pixels from it are mapped
+    /// for writing and stay so for the life of the kernel. No reference
+    /// to that memory exists or is made while the value lives; others
+    /// write it only through raw pointers or from user mode.
+    pub(crate) unsafe fn new(base: *mut u32, len: usize) -> Self {
+        Self { base, len }
+    }
+
+    /// `n` if the `n` pixels at `at` are inside the pixels, else 0.
+    fn inside(&self, at: usize, n: usize) -> usize {
+        match at.checked_add(n) {
+            Some(end) if end <= self.len => n,
+            _ => 0,
+        }
+    }
+}
+
+impl vt::Pixels for FramePixels {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn fill(&mut self, at: usize, n: usize, value: u32) {
+        for i in 0..self.inside(at, n) {
+            // SAFETY: `at + i` is inside the `len` pixels mapped at
+            // `base` (`new`'s contract, and `inside`); the write is
+            // through the raw pointer, so it claims nothing about the
+            // memory's other writers.
+            unsafe { self.base.add(at + i).write(value) };
+        }
+    }
+
+    fn put(&mut self, at: usize, src: &[u32]) {
+        let n = self.inside(at, src.len());
+        if n == 0 {
+            return;
+        }
+        // SAFETY: `n` pixels from `at` are inside the `len` mapped at
+        // `base` (`new`'s contract, and `inside`); `src` is kernel
+        // memory, which device memory does not overlap; the copy goes
+        // through raw pointers.
+        unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), self.base.add(at), n) };
+    }
+
+    fn get(&self, at: usize) -> u32 {
+        if self.inside(at, 1) == 0 {
+            return 0;
+        }
+        // SAFETY: `at` is inside the `len` pixels mapped at `base`; a
+        // pixel is a plain integer, so whatever a concurrent writer left
+        // is a value.
+        unsafe { self.base.add(at).read_volatile() }
+    }
+}
+
 /// Gives the framebuffer to `vt`, with what the early console showed
 /// and its physical base; the early console stops drawing.
 pub(crate) fn take_framebuffer() -> Option<(vt::Display, Vec<u8>, u64)> {
@@ -626,12 +703,12 @@ pub(crate) fn take_framebuffer() -> Option<(vt::Display, Vec<u8>, u64)> {
     let early = c.early[..c.early_len].to_vec();
     c.early_len = 0;
     // SAFETY: the loader mapped the framebuffer write-combining at
-    // `virt` for `len` pixels; the early console that used it is gone,
-    // so `vt` is its only user from here on.
-    let pixels = unsafe { core::slice::from_raw_parts_mut(f.virt as *mut u32, f.len) };
+    // `virt` for `len` pixels, for the life of the kernel; the early
+    // console's slice over it is gone (above).
+    let pixels = unsafe { FramePixels::new(f.virt as *mut u32, f.len) };
     Some((
         vt::Display {
-            pixels,
+            pixels: alloc::boxed::Box::new(pixels),
             width: f.width,
             height: f.height,
             stride: f.stride,
@@ -866,7 +943,7 @@ fn lock_for_report() -> Option<sync::SpinGuard<'static, Sinks>> {
 /// report that is not a panic (`panic::nmi`) prints through this too: it
 /// never breaks the lock, and its text is dropped if the lock stays held.
 pub(crate) fn print_panic(args: fmt::Arguments<'_>) {
-    let held = if crate::smp::stopping() {
+    let held = if crate::smp::stopping() && !crate::panic::in_nmi_report() {
         CONSOLE.try_lock()
     } else {
         let Some(c) = lock_for_report() else {

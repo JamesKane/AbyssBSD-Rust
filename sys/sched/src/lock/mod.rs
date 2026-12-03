@@ -31,7 +31,13 @@ pub type Reporter = fn(core::fmt::Arguments<'_>);
 static REPORTER: sync::Once<Reporter> = sync::Once::new();
 
 /// Sets where witness reports go. Call once.
-pub fn set_reporter(r: Reporter) {
+///
+/// # Safety
+///
+/// `r` runs while the checker holds the current thread's list of held
+/// locks: it must not take or release a lock the checker tracks (a mutex,
+/// a read-write lock, a tracked spin lock). A `sync::SpinLock` is fine.
+pub unsafe fn set_reporter(r: Reporter) {
     let _ = REPORTER.set(r);
 }
 

@@ -98,13 +98,32 @@ pub fn if_data(ifp: &Ifnet) -> IfData {
     }
 }
 
-pub(crate) fn put<T: Copy>(out: &mut Vec<u8>, v: &T) {
-    // SAFETY: the condition is the callers', and the `Copy` bound does not
-    // enforce it: `T` must have no implicit padding, so that all
-    // `size_of::<T>()` bytes are initialized. Every caller in this crate
-    // passes an `abi` routing message header, a `#[repr(C)]` record of
-    // integers whose padding is explicit spare fields. A new record type
-    // must keep that before it is passed here.
+/// A record [`put`] may copy out as bytes.
+///
+/// # Safety
+/// The type has no implicit padding: every one of its `size_of` bytes is
+/// initialized in every value.
+pub(crate) unsafe trait Record: Copy {}
+
+// SAFETY: the routing message headers of `lib/base/abi`: `#[repr(C)]`
+// records of integers (and of `IfData` and `RtMetrics`, which are the
+// same) whose padding is explicit spare fields, their sizes checked
+// against FreeBSD's by `abi-check`.
+unsafe impl Record for abi::net::RtMsghdr {}
+// SAFETY: as above.
+unsafe impl Record for abi::net::IfMsghdr {}
+// SAFETY: as above.
+unsafe impl Record for abi::net::IfMsghdrl {}
+// SAFETY: as above.
+unsafe impl Record for abi::net::IfaMsghdr {}
+// SAFETY: as above.
+unsafe impl Record for abi::net::IfaMsghdrl {}
+// SAFETY: as above.
+unsafe impl Record for abi::net::IfmaMsghdr {}
+
+pub(crate) fn put<T: Record>(out: &mut Vec<u8>, v: &T) {
+    // SAFETY: a `Record` has no implicit padding, so all `size_of::<T>()`
+    // bytes of `v` are initialized.
     let b =
         unsafe { core::slice::from_raw_parts(core::ptr::from_ref(v).cast::<u8>(), size_of::<T>()) };
     out.extend_from_slice(b);

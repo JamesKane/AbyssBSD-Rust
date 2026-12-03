@@ -64,7 +64,7 @@ impl MutexCore {
 
     #[inline]
     fn lock(&self, s: &Sleepable) {
-        let me = crate::current();
+        let me = crate::current_ref();
         let me_word = ptr::from_ref(me).expose_provenance();
         witness::acquire(self.class, ptr::from_ref(self).addr());
         // Acquire: the previous owner's writes are visible to us.
@@ -180,7 +180,7 @@ impl MutexCore {
 
     #[inline]
     fn unlock(&self) {
-        let me = crate::current();
+        let me = crate::current_ref();
         let me_word = ptr::from_ref(me).expose_provenance();
         witness::release(ptr::from_ref(self).addr());
         // Release: our writes are visible to the next owner.
@@ -324,7 +324,7 @@ impl<T> Mutex<T> {
 
     /// Locks if nobody holds the lock now, without waiting.
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
-        let me = ptr::from_ref(crate::current()).expose_provenance();
+        let me = ptr::from_ref(crate::current_ref()).expose_provenance();
         self.core
             .owner
             .compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed)
@@ -353,7 +353,7 @@ impl<T> Mutex<T> {
     /// Whether the running thread holds the lock (exact: only this thread
     /// makes it so or not).
     pub fn is_mine(&self) -> bool {
-        ptr::eq(self.core.owner_thread(), crate::current())
+        ptr::eq(self.core.owner_thread(), crate::current_ref())
     }
 }
 

@@ -46,10 +46,29 @@ const PALETTE: [[u32; 3]; 16] = [
     [100, 100, 100],
 ];
 
+/// A framebuffer's pixels, written without a reference to them: the
+/// memory is a device's, and a graphics card's driver or a program that
+/// mapped it may write it too, which a `&mut [u32]` held here would not
+/// allow. An implementation ignores what lies outside its pixels.
+pub trait Pixels: Send + core::fmt::Debug {
+    /// How many pixels there are.
+    fn len(&self) -> usize;
+    /// Whether there are none.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// Sets the `n` pixels from `at` to `value`.
+    fn fill(&mut self, at: usize, n: usize, value: u32);
+    /// Writes `src` at pixel `at`.
+    fn put(&mut self, at: usize, src: &[u32]);
+    /// Pixel `at`; 0 outside the pixels.
+    fn get(&self, at: usize) -> u32;
+}
+
 /// A linear 32-bit framebuffer.
 #[derive(Debug)]
 pub struct Display {
-    pub pixels: &'static mut [u32],
+    pub pixels: alloc::boxed::Box<dyn Pixels>,
     pub width: u32,
     pub height: u32,
     /// Pixels per scan line.
@@ -183,10 +202,18 @@ impl Renderer {
         self.size
     }
 
-    /// The framebuffer's pixels.
+    /// A copy of the framebuffer's pixels.
     #[cfg(test)]
-    pub(crate) fn pixels(&mut self) -> &mut [u32] {
-        self.display.pixels
+    pub(crate) fn pixels(&mut self) -> Vec<u32> {
+        (0..self.display.pixels.len())
+            .map(|i| self.display.pixels.get(i))
+            .collect()
+    }
+
+    /// Sets pixel `at` behind the renderer's back.
+    #[cfg(test)]
+    pub(crate) fn poke(&mut self, at: usize, value: u32) {
+        self.display.pixels.fill(at, 1, value);
     }
 
     /// Forgets what is on the screen and blanks it, so the next frame
@@ -216,9 +243,8 @@ impl Renderer {
         if band * BAND >= h {
             return false;
         }
-        let rows = self.display.pixels.chunks_mut(stride).take(h);
-        for row in rows.skip(band * BAND).take(BAND) {
-            row[..w].fill(black);
+        for row in (band * BAND..h).take(BAND) {
+            self.display.pixels.fill(row * stride, w, black);
         }
         true
     }
@@ -283,19 +309,22 @@ impl Renderer {
         if fw == 8 {
             for (dy, &bits) in bitmap.iter().enumerate() {
                 let at = (y + dy) * stride + x;
-                let line = &mut self.display.pixels[at..at + 8];
+                let mut line = [0; 8];
                 line[..4].copy_from_slice(&lut[usize::from(bits >> 4)]);
                 line[4..].copy_from_slice(&lut[usize::from(bits & 15)]);
+                self.display.pixels.put(at, &line);
             }
             return;
         }
         for (dy, bits) in bitmap.chunks(fw.div_ceil(8)).enumerate() {
             let at = (y + dy) * stride + x;
-            let line = &mut self.display.pixels[at..at + fw];
-            for (i, px) in line.chunks_mut(4).enumerate() {
+            for i in 0..fw.div_ceil(4) {
                 let b = bits[i / 2];
                 let n = if i % 2 == 0 { b >> 4 } else { b & 15 };
-                px.copy_from_slice(&lut[usize::from(n)][..px.len()]);
+                let len = (fw - 4 * i).min(4);
+                self.display
+                    .pixels
+                    .put(at + 4 * i, &lut[usize::from(n)][..len]);
             }
         }
     }

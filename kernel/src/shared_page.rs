@@ -43,8 +43,7 @@
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::pin::Pin;
-use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering, fence};
 
 use abi::vdso::{Bintime, Timehands, Timekeep};
 use addr::VirtAddr;
@@ -207,15 +206,44 @@ pub(crate) fn to_us(bt: Bintime) -> u64 {
     u64::try_from(bt.sec).unwrap_or(0) * 1_000_000 + usec
 }
 
+/// Reads the bintime at `bt`, a word at a time, atomically.
+///
+/// # Safety
+///
+/// `bt` points at a bintime in the shared page, aligned, that is only
+/// ever accessed atomically while it is shared ([`store_bintime`]).
+unsafe fn load_bintime(bt: *mut Bintime) -> Bintime {
+    // SAFETY: the caller's contract; both members are 64-bit words.
+    unsafe {
+        Bintime {
+            sec: AtomicI64::from_ptr(&raw mut (*bt).sec).load(Ordering::Relaxed),
+            frac: AtomicU64::from_ptr(&raw mut (*bt).frac).load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Writes `v` to the bintime at `bt`, a word at a time, atomically.
+///
+/// # Safety
+///
+/// As [`load_bintime`].
+unsafe fn store_bintime(bt: *mut Bintime, v: Bintime) {
+    // SAFETY: the caller's contract; both members are 64-bit words.
+    unsafe {
+        AtomicI64::from_ptr(&raw mut (*bt).sec).store(v.sec, Ordering::Relaxed);
+        AtomicU64::from_ptr(&raw mut (*bt).frac).store(v.frac, Ordering::Relaxed);
+    }
+}
+
 /// The uptime and the boot time, read as libc reads them.
 fn read() -> (Bintime, Bintime) {
     let tk = timekeep();
-    // SAFETY: the time keeping is in the shared page, which lives forever;
-    // its words are read atomically. The read of a slot is not atomic and
-    // may race the windup writing that slot: the race is deliberate (a
-    // seqlock, as FreeBSD's `binuptime` reads its timehands). A slot holds
-    // only plain integers, so any mix of old and new bytes is a value of
-    // its type, and a read that raced is detected by the generation and
+    // SAFETY: the time keeping is in the shared page, which lives forever,
+    // aligned for its words. A slot may be read while the windup writes
+    // it (a seqlock, as FreeBSD's `binuptime` reads its timehands), so no
+    // reference to a slot is made, and each word is read atomically, as
+    // `publish` writes it: the read is no data race. Words of two updates
+    // may be mixed, which the generation detects, and such a read is
     // thrown away before anything depends on it.
     unsafe {
         let current = AtomicU32::from_ptr(&raw mut (*tk).tk_current);
@@ -224,14 +252,19 @@ fn read() -> (Bintime, Bintime) {
             let th = slot(curr);
             let gen_ = AtomicU32::from_ptr(&raw mut (*th).th_gen);
             let g = gen_.load(Ordering::Acquire);
-            let t = ptr::read_volatile(th);
-            let delta = count().wrapping_sub(t.th_offset_count) & t.th_counter_mask;
+            let offset_count =
+                AtomicU32::from_ptr(&raw mut (*th).th_offset_count).load(Ordering::Relaxed);
+            let mask = AtomicU32::from_ptr(&raw mut (*th).th_counter_mask).load(Ordering::Relaxed);
+            let scale = AtomicU64::from_ptr(&raw mut (*th).th_scale).load(Ordering::Relaxed);
+            let offset = load_bintime(&raw mut (*th).th_offset);
+            let boottime = load_bintime(&raw mut (*th).th_boottime);
+            let delta = count().wrapping_sub(offset_count) & mask;
             fence(Ordering::Acquire);
             if g != 0
                 && curr == current.load(Ordering::Relaxed)
                 && g == gen_.load(Ordering::Relaxed)
             {
-                return (advance(t.th_offset, t.th_scale, delta), t.th_boottime);
+                return (advance(offset, scale, delta), boottime);
             }
         }
     }
@@ -299,14 +332,36 @@ fn windup(boottime: Option<Bintime>) -> Bintime {
 fn publish(i: u32, th: &Timehands) {
     let s = slot(i);
     let tk = timekeep();
-    // SAFETY: the slot is in the shared page; only the holder of `WRITER`
-    // writes it. Generation 0 marks it in progress: readers retry until the
-    // final generation is stored after the contents (release ordering).
+    // SAFETY: the slot is in the shared page, aligned for its words; only
+    // the holder of `WRITER` writes it. Generation 0 marks it in progress:
+    // readers retry until the final generation is stored after the
+    // contents (release ordering). No reference to the slot is made. The
+    // words the kernel's reader loads (`read`) are stored atomically, so
+    // a read during the update is no data race; the others are read only
+    // by programs, from user mode, and are written through the raw
+    // pointer.
     unsafe {
         let gen_ = AtomicU32::from_ptr(&raw mut (*s).th_gen);
         gen_.store(0, Ordering::Relaxed);
         fence(Ordering::Release);
-        ptr::write_volatile(s, Timehands { th_gen: 0, ..*th });
+        (&raw mut (*s).th_algo).write_volatile(th.th_algo);
+        AtomicU64::from_ptr(&raw mut (*s).th_scale).store(th.th_scale, Ordering::Relaxed);
+        AtomicU32::from_ptr(&raw mut (*s).th_offset_count)
+            .store(th.th_offset_count, Ordering::Relaxed);
+        AtomicU32::from_ptr(&raw mut (*s).th_counter_mask)
+            .store(th.th_counter_mask, Ordering::Relaxed);
+        store_bintime(&raw mut (*s).th_offset, th.th_offset);
+        store_bintime(&raw mut (*s).th_boottime, th.th_boottime);
+        #[cfg(target_arch = "x86_64")]
+        {
+            (&raw mut (*s).th_x86_shift).write_volatile(th.th_x86_shift);
+            (&raw mut (*s).th_x86_hpet_idx).write_volatile(th.th_x86_hpet_idx);
+            (&raw mut (*s).th_x86_pvc_last_systime).write_volatile(th.th_x86_pvc_last_systime);
+            (&raw mut (*s).th_x86_pvc_stable_mask).write_volatile(th.th_x86_pvc_stable_mask);
+        }
+        #[cfg(target_arch = "aarch64")]
+        (&raw mut (*s).th_physical).write_volatile(th.th_physical);
+        (&raw mut (*s).th_res).write_volatile(th.th_res);
         gen_.store(th.th_gen, Ordering::Release);
         AtomicU32::from_ptr(&raw mut (*tk).tk_current).store(i, Ordering::Release);
         AtomicU32::from_ptr(&raw mut (*tk).tk_enabled).store(

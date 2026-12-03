@@ -1054,6 +1054,7 @@ dependencies = [
  "abi",
  "bus",
  "devtree",
+ "epoch",
  "hal",
  "iommu-framework",
  "irq",

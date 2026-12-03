@@ -257,7 +257,10 @@ fn read_kept(pa: u64, out: &mut [u8]) -> Result<(), Errno> {
         return Err(Errno::ENOENT);
     }
     let range = addr::PhysRange::from_len(PhysAddr::new(pa), len).ok_or(Errno::ENOENT)?;
-    let bytes = crate::boot::phys_bytes(range);
+    // SAFETY: the range is `kept` (checked above): wholly in one region
+    // of memory the firmware keeps, which is RAM in the DMAP that the
+    // kernel never writes or hands to an allocator.
+    let bytes = unsafe { crate::boot::phys_bytes(range) };
     if bytes.len() != out.len() {
         return Err(Errno::ENOENT);
     }

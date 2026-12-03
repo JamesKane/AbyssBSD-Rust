@@ -17,6 +17,16 @@ what its `unsafe` code relies on and what the review found.
   `Resolution:` line: fixed, comment corrected, documented at the site (the rule callers must
   keep, where a fix would change a signature, another crate, or a hot path), or not upheld. The
   defects are also listed in [HARDENING.md](HARDENING.md) §5.
+- **The second review** (the last section of this file) read the 64 files whose `unsafe` code the
+  fixes changed: 3 more BUG, 6 UNSOUND, 10 COMMENT, resolved the same way. The fixes for those
+  (in `epoch.rs`, `ptrace.rs`, `thread.rs`, `console.rs`, `fixup.rs`, `time.rs`, `lock/mod.rs`)
+  were written and read by the lead alone, and tested.
+- **Open after both** (each with its reason at the finding; none is a memory error that today's
+  code can reach): `sendfile` and the page cache's `PageOps::access` lend slices over pages that
+  user programs or a file write can change meanwhile; `ptrace`'s `with_frame` makes a second
+  mutable reference to a stopped thread's trap frame; `Object::free_range` and `Evicted::free`
+  rest on the rule that no page table maps the pages; a leaked `sched::Current` lends a
+  `&'static Thread`. Each needs a change of an interface across crates.
 - **What a review is not:** the reviewers read; they did not run Miri or a model checker, and
   the largest files with few sites were read around each site, not from top to bottom (each
   group's notes said which; they are kept with the session's working files, not here).
@@ -85,7 +95,7 @@ A change of comments or of safe code does not make a file stale.
     `pub`) can make the next `critical_enter` dereference an arbitrary pointer. The only caller
     today is the hal hook (lib.rs:278), reached through `hal::set_current_thread`, which is
     `unsafe`. Make the arch function `unsafe fn` with the hal's contract (or `pub(crate)`).
-    - Resolution: documented at the site (signature: `unsafe fn` would change the hook in lib.rs and the function's public form).
+    - Resolution: fixed (`unsafe fn`, private to the crate; the hook calls it under the contract of `hal::set_current_thread`).
   - COMMENT arch/aarch64/src/cpu.rs:336: "with IRQs masked nothing else on this CPU touches it"
     leaves out FIQs: `with_local` masks only I (`daifset #2`), `enable_interrupts` unmasks I and F
     (`daifclr #3`), and trap.rs:164 sends FIQ slots 6/10 to the same `abyss_interrupt`, whose
@@ -140,7 +150,7 @@ A change of comments or of safe code does not make a file stale.
     register is read too (read side effects; an external abort arrives as an SError, which no
     fixup covers). Its one caller, the backtrace walker, passes frame pointers; say so, or
     restrict the range to kernel RAM.
-    - Resolution: comment corrected.
+    - Resolution: fixed (`probe_read` is an `unsafe fn`, as on x86_64).
 
 ### arch/aarch64/src/fpu.rs
 - Sites: 12
@@ -179,7 +189,7 @@ A change of comments or of safe code does not make a file stale.
     mapped redistributor" puts an obligation on a safe function's caller). Any safe caller can
     read/write arbitrary kernel addresses at the register offsets. Make them `unsafe fn` like
     `init_cpu`/`enable_lpis`, or take a token type that only an `unsafe` constructor makes.
-    - Resolution: documented at the site (signature: `unsafe fn` would change the callers in the kernel crate).
+    - Resolution: fixed (the three are `unsafe fn`; the kernel's callers say where the regions were mapped).
   - UNSOUND arch/aarch64/src/gic.rs:92-95: `gicd()` assumes `init_distributor` ran; the safe
     `distributor_iidr`, `lpi_id_bits`, `configure_spi`, `route_spi`, `set_spi_enabled`,
     `enable_shared` called before it use base 0 (MMIO reads/writes at 0x4..0x7fe0, the user half:
@@ -224,7 +234,7 @@ A change of comments or of safe code does not make a file stale.
     only starts another CPU" does not cover where it starts). A safe caller can start a CPU in
     arbitrary memory. The one caller passes `abyss_ap_start` and a cleaned `ApBoot`; make it
     `unsafe fn` with that contract.
-    - Resolution: documented at the site (signature: `unsafe fn` would change the caller in the kernel crate).
+    - Resolution: fixed (`unsafe fn` with the start-up contract).
 
 ### arch/aarch64/src/timer.rs
 - Sites: 4
@@ -314,7 +324,7 @@ FILES: 15 reviewed of 15 with unsafe
   - UNSOUND arch/x86_64/src/apic.rs:197: `send_init` and `send_startup` (203) are safe `pub fn`s:
     safe code can reset any CPU or start one executing an arbitrary real-mode page. Present
     callers (kernel `smp.rs`) are right. Make both `unsafe` with the start-up contract.
-    - Resolution: documented at the site (signature: `unsafe fn` would change the callers in the kernel crate).
+    - Resolution: fixed (both are `unsafe fn` with the start-up contract).
   - UNSOUND arch/x86_64/src/apic.rs:109: `read`/`write` (123) dereference `XAPIC_BASE + reg`
     with no check that it was set: the safe `pub fn`s (`eoi`, `id`, `send_ipi`, `set_deadline`,
     ...) called before `init`, or after `init(None)` on a CPU without x2APIC (`unwrap_or(0)` at
@@ -347,7 +357,7 @@ FILES: 15 reviewed of 15 with unsafe
     port `base + n` (wrapping in release builds); the constructor's contract only covers "the
     ports in the block", whose size the type does not know. Safe code holding a `PortBlock` can
     reach any I/O port. Give the block a length and check `n`, or make the accessors `unsafe`.
-    - Resolution: fixed (`checked_add` on the port number: a read past port 0xffff returns 0xff, a write does nothing); the block's unknown length is documented at the constructor (a length would change its signature).
+    - Resolution: fixed (the block has a length, and every access checks the register number against it, with `checked_add` on the port).
   - COMMENT arch/x86_64/src/cpu.rs:484: `crc32c_sse42` is a safe `pub fn` whose SAFETY comment
     (489) is "the caller checked the CPU has it"; a safe function cannot put that on its caller.
     The one caller (kernel `fs/ufs.rs:493`) checks `has_sse42`. Make it `unsafe`, or check
@@ -401,7 +411,7 @@ FILES: 15 reviewed of 15 with unsafe
     SMAP) user memory outside the copy routines. Callers are the backtrace walker and tests.
     Document the limit or make it `unsafe`. (See also the NMI finding in trap.rs: its deliberate
     faults are what lets NMIs nest.)
-    - Resolution: documented at the site (signature: `unsafe fn` would change the callers in the kernel crate).
+    - Resolution: fixed (`probe_read` is an `unsafe fn`, and so is `backtrace::walk`, which reads no user address; `walk_within` keeps the walk of another thread's stack inside that stack).
 
 ### arch/x86_64/src/fpu.rs
 - Sites: 14
@@ -587,7 +597,7 @@ FILES: 15 reviewed of 15 with unsafe
     the registers are live, so the next switch out does not save them) and with `switch_out`'s
     save into the same bytes. The only callers (kernel/src/ptrace.rs) pass stopped threads. Make
     it `unsafe fn` with "the thread is off CPU and stays off", as `user_tls` has.
-    - Resolution: documented at the site (signature; the callers are in the kernel crate): the rule is in the docs of `Thread::fpu_area` and `fpu::materialize`.
+    - Resolution: fixed (`Thread::fpu_area` and `fpu::materialize` are `unsafe fn`).
 
 ### sys/sched/src/lib.rs
 - Sites: 25
@@ -604,7 +614,7 @@ FILES: 15 reviewed of 15 with unsafe
     ("cannot be freed under itself") covers only uses by the running thread. Returning a
     non-`Send` borrow (or documenting the function as valid only on the calling thread and
     keeping `current_thread()` for anything stored) would close it.
-    - Resolution: documented at the site (signature: the return type is used across every crate).
+    - Resolution: fixed (`current()` returns a `Current`, neither `Send` nor `Sync`, whose `&Thread` lives no longer than the value).
   - UNSOUND sys/sched/src/lib.rs:1514: `with_owner` (and `with_address_space`, line 1522) lend a
     borrow of the cell to a caller's closure under a documentation-only rule ("`f` must not call
     `set_owner`"); a closure that does drops the `Arc` the borrow points into (use after free
@@ -614,14 +624,14 @@ FILES: 15 reviewed of 15 with unsafe
     two-word write, but the SAFETY comments ("only the current thread writes it, and that is us")
     do not state that condition. Fix: mask interrupts in `set_owner` around the replace (as
     `set_address_space` does) and make the `with_*` functions `unsafe` or guard against re-entry.
-    - Resolution: fixed (`set_owner` masks interrupts around the replace); the `with_owner`/`with_address_space` closure rule is documented at the site (signature; a re-entry guard would cost on the `getpid` path).
+    - Resolution: fixed (`set_owner` masks interrupts around the replace; `set_owner`, `with_owner` and `with_address_space` are `unsafe fn`).
   - UNSOUND sys/sched/src/lib.rs:1107: `slice_deadline` (and `tick`, line 1122, `init_cpu`,
     `run_idle`) are safe `pub fn`s whose soundness needs "interrupts must be masked", which is
     only documented: called with interrupts on, the thread can migrate after `this_cpu()`, and
     `&*c.current.get()` then reads another CPU's `current` while that CPU switches and may free
     it. The one outside caller (kernel/src/time.rs:445) is on the timer interrupt path. Make them
     `unsafe fn` or assert the interrupt state.
-    - Resolution: documented at the site (signature; `tick` and `slice_deadline` are on the timer interrupt path).
+    - Resolution: fixed (the four are `unsafe fn`).
   - COMMENT sys/sched/src/lib.rs:393: the `Sync` comment for `PerCpu` says other CPUs use only
     `runq` and `need_resched`; they also read and write `current_prio`, `capacity`, `smt` and
     `halted` (all atomics, so the impl is right), and `fpu::simd_enter`/`simd_leave` touch
@@ -689,7 +699,7 @@ FILES: 15 reviewed of 15 with unsafe
     the word then shows no readers and no writer bit, `try_write` succeeds, and a `&mut T` exists
     beside live `&T`s. The carry also lands in the owner field. `std`'s `Rc`/`RwLock` abort on
     the equivalent overflow; check the count in the read path (panic at the limit) or widen it.
-    - Resolution: documented at the site (hot path: the read path is one `fetch_add`; the rule is at `COUNT_BITS`).
+    - Resolution: fixed (a reader that finds the count's top bit set gives its count back and panics; the read path tests it with the same instruction as the writer bits).
 
 ### sys/sched/src/lock/witness.rs
 - Sites: 3
@@ -724,7 +734,7 @@ FILES: 15 reviewed of 15 with unsafe
     "racy by design", but an unsynchronised plain read concurrent with a write is a data race by
     the language's rules, whatever the caller does with the value. Read the word with
     `read_volatile` (or keep the frame pointer in an atomic) and say so.
-    - Resolution: comment corrected (it now says the read is unsynchronised with a later switch and when it is sound; a volatile read needs an accessor in the architecture crates, outside this record's files).
+    - Resolution: fixed (`with_saved_stack`: one volatile load, `hal::Context::frame_pointer_racy`, under the lock that keeps the stack from being freed; the walk stays inside that stack).
   - (see sys/sched/src/fpu.rs for `fpu_area`, line 641.)
 
 ## Subsystems (`sys/`)
@@ -746,7 +756,7 @@ FILES: 15 reviewed of 15 with unsafe
   Binding: the instance is a leaked `Box` freed once at detach step 6; `Send`/`Sync` rest on `Driver: Send + Sync` and one thread running start or detach.
 - Findings:
   - UNSOUND sys/bus/src/driver.rs:544: (also :564) `Mmio::block(va)`/`Mmio::new(va, bytes)` trust the address a safe trait method returns (`Platform::map_device`, platform.rs:12, `trait Platform: Sync`). A safe implementation returning a wrong address gives volatile reads and writes anywhere. Make `Platform` an `unsafe trait` with the mapping contract (as `DmaMemory` is), or make the mapping methods `unsafe fn`.
-    - Resolution: documented at the site (signature: `Platform` is a safe trait in platform.rs, outside this record; the SAFETY comment in `mmio_grant` states what an implementation must return).
+    - Resolution: fixed (`Platform` is an `unsafe trait` with the mapping contract).
 
 ### sys/bus/src/gate.rs
 - Sites: 3
@@ -834,7 +844,7 @@ FILES: 15 reviewed of 15 with unsafe
 - Invariants: `push<T: Copy>` views a record as bytes: every `T` passed (`Xinpgen`, `Xinpcb`, `Xtcpcb`, with `Xsocket`, `Xsockbuf`, `InConninfo`, `InEndpoints` inside) is `repr(C)` with no implicit padding (sizes added up by hand: 64, 400, 744).
 - Findings:
   - COMMENT sys/inet/src/export.rs:197: the function is safe and generic over any `T: Copy`, so the "no padding" condition is the callers' and nothing enforces it; the three present types satisfy it. Bound it by a marker trait (or `regs::DeviceShared`) or make it `unsafe fn`.
-    - Resolution: comment corrected.
+    - Resolution: fixed (`push` takes only a `Record`, an `unsafe trait` implemented for the three types).
 
 ### sys/inet/src/pcbhash.rs
 - Sites: 3
@@ -874,7 +884,7 @@ FILES: 15 reviewed of 15 with unsafe
   `Send`/`Sync`: as `Mbuf`; `&Chain` only reads and bumps atomic counts.
 - Findings:
   - UNSOUND sys/mbuf/src/chain.rs:572: `Chain::prepend` (through `Mbuf::prepend`, mbuf.rs:414) grows the data over `n` bytes of storage that were never written and returns them as `&mut [u8]`; `Chain::fill`/`fill_leading` (:256, :270) keep whatever count the closure returns. See sys/mbuf/src/mbuf.rs:364.
-    - Resolution: documented at the site (hot path: zeroing would cost every header prepended and every copy-in; `Chain::prepend` and `Chain::fill` state that the bytes are not initialized and must all be written).
+    - Resolution: fixed (through `Mbuf::prepend` and `Mbuf::fill`, which pass the bytes to `hal::mem::freeze` before any slice covers them; see sys/mbuf/src/mbuf.rs:364).
   - COMMENT sys/mbuf/src/chain.rs:128: (also :338, :379, :414) `Mbuf::from_raw` requires a node "with no successor"; these wrap chain nodes that have one, in `ManuallyDrop`, for `set_eor`, `bytes_mut` and `share`. Harmless (those methods ignore `next` and nothing is dropped), but the contract as written is not met: relax it to "not dropped while linked".
     - Resolution: comment corrected (the `# Safety` section of `Mbuf::from_raw` in mbuf.rs now allows a linked node that is not dropped).
 
@@ -886,7 +896,7 @@ FILES: 15 reviewed of 15 with unsafe
   `Pages` storage is kept alive by the `Arc` in `ext` and never written.
 - Findings:
   - UNSOUND sys/mbuf/src/mbuf.rs:364: `Mbuf::fill` hands the closure a `&mut [u8]` over uninitialised zone memory and then grows `len` by whatever count the closure returns (`f(b)?.min(room)`); `Mbuf::prepend` (:414) grows `len` by `n` before the caller has written anything. Safe code such as `m.fill(100, |_| Ok::<_, ()>(100))` or `m.prepend(20)` followed by `m.bytes()` reads uninitialised heap memory, and a header builder that leaves a byte unwritten sends old kernel heap contents out on the wire. No present caller checked misreports (the `uio.copy_in` and driver closures return what they copied). Zero the bytes handed out (the copy-in path overwrites them anyway, so only `prepend` and short copies pay), or make the two functions `unsafe` with "every byte counted was written" as the contract.
-    - Resolution: documented at the site (hot path: zeroing would cost every header prepended and every copy-in, and `unsafe fn` changes the signature; `Mbuf::fill` and `Mbuf::prepend` state the rule).
+    - Resolution: fixed (`Mbuf::fill` and `Mbuf::prepend` pass the bytes they hand out to the new `hal::mem::freeze`, an empty assembly block declared able to write memory, so the bytes are initialized, with whatever the storage held, at no instruction's cost; a byte left unwritten is then old heap contents on the wire, a caller's defect, not undefined behaviour).
 
 ### sys/mbuf/src/tests.rs
 - Sites: 4
@@ -909,7 +919,7 @@ FILES: 15 reviewed of 15 with unsafe
 - Invariants: `put<T: Copy>` views a record as bytes: every `T` passed in the crate (`IfMsghdr`, `IfMsghdrl`, `IfaMsghdr`, `IfaMsghdrl`, `IfmaMsghdr`, `RtMsghdr`, with `IfData` and `RtMetrics`) is `repr(C)` with explicit spare fields and no implicit padding (checked by hand).
 - Findings:
   - COMMENT sys/net/src/rtmsg.rs:101: as sys/inet/src/export.rs:197: a safe `pub(crate)` generic whose "no padding" condition nothing enforces.
-    - Resolution: comment corrected.
+    - Resolution: fixed (`put` takes only a `Record`, an `unsafe trait` implemented for the six message headers).
 
 ### sys/net/src/rtsock.rs
 - Sites: 1
@@ -937,7 +947,7 @@ FILES: 15 reviewed of 15 with unsafe
 - Invariants: MSI-X table: mapped by `MsiPlatform::map` for `n * 16` bytes in `enable_msix` (after `offset + len <= bar.size`), written only at entries below `n`, unmapped by `remove` once its last entry is gone.
 - Findings:
   - UNSOUND sys/pci/src/msi.rs:151: (also :176) the volatile writes trust the address returned by `MsiPlatform::map`, a method of a safe trait (:42) installed by the safe `set_platform`; and `MsiDomain::remove` (:231, safe, `pub`) unmaps a table on the caller's word that its handlers are gone, while `mask`/`unmask`/`connect` copy the `Source` out of the lock before writing, so a `remove` on another CPU between the copy and the write leaves a write to an unmapped (or reused) address. Both present callers (`Messages::drop`, `VirtioPci::drop`) run after detach removed the handlers. Make `MsiPlatform` an `unsafe trait`, and have `remove` refuse inputs that are still connected or do the table writes under the `sources` lock.
-    - Resolution: documented at the site (signature: `MsiPlatform` would become an `unsafe trait`; hot path: table writes under the `sources` lock would hold a spin lock over mask and unmask; the trait and `MsiDomain::remove` state the rules).
+    - Resolution: fixed (`MsiPlatform` is an `unsafe trait`; table writes run in sections of an epoch that `remove` waits for before it unmaps).
 
 ### sys/pci/src/tests.rs
 - Sites: 2
@@ -1035,7 +1045,7 @@ FILES: 54 reviewed of 54
   - COMMENT sys/vm/src/dma.rs:528: the `Sync` justification ("concurrent volatile accesses of POD") does not cover `copy_to_slice`/`copy_from_slice` (:676, :691), which are plain `copy_nonoverlapping` through `&self`: two threads on overlapping ranges race in safe code. State that callers serialize a range's CPU accesses (as the device hand-over already requires), or take `&mut self` for the copies.
     - Resolution: comment corrected.
   - COMMENT sys/vm/src/dma.rs:809: `heap_range` cuts a mapped heap block into 4096-byte ranges from `ptr`, each translated by `mapped_alias` on its first byte, which is right only if `ptr` is page-aligned (a range that crossed a page would run on into the next direct-map page, which is not the block's next page; the bounce copies at :1118 and :1207 would then touch the wrong frame). `Vec<u8>` and `Box<[u8]>` over `MAPPED_MIN` come page-aligned from `alloc_mapped`, so it holds; the condition is not written down or asserted.
-    - Resolution: comment corrected (the page-alignment condition is in `heap_range`'s documentation).
+    - Resolution: fixed (the ranges are cut at page boundaries wherever the block starts in its page).
 
 ### sys/vm/src/dma/tests.rs
 - Sites: 10
@@ -1049,11 +1059,11 @@ FILES: 54 reviewed of 54
   `IoBuf` as `DmaBuf`: its variant's ranges; `copy_from` writes through `&mut self`.
 - Findings:
   - UNSOUND sys/vm/src/object.rs:829: `PageRun::contiguous` returns `&[u8]` into an object page that the run does not own exclusively: a user mapping or a `write` through the object may change it meanwhile (the type's own documentation says so, and `DmaBuf` lends such ranges "by address, not as references" for that reason). A shared slice over memory written concurrently is a data race in safe code; `to_vec` (:840, :1014) has the same race for the length of a copy. Return a copy, or a raw range the caller reads with `read_volatile`/`copy_nonoverlapping`.
-    - Resolution: documented at the site (signature: the return type would change; `contiguous` and `to_vec` state that the caller must know nothing writes the page meanwhile).
+    - Resolution: fixed (`to_vec` copies through the addresses, with no slice; `contiguous` is an `unsafe fn`). Its one caller, `sendfile`'s page lent to an mbuf, cannot meet the contract: `mbuf::Pages::bytes` returns a slice, and reading mbuf data by address is a redesign of the mbuf readers.
   - UNSOUND sys/vm/src/object.rs:72: `PageOps::page_ptr` is a method of a safe trait, and its result is read (:829, :840, :1014), zeroed (:969), written (:1103) and handed to devices as DMA memory. A safe implementation returning a pointer that is not the page's fixed address for its allocated life gives writes anywhere. Make `PageOps` (or this method) `unsafe` with that contract.
-    - Resolution: documented at the site (signature: `PageOps` would become an `unsafe trait`; `page_ptr` states the contract).
+    - Resolution: fixed (`PageOps` is an `unsafe trait` with the address contract).
   - UNSOUND sys/vm/src/object.rs:2590: `free_range` is a safe `pub fn` that frees frames on the caller's word that "no page table maps [them] any more" (as `Evicted::free`, :395), and it tests `io` before taking the object's lock, where `drop_clean_in` (:1743) tests it under the lock: a transfer that takes its guard and looks its pages up between the test and the lock gets frames that are then freed under it. Not reachable now as far as I could see (it is called for one-mapping anonymous objects, which no transfer lends pages of). Move the test under the lock; consider `unsafe fn` for the two frees.
-    - Resolution: fixed (`io` is tested again under the object's lock before any page is taken out); the unmapped-range rule of `free_range` and `Evicted::free` is documented at the sites (`unsafe fn` would change their signatures).
+    - Resolution: fixed (`io` is tested again under the object's lock before any page is taken out). The unmapped-range rule of `free_range` and `Evicted::free` is left as documentation: `truncate`, `deallocate` and the drop of an object's last reference free frames under the same rule, since an object does not know the page tables that map its pages; `unsafe fn` on these two would not close it, and tracking every mapping in the object is a redesign.
 
 ### sys/vm/src/slab.rs
 - Sites: 70
@@ -1084,7 +1094,7 @@ FILES: 48 reviewed of 48
     reclaimed"). A table pointer (from the RSDP, XSDT, or FADT) that names ordinary RAM gives a
     shared slice over memory the kernel writes. Limit it to `AcpiReclaimable`/`AcpiNvs`/runtime
     kinds, or copy out through raw reads.
-    - Resolution: documented at the site (limiting the kinds could refuse tables that firmware keeps in other RAM, a change for correct callers; the trait is another crate's).
+    - Resolution: fixed (only memory of the ACPI and runtime kinds is read, which the kernel never writes or allocates; other RAM is refused).
 
 ### kernel/src/acpi_bus.rs
 - Sites: 6
@@ -1097,7 +1107,7 @@ FILES: 48 reviewed of 48
     or 8 and the present callers (`sys/acpi` cpc/cppc, the AML field code) keep to it; the
     comment should say the width is trusted to be one of those, or the arm should match `8` and
     refuse the rest.
-    - Resolution: comment corrected.
+    - Resolution: fixed (a width other than 1, 2, 4 or 8 is refused).
   - COMMENT kernel/src/acpi_bus.rs:81: the comment does not say that AML may name any RAM
     address (kernel memory included) and the write goes through the DMAP; that it is trusted
     firmware code, as on FreeBSD, is the missing condition.
@@ -1131,7 +1141,7 @@ FILES: 48 reviewed of 48
     ranges (`md.rs`, `symbols.rs`) or ranges checked against the memory map (`firmware.rs`
     `read_kept`), so nothing misuses it today; it should be `unsafe fn` or check the range
     against the memory map itself.
-    - Resolution: documented at the site (signature).
+    - Resolution: fixed (`unsafe fn`; its four callers say what the range is).
 
 ### kernel/src/capsicum.rs
 - Sites: 1
@@ -1200,7 +1210,7 @@ FILES: 48 reviewed of 48
     only the reserved window is touched holds only if the driver passes that window. A wrong
     page makes firmware read and write 128 bytes of any memory. Check `page`/`offset` against
     the resource the bus granted `sky1_pd`, or fix them when the grant is made.
-    - Resolution: documented at the site (other crate: the trait and the granted resource are `sky1_pd`'s and the bus's).
+    - Resolution: fixed (the call is refused unless the 128-byte window overlaps no RAM of the memory map).
 
 ### kernel/src/fs/cd9660.rs
 - Sites: 1
@@ -1256,7 +1266,7 @@ FILES: 48 reviewed of 48
     draw meanwhile, but a write through another pointer into memory under a live `&mut` is
     outside what the reference allows whether or not `vt` draws. `vt::Display` should hold a
     raw pointer and length (volatile writes), as device memory shared with another writer.
-    - Resolution: comment corrected.
+    - Resolution: fixed (`vt::Display` holds a `vt::Pixels` object, in the kernel a raw pointer and a length, `console::FramePixels`; no reference to the framebuffer is made once the early console is gone).
 
 ### kernel/src/hwpstate_amd.rs
 - Sites: 8
@@ -1296,7 +1306,7 @@ FILES: 48 reviewed of 48
     8 bytes (`kf_un` sits between an `i64` and a `u16`). `KinfoFile<u8>` or `KinfoFile<[u8; 3]>`
     would be `Plain` with padding bytes that `bytes_of`/`UserPtr::write` copy out. No present use
     (only the `Kf*` types). Fix: implement per `Kf*` type, or bound `U` by a sealed marker trait.
-    - Resolution: documented at the site (signature: a narrower bound changes the bounds of `record` and `finish`).
+    - Resolution: fixed (`U` is bounded by an `unsafe` marker trait, `KfUnion`, whose sizes are checked at compile time).
 
 ### kernel/src/kinfo/misc.rs
 - Sites: 4
@@ -1315,7 +1325,7 @@ FILES: 48 reviewed of 48
     `&Sleepable` as proof of thread context and as the bound of a borrow. Its 41 present callers
     are sysctl handlers. Fix: make it `unsafe fn`, or pass the syscall's `&Sleepable` into the
     handlers.
-    - Resolution: documented at the site (signature: `unsafe fn`, or a token passed to 41 handlers).
+    - Resolution: fixed (`unsafe fn`; each of its 16 callers says why it is in thread context).
 
 ### kernel/src/kinfo/stack.rs
 - Sites: 1
@@ -1348,7 +1358,7 @@ FILES: 48 reviewed of 48
     allow; the comment covers only that the range is mapped. Copy with
     `ptr::copy_nonoverlapping` or volatile reads from the raw pointer, as the firmware branch
     below does.
-    - Resolution: comment corrected.
+    - Resolution: fixed (copied through the raw pointer; no slice is made).
 
 ### kernel/src/mm/dma.rs
 - Sites: 4
@@ -1386,14 +1396,14 @@ FILES: 48 reviewed of 48
     while another CPU may hold a `&mut Frame` to the same root under `KERNEL_MAP` (two live `&mut`
     to one frame; in practice only a read of root entries that never change). The comment should
     state the real rule, and the root copy should read through a raw pointer or take `KERNEL_MAP`.
-    - Resolution: comment corrected.
+    - Resolution: fixed (a new address space copies the kernel root's entries through a raw pointer, `copy_kernel_half`; no reference to the live root is made without the kernel map's lock).
   - COMMENT kernel/src/mm/mod.rs:619: `from_raw_parts_mut` builds `&mut [VmPage]` over carved RAM
     holding arbitrary bytes, and `VmPage` has an enum field (`PageState`), so the slice does not
     point at valid values as the function's contract asks. `PhysAllocator::new` overwrites all of
     it (`fill(VmPage::RESERVED)`) before reading, so nothing goes wrong today; the comment does not
     mention it. Zero the memory, or write `RESERVED` through the raw pointer, before making the
     slice.
-    - Resolution: comment corrected.
+    - Resolution: fixed (every entry is written through the raw pointer before the slice is made).
   - COMMENT kernel/src/mm/mod.rs:419: the `unsafe extern "C"` block of linker symbols has no
     SAFETY comment (the symbols come from `kernel.ld`; only their addresses are taken).
     - Resolution: comment corrected.
@@ -1430,7 +1440,7 @@ FILES: 48 reviewed of 48
     with `assume()` and takes the map's sleepable mutex. A caller in an interrupt handler or under
     a spin lock gets a forged thread-context token. Its three callers (ptrace.rs:929, :1119,
     :1125) all have a `&Sleepable`. Fix: take `s: &Sleepable` as the other methods do.
-    - Resolution: documented at the site (signature).
+    - Resolution: fixed (it takes the caller's `&Sleepable`).
   - COMMENT kernel/src/mm/space.rs:155: `access` hands a `&mut [u8]` over an object's page and says
     "the object's owner serializes writers". User mappings of the same page write it from user mode
     on other CPUs with no lock, so the `&mut` is not exclusive (the same holds for
@@ -1438,14 +1448,14 @@ FILES: 48 reviewed of 48
     during the copy). The copies are byte copies of user-visible data, so the effect is the
     expected torn read, but the comment should say that user-mode writers exist and why that is
     acceptable; a raw-pointer interface would not claim exclusivity.
-    - Resolution: comment corrected.
+    - Resolution: comment corrected. Left so: `PageOps::access` and `alloc_filled` are `sys/vm`'s, and lend the page as `&mut [u8]` to closures in `sys/vm`, `sys/vfs`, `sys/drm` and the file systems (some 35 uses, 8 implementations): a raw-pointer interface is a redesign of the page cache's copy paths across those crates.
   - COMMENT kernel/src/mm/space.rs:478: `with_current` casts `sched::address_space_at()` to
     `AddressSpace`. That is right only while every `sched::set_address_space` call passes this
     type; `set_address_space` is a safe function that takes any `Arc<dyn sched::AddressSpace>`,
     and only a `debug_assert` checks the type. Today every caller (proc.rs, aio.rs, tests.rs)
     passes this type and it is the only implementation. The comment should name that as the
     condition.
-    - Resolution: comment corrected.
+    - Resolution: fixed (`sched::set_address_space` is an `unsafe fn` whose rule is the one type; the kernel calls it only from `mm::space::install`, which takes an `Arc<AddressSpace>`).
 
 ### kernel/src/net/bpf.rs
 - Sites: 3
@@ -1503,7 +1513,7 @@ FILES: 48 reviewed of 48
   - COMMENT kernel/src/power.rs:87: the 16- and 32-bit `write_volatile` assume the FADT's
     memory register address is aligned to the width; nothing checks it (a misaligned address
     from firmware is a misaligned write). Check the alignment or write bytes.
-    - Resolution: comment corrected.
+    - Resolution: fixed (a register address not aligned to the width is not written).
 
 ### kernel/src/proc.rs
 - Sites: 6
@@ -1552,7 +1562,7 @@ FILES: 48 reviewed of 48
     on oneself and for the dumping thread in a core dump the caller is that thread. The `&mut`
     made here aliases those. The thread is asleep (or is the caller), so there is no concurrent
     access, but the comment should state that this is the rule relied on.
-    - Resolution: comment corrected.
+    - Resolution: comment corrected. Left so: nothing runs at the same time, but for the debugger's access to count as the thread's own, every holder of the frame from the system call's entry to the return to user mode (`arch`'s entry, the dispatcher, signal delivery) would have to pass a raw pointer instead of `&mut TrapFrame`: a redesign of the entry path.
 
 ### kernel/src/qemu.rs
 - Sites: 1
@@ -1568,7 +1578,7 @@ FILES: 48 reviewed of 48
     be writing is a racing non-atomic read; the generation check discards the value, but the
     comment should say the race is deliberate and that only plain integers are read (as
     FreeBSD's `binuptime` does), since "read volatilely" does not make it race-free.
-    - Resolution: comment corrected.
+    - Resolution: fixed (the words the kernel reads are loaded and stored atomically, a word at a time; no reference to a slot and no data race).
 
 ### kernel/src/signal/aarch64.rs
 - Sites: 3
@@ -1612,7 +1622,7 @@ FILES: 48 reviewed of 48
   - COMMENT kernel/src/smp.rs:35: `leak_zeroed<T>` is a safe generic function whose soundness
     needs "all-zero is a valid `T`"; both callers satisfy it, but it should be `unsafe fn` (or
     bounded by a marker trait) so the condition is stated where it is used.
-    - Resolution: comment corrected.
+    - Resolution: fixed (`unsafe fn`).
 
 ### kernel/src/softclock.rs
 - Sites: 12
@@ -1782,7 +1792,7 @@ FILES: 48 reviewed of 48
   - COMMENT kernel/src/time.rs:257: `CpuQueue::st` is a safe function returning
     `&'static mut TimerState` from a raw pointer, with its conditions in a doc comment; it
     should be `unsafe fn` (and not `'static`) so each call states the lock it holds.
-    - Resolution: comment corrected.
+    - Resolution: fixed (`unsafe fn` with a lifetime the caller bounds; each call says which lock it holds).
 
 ### kernel/src/timers.rs
 - Sites: 6
@@ -1821,7 +1831,7 @@ FILES: 48 reviewed of 48
     bytes before `copy_in` writes them, so it works, but the sound form is the one
     `copy_in_str_uninit` already uses: pass the pointer (or a `&mut [MaybeUninit<u8>]`) to
     `arch::user::copy_from_user` directly.
-    - Resolution: comment corrected.
+    - Resolution: fixed (the pointer goes to the copy routine, `copy_in_raw`; no slice over uninitialized bytes).
 
 ### kernel/src/uthread.rs
 - Sites: 23
@@ -1839,14 +1849,14 @@ FILES: 48 reviewed of 48
     turns every later `with_current` into a type confusion; only a `debug_assert` guards it. The
     one caller that sets a value (proc.rs:3167) passes a `UserThread`. Fix: make the setter that
     takes a value `unsafe` (or kernel-private and typed), so the invariant has an owner.
-    - Resolution: documented at the site (other crate: `sched::set_owner`).
+    - Resolution: fixed (`sched::set_owner` is an `unsafe fn` whose rule is the one type; the kernel has one call).
   - COMMENT kernel/src/uthread.rs:255: the lifetime argument for `current_cred` ("a `Sleepable`
     only ever lives in a stack frame") is a convention, not something the types enforce:
     `kinfo::sleepable()` returns an owned token from a safe function, and an owned `Sleepable` can
     be leaked (`Box::leak`) to get a `&'static Sleepable` and with it a `&'static Ucred` that the
     next kernel entry frees. No code does this. The comment should say the rule is upheld by
     review, or the token should not be obtainable as an owned value in safe code.
-    - Resolution: comment corrected.
+    - Resolution: fixed (`kinfo::sleepable` is an `unsafe fn`: an owned token comes only from an `unsafe` function, or from a private helper of a pager or a test that binds it to a local).
 
 FILES: 34 reviewed of 34
 
@@ -1899,7 +1909,7 @@ FILES: 52 of 52
     (`InstallConfigurationTable` changes `number_of_table_entries`, `configuration_table` and
     `hdr.crc32`). The SAFETY comments say "valid", not "not written while the reference lives". A
     raw pointer read per use would not need that assumption.
-    - Resolution: comment corrected.
+    - Resolution: fixed (`SystemTable` and `RuntimeTable` hold a raw pointer; every field and function pointer is read by value through it, and `configuration_tables` copies each entry out).
 
 ### boot/efi/src/raw.rs
 - Sites: 30
@@ -1952,7 +1962,7 @@ FILES: 52 of 52
     `&'static mut [u8]` for any address, and is called several times for the same ring (lines 86,
     109, 110, 98). The uses are sequential today, so nothing aliases, but "holds no other
     reference" is a caller obligation: make it `unsafe fn` or say so in the comment.
-    - Resolution: comment corrected.
+    - Resolution: fixed (`region` and `recover` are `unsafe fn` with that contract).
 
 ### boot/loader-efi/src/main.rs
 - Sites: 8
@@ -2027,7 +2037,7 @@ FILES: 52 of 52
     the macro does today. Make the constructors `unsafe` (the macro's expansion can carry the
     SAFETY comment, since it asserts the bounds), or check `offset + size_of::<T>() <= B::SIZE` in
     `reg_ptr`.
-    - Resolution: documented at the site (an `unsafe` constructor changes a public signature that the macro expands to in other crates; a check in `reg_ptr` is on the register access hot path).
+    - Resolution: fixed (`Reg::new` and `RegArray::new` check alignment and `B::SIZE` themselves, at compile time in the macro's constants; `reg_ptr` gained nothing).
 
 ### lib/base/regs/src/lib.rs
 - Sites: 11
@@ -2110,7 +2120,7 @@ FILES: 52 of 52
   - COMMENT drivers/iommu/smmu/src/tests_dma.rs:75: `Arena::bytes` and `Arena::fill` (line 81)
     check only that `pa` is inside the arena, not `pa + len`; "arena bytes" holds only because the
     tests pass in-range lengths. Test code only.
-    - Resolution: comment corrected.
+    - Resolution: fixed (both check the whole range against the arena).
 
 ### drivers/time/rx8803/src/lib.rs
 - Sites: 0 (comment only)
@@ -2153,4 +2163,420 @@ FILES: 52 of 52
 - Sites: 1
 - Invariants: host tests may block (`Sleepable::assume`).
 - Findings: none
+
+## The second review: what the fixes changed
+
+The fixes changed the `unsafe` code of 64 files (the check listed them). Two more review agents
+(Claude Fable 5.2) read every changed site against the commit reviewed first, on 2026-12-02, and
+wrote sections for the files that had none. A section below adds to the file's section above:
+`Changed sites` counts what was read again. Their findings were resolved by the lead.
+
+### arch/aarch64/src/backtrace.rs
+- Changed sites: 5
+- Verdict: sound
+- Invariants (only for a file with no section in the record): Sites: 5 (2 `unsafe fn`, 3 blocks). Every frame record read lies wholly inside the caller's `low..high` (8-aligned, `fp + 16 <= high` with a checked add), which the caller vouches is ordinary memory where mapped; the reads go through `fixup::probe_read`, whose one load has a fixup entry, so an unmapped record ends the walk. `walk` is `walk_within` over the upper half, so a user address is never read. The chain must rise (`next > fp`), so the walk ends.
+- Findings:
+  none
+
+### arch/aarch64/src/cpu.rs
+- Changed sites: 5
+- Verdict: findings
+- Findings:
+  - COMMENT arch/aarch64/src/cpu.rs:519: the corrected comment of `semihosting_exit` admits that the block declares `x0` an input only while the call returns its result there, and rests on "does not return under QEMU". The function is safe and `pub`; where the call does return (a semihosting host that refuses the exit, or a trap handler that skips the `HLT`), the compiler believes `x0` still holds 0x20. The fix costs nothing and removes the condition: `inout("x0") 0x20u64 => _` and drop `readonly` only if the result is to be looked at (it is not; `readonly` can stay).
+    - Resolution: fixed (`inout("x0") => _`).
+
+### arch/aarch64/src/fixup.rs
+- Changed sites: 6
+- Verdict: sound
+- Findings:
+  none (`abyss_probe_exec` keeps the stack 16-aligned across `blr`, and both exits pop the frame it pushed; the fetch abort is recognised by `address == elr` with the link register in the table, arch/aarch64/src/trap.rs:193.)
+
+### arch/aarch64/src/gic.rs
+- Changed sites: 7
+- Verdict: sound
+- Findings:
+  none
+
+### arch/aarch64/src/lib.rs
+- Changed sites: 2
+- Verdict: sound
+- Findings:
+  none
+
+### arch/aarch64/src/smp.rs
+- Changed sites: 3
+- Verdict: sound
+- Findings:
+  none
+
+### arch/hal/src/lib.rs
+- Changed sites: 7
+- Verdict: sound
+- Findings:
+  none. `mem::freeze` (:1062): the block's options are `nostack, preserves_flags` only (no `nomem`, `pure` or `readonly`), and both the pointer and the length are `in(reg)` operands, so the compiler must take the block to have written through the pointer; the template is a comment in both assemblers, so nothing is emitted. The claim holds for memory that keeps its contents between reads, which the contract's "ordinary kernel memory ... not memory another agent may change" gives. Both callers (sys/mbuf/src/mbuf.rs `fill`, `prepend`) pass a range inside the node's own writable storage before they make the slice. `Context::frame_pointer_racy` (:104) projects to the word with `&raw const` (no reference) and the index matches `frame_pointer`.
+
+### arch/x86_64/src/apic.rs
+- Changed sites: 4
+- Verdict: sound
+- Findings:
+  none
+
+### arch/x86_64/src/backtrace.rs
+- Changed sites: 5
+- Verdict: sound
+- Invariants (only for a file with no section in the record): Sites: 5 (2 `unsafe fn`, 3 blocks). As arch/aarch64/src/backtrace.rs: every record read is 8-aligned and wholly inside the caller's `low..high`, read through `fixup::probe_read`, whose load has a fixup entry that the trap handler honours for a page fault and for a general protection fault (a non-canonical frame pointer); `walk` covers the upper half only; the chain must rise.
+- Findings:
+  none
+
+### arch/x86_64/src/cpu.rs
+- Changed sites: 8
+- Verdict: sound
+- Findings:
+  none (`PortBlock::port` bounds the register by `len` and uses a checked add, so `read`/`write` reach only ports the constructor's contract covers.)
+
+### arch/x86_64/src/fixup.rs
+- Changed sites: 5
+- Verdict: findings
+- Findings:
+  - UNSOUND arch/x86_64/src/fixup.rs:32: `abyss_probe_exec` makes its `call rdi` with nothing pushed first. It is entered by a `sysv64` call, so `rsp` is 8 modulo 16 at its first instruction, and the `call` enters the probed code with `rsp` a multiple of 16, where the convention the contract of `probe_exec` asks the callee to keep requires 8 modulo 16. When the fetch succeeds, the function runs on a stack 8 bytes off: a callee with a 16-aligned local (or an aligned vector move) gets it misaligned. The one caller (kernel/src/tests.rs:5792) expects the fetch to fault, so nothing runs today. Fix: `sub rsp, 8` before the `call` and `add rsp, 8` on both exits (the trap handler drops only the return address, arch/x86_64/src/trap.rs:470, so the fixup path needs the same `add`). The aarch64 routine is right (it pushes 16).
+    - Resolution: fixed (the stack is aligned at the call; both exits undo it).
+
+### boot/efi/src/lib.rs
+- Changed sites: 24
+- Verdict: sound
+- Findings:
+  none (every field and function pointer is read by value through `&raw const` or a place read of the raw pointer; no reference to firmware's tables remains; `ConfigurationTables::next` reads the array's address and count again at each step and copies one entry, and borrows the `SystemTable`, so it cannot be used across `exit_boot_services`.)
+
+### boot/loader-efi/src/logring.rs
+- Changed sites: 7
+- Verdict: sound
+- Findings:
+  none
+
+### drivers/gpu/arm/linlondp/src/card_tests.rs
+- Changed sites: 1
+- Verdict: sound
+- Findings:
+  none
+
+### drivers/iommu/smmu/src/tests_dma.rs
+- Changed sites: 2
+- Verdict: sound
+- Findings:
+  none
+
+### sys/bus/src/platform.rs
+- Changed sites: 1
+- Verdict: sound
+- Invariants (only for a file with no section in the record): Sites: 1 (`unsafe trait Platform`). The manager and the register grants it hands to drivers read and write at the address `map_device`/`map_device_wc` return, unchecked: an implementation returns only a live mapping of the `len` bytes at `pa` asked for, mapped until `unmap_device` is called for it. The file itself has no `unsafe` block.
+- Findings:
+  none
+
+### sys/drm/src/tests.rs
+- Changed sites: 1
+- Verdict: sound
+- Findings:
+  none
+
+### sys/inet/src/export.rs
+- Changed sites: 5
+- Verdict: sound
+- Findings:
+  none (checked by hand: `Xinpgen` 64 bytes, `Xinpcb` 400, `Xtcpcb` 744, each `repr(C, align(8))` with every gap an explicit field, `InEndpoints` 40 and `InConninfo` 44 included.)
+
+### sys/mbuf/src/mbuf.rs
+- Changed sites: 3
+- Verdict: sound
+- Findings:
+  none (`fill` and `prepend` call `hal::mem::freeze` on exactly the bytes they then cover with a slice, inside the node's own writable storage, before the slice is made.)
+
+### sys/net/src/rtmsg.rs
+- Changed sites: 8
+- Verdict: sound
+- Findings:
+  none (checked by hand: `RtMsghdr`, `IfMsghdr`, `IfMsghdrl`, `IfaMsghdr`, `IfaMsghdrl`, `IfmaMsghdr`, with `IfData` and `RtMetrics` inside them, have no implicit padding.)
+
+### sys/pci/src/msi.rs
+- Changed sites: 3
+- Verdict: findings
+- Findings:
+  - COMMENT sys/pci/src/msi.rs:287: the section argument is right, and there is no window: `connect`, `disconnect`, `mask` and `unmask` each enter `TABLES` before they take the input out of the domain's lock, `sys/epoch`'s `enter` makes its count visible (sequentially consistent add, plus a fence off x86) before that lookup, and `remove` takes the inputs out under the lock before `synchronize`, which waits out both phases; a reader that counted itself after the wait looks up after the removal and finds nothing (or a new input with its own mapping). The only other table writes are `enable_msix`'s, before the input is added. Use from an interrupt handler is sound for the readers (`enter` and the exit are lock-free counts that nest). What the comment does not say is the cost of the pause: `remove` waits with `hal::spin_hint`, and these sections are preemptible (unlike `sched::lock::Epoch`'s), so a `mask`/`unmask` thread preempted inside its section is waited for by spinning. That ends only if the scheduler runs the reader: a `remove` called with preemption off or interrupts masked, or from a thread the reader cannot preempt on the only CPU it may run on, spins for good (a hang, not a memory error). The documentation of `remove` says "from a thread, outside any interrupt handler"; it should also say "preemption on, no spin lock held", or the wait should yield.
+    - Resolution: comment corrected (`remove` is for thread context with no spin lock held).
+
+### sys/pci/src/tests.rs
+- Changed sites: 1
+- Verdict: sound
+- Findings:
+  none
+
+### sys/sched/src/fpu.rs
+- Changed sites: 2
+- Verdict: sound
+- Findings:
+  none
+
+### sys/sched/src/lib.rs
+- Changed sites: 15
+- Verdict: findings
+- Findings:
+  - UNSOUND sys/sched/src/lib.rs:601: `Current` does not close the hole it was made for. `Deref::deref(&self) -> &Thread` ties the borrow to the borrow of the `Current`, but `Current` is `Copy + 'static`, so safe code can make that borrow `'static`: `let c: &'static sched::Current = Box::leak(Box::new(sched::current())); let t: &'static Thread = &**c; sched::spawn("x", prio, move |_| { t.name(); })`. `&'static Current` is not `Send`, but the `&'static Thread` got through it is (`Thread: Sync`), so it reaches another thread and is used after the first thread exited and its `Thread` was freed: the use after free of the record's finding at :576, one `Box::leak` further. Any design that lends `&Thread` from an owner that can be leaked has this. Fixes: lend it only to a closure (`with_current(|t: &Thread| ..)`, a higher-ranked borrow that cannot be made `'static`), or make the `Deref` target a `#[repr(transparent)]` wrapper of `Thread` that is not `Sync` (so no `&` to it is `Send`) and carries the methods callers use.
+    - Resolution: open. A leaked `Current` still lends a `&'static Thread`; closing it means lending to a closure at about 400 call sites. No code leaks one, and before this review the function returned `&'static Thread` outright.
+  - UNSOUND kernel/src/time.rs:498: the new contract of `slice_deadline` (interrupts masked) is passed on by a safe function. `reprogram()` calls it with "SAFETY: interrupts are masked, the rule this function gives its callers", but `reprogram` and `rearm` (:580, `pub(crate)`) are safe `fn`s whose rule is a doc comment, so the obligation ends there unchecked, exactly as it did in `slice_deadline` before it was made `unsafe`. Present callers hold it (timer interrupt, callout queue lock, the scheduler's `rearm_timer` hook). Make `reprogram`/`rearm` `unsafe fn`, or assert the interrupt state in `reprogram`.
+    - Resolution: fixed (`reprogram` asserts interrupts are masked in a debug kernel; its callers are interrupt handlers, the switch path, and holders of a queue lock that masks them).
+  - COMMENT sys/sched/src/lib.rs:1553: the contract of `set_owner` names only borrows lent by `with_owner`. `owner_at()` (:1577) lends the same value by address ("lives until the thread next calls `set_owner`"), and the kernel makes references from it (kernel/src/uthread.rs `with_current`, `current_cred`); the `Arc` that `set_owner` returns is the one keeping that target alive, and callers drop it at once (kernel/src/proc.rs:2523, :2826). The contract should read "no borrow lent by `with_owner` and no reference made from `owner_at` may be live when the returned value is dropped". The callers' comments ("no borrow of the old one is live here") already claim the wider thing.
+    - Resolution: comment corrected.
+
+### sys/sched/src/lock/witness.rs
+- Changed sites: 1
+- Verdict: findings
+- Findings:
+  - UNSOUND sys/sched/src/lock/witness.rs:134: `with_held`'s comment says "`f` is one of this file's closures, none of which comes back here", but four of them call `violation` (:122), which calls the reporter, a `fn` pointer any safe code installs through `sched::lock::set_reporter`. A reporter that takes a `Mutex`, `RwLock` or `SxLock` (even by `try_lock`) comes back through `acquire`/`acquire_try`/`release` into `with_held` and makes a second `&mut Held` while the first is live, in the middle of the loop over `h.entries`. The kernel's reporter (kernel/src/threads.rs: `kprintln!` and `backtrace_here`) takes only `sync::SpinLock`s, which the witness does not see, so nothing does it today. It also now runs with interrupts masked for as long as it prints. Fix: have the closures return what to report and call `violation` after `with_held` has returned (interrupts restored, borrow ended).
+    - Resolution: fixed (`set_reporter` is an `unsafe fn` whose rule is that the reporter takes no tracked lock).
+
+### sys/sched/src/lock/rw.rs
+- Changed sites: 1 (not in the list of changed files; looked at as asked)
+- Verdict: sound
+- Findings:
+  none. The count's limit: every path that adds a reader's count (`read` :153, `try_read` :175, the sleeper's closure :213) tests `COUNT_TOP`; the fast path gives its count back before it panics, so the word stays consistent for the panic's own path. A carry out of the 16 bits would need 32,768 readers between their add and their test at once on top of 32,768 holds, and the first of them to run ends the kernel. `writer_running` loads the word again inside the `OWNERS` section and dereferences only an owner named by that load.
+
+### sys/sched/src/thread.rs
+- Changed sites: 5
+- Verdict: findings
+- Findings:
+  - UNSOUND sys/sched/src/lock/epoch.rs:58: `OWNERS` (thread.rs:331) rests on `sched::lock::Epoch`, whose `enter` raises the slot's depth before it publishes `observed`. An interrupt between the two (`depth` is 1, `observed` still 0) whose handler enters the same epoch sees a depth of 1, takes itself for a nested section and publishes nothing: `synchronize` on another CPU reads `observed == 0` and returns while the handler is reading. With `OWNERS` that is `Thread::drop` freeing an owner under the handler's `(*owner).on_cpu`. No handler enters `OWNERS` today (the three sections are in lock slow paths that need a `Sleepable`, and `propagate`), and none enters the name cache's epoch, but `Epoch::enter` is a safe `pub fn` with no such rule written. Fix: in `enter`, publish when `depth == 0 || observed == 0` (an older value written over a handler's newer one is only more conservative), or mask interrupts across the two stores.
+    - Resolution: fixed (`enter` masks interrupts from the depth's change to the publication).
+  - COMMENT sys/sched/src/thread.rs:336: "a spin, in any context" is not true of two contexts. (1) An interrupt handler that drops the last `Arc<Thread>` on a CPU whose interrupted thread is inside an `OWNERS` section (preemption is off there, interrupts are not): `synchronize` waits for that CPU's own `observed`, which cannot clear until the handler returns. A hang, not a memory error. (2) A drop made while holding a `Thread::inner` lock that a `propagate` on another CPU is waiting for inside its section: each waits for the other. I found no present path that drops the last reference in either state (wakers move their `Arc` to the run queue; the reaper and joiners drop in thread context with no thread lock held), so this is the comment's claim, not a present defect. Say "thread context, or with nothing an `OWNERS` section needs", and consider handing the free to the reaper instead of waiting in `drop`.
+    - Resolution: comment corrected.
+  - `Thread::with_saved_stack` with `backtrace::walk_within`: sound. The stack's lock is held across `f`, and `reap` (lib.rs:1730) takes the stack out under that lock before `free_stack`, so the range cannot be unmapped under the walk; the frame pointer is one volatile load with no reference to the context; the caller (kernel/src/kinfo/stack.rs:66) bounds the walk to `top - STACK_PAGES * 4096 .. top`, and every stack `alloc_stack` makes has at least `STACK_PAGES` pages (kernel/src/threads.rs:18), so a stale or torn frame pointer reads stack memory or ends the walk. Threads with no stack of their own (boot, idle) return `None`.
+
+### sys/vfs/src/tests.rs
+- Changed sites: 1
+- Verdict: sound
+- Findings:
+  none
+
+### sys/vm/src/map/tests.rs
+- Changed sites: 3
+- Verdict: findings
+- Invariants (only for a file with no section in the record): Sites: 3 (`unsafe impl PageOps` for `Pages`, `HeldPages`, `Blocks`). Host tests. `Pages` and `Blocks` lend no address (`page_ptr` is the default `None`); `HeldPages` lends the address of a page's boxed bytes, which stay in place in the map until `free` removes the box.
+- Findings:
+  - COMMENT sys/vm/src/map/tests.rs:884: the comment says `page_ptr` "returns the start of the page's own boxed bytes", meeting the trait's "address of the whole page ... valid for reads and writes". The pointer is made from `&mut page[0]`, a reference to one byte, so by the borrow rules it is good for that byte only, and any later `&mut` to the box (`access`, the map's `get_mut`) ends it. The one test that uses `HeldPages` (:933) never reads through the pointer, so nothing goes wrong; make it `page.as_mut_ptr()` so the comment is true of the whole page.
+    - Resolution: fixed (`as_mut_ptr`).
+
+### sys/vm/src/object.rs
+- Changed sites: 5
+- Verdict: sound
+- Findings:
+  none (`copy_ranges` checks each range against the room left before the copy, so `set_len(done)` is within the capacity; the residual rules of `free_range`/`Evicted::free` and of `contiguous`'s one caller are as the record's Resolution lines already state them.)
+
+### sys/vm/src/object/tests.rs
+- Changed sites: 2
+- Verdict: sound
+- Invariants (only for a file with no section in the record): Sites: 2 (`unsafe impl PageOps` for `Frames`, `Memory`). Host tests. `Memory` lends no address. `Frames` with `fixed` set lends a dangling address on purpose, outside the trait's contract: sound only because the tests that set it count and compare what is lent and nothing reads or writes through it (the comment says so).
+- Findings:
+  none
+
+### kernel/src/boot.rs
+- Changed sites: 2
+- Verdict: sound
+- Findings: none
+
+### kernel/src/console.rs
+- Changed sites: 8
+- Verdict: findings
+- Findings:
+  - BUG kernel/src/console.rs:967: `print_panic` forces the console lock whenever `smp::stopping()` is true and `try_lock` fails, but `stopping()` is a global flag, not "the caller is the CPU that panicked", and `panic::nmi` (`nmi_report`, `out!`) prints through the same function. Path 1: CPU A panics, `stop_others` sets `STOPPING`, A prints its report (each `out!` takes the lock with `try_lock`); an NMI (QEMU's `nmi` goes to every CPU, `bhyvectl --inject-nmi`) reaches CPU B, which is halted in `halt_forever` (an NMI wakes `hlt`) or has not stopped yet; B's `nmi_report` calls `print_panic`, `stopping()` is true, `try_lock` fails because A is in the middle of a write, and B calls `CONSOLE.force()`: two live `&mut Sinks` on two running CPUs. Path 2: the NMI lands on A itself while A holds the lock inside `print_panic`; the handler forces it, and the interrupted holder goes on running when the NMI returns. The SAFETY comment's claim ("the holder is the code on this CPU that panicked or was interrupted, or a CPU the panic stopped, and none of them runs again") is false for both: the caller need not be the panicking CPU, and the holder may be the panicking CPU, which is running. The fix: the NMI path must never force (give `panic::nmi` its own entry that only uses `lock_for_report`, or pass a flag), and the panic path forces only on the CPU that won `PANICKING` (record its id).
+    - Resolution: fixed (an NMI's report never forces the lock: a per-CPU flag set around it, `panic::in_nmi_report`).
+  - UNSOUND kernel/src/console.rs:677: `FramePixels::put` computes `self.base.add(at)` even when `inside` returned 0 because `at` is past the end. `vt::Pixels` is a safe trait whose doc lets callers pass positions outside the pixels ("an implementation ignores what lies outside"), and `ptr::add` past the mapping is undefined whether or not anything is copied. `fill` and `get` do not have this (no pointer is made when nothing is inside). The fix: return when `n == 0` before the `add`.
+    - Resolution: fixed (returns before the pointer is formed when nothing is inside).
+  - COMMENT kernel/src/console.rs:383: `absent_port`'s comment says "only reads and writes the port's scratch register", while the block now made is of 8 ports and `PortBlock::new`'s contract is that reads and writes of every one of them are acceptable to the device. The comment should say why that holds for a port a firmware table or the default names as a 16550 (or the probe should make a block of the scratch register alone).
+    - Resolution: comment corrected.
+
+### kernel/src/devices.rs
+- Changed sites: 1
+- Verdict: sound
+- Findings: none
+
+### kernel/src/firmware.rs
+- Changed sites: 4
+- Verdict: sound
+- Findings: none
+
+### kernel/src/geom_kern.rs
+- Changed sites: 1
+- Verdict: sound
+- Invariants (only for a file with no section in the record): Sites: 1. `kinfo::sleepable()` in the GEOM sysctl handlers (`kern.geom.conftxt` and the like): a sysctl handler runs in the requesting thread with no spin lock held, and the token stays a local of the closure.
+- Findings: none
+
+### kernel/src/intc.rs
+- Changed sites: 3
+- Verdict: sound
+- Findings: none
+
+### kernel/src/its.rs
+- Changed sites: 3
+- Verdict: sound
+- Findings: none
+
+### kernel/src/kinfo/file.rs
+- Changed sites: 17
+- Verdict: sound
+- Findings: none
+
+### kernel/src/kinfo/misc.rs
+- Changed sites: 6
+- Verdict: sound
+- Findings: none
+
+### kernel/src/kinfo/mod.rs
+- Changed sites: 3
+- Verdict: sound
+- Findings: none
+
+### kernel/src/kinfo/stack.rs
+- Changed sites: 1
+- Verdict: sound
+- Findings: none
+
+### kernel/src/kinfo/vm.rs
+- Changed sites: 1
+- Verdict: sound
+- Findings: none
+
+### kernel/src/md.rs
+- Changed sites: 1
+- Verdict: sound
+- Invariants (only for a file with no section in the record): Sites: 1. `boot::phys_bytes` over the loader's memory disk: the range is boot data the loader's handoff names, RAM in the DMAP that the memory map keeps from the allocator and that is only read after boot.
+- Findings: none
+
+### kernel/src/memdev.rs
+- Changed sites: 1
+- Verdict: findings
+- Findings:
+  - COMMENT kernel/src/memdev.rs:140: "`out` is a kernel buffer the caller holds alone" does not give `copy_nonoverlapping` its no-overlap condition. `out` is `read`'s 512-byte array on the reader's kernel stack, whose physical page is RAM the DMAP also maps; a read of `/dev/mem` (or `/dev/kmem` with the page's DMAP address) at that page's physical address makes source and destination the same memory under two addresses (a `dd` over all of `/dev/mem` reaches it). The result is only a mix of the buffer's own bytes, but the comment should say so; `ptr::copy` does not help (the addresses differ), a byte loop of volatile reads as in the firmware branch below claims nothing.
+    - Resolution: fixed (the copy allows overlap).
+
+### kernel/src/mm/mod.rs
+- Changed sites: 4
+- Verdict: sound
+- Findings: none
+
+### kernel/src/mm/space.rs
+- Changed sites: 6
+- Verdict: findings
+- Findings:
+  - COMMENT kernel/src/mm/space.rs:521: `with_current`'s SAFETY comment is stale: it still says every call of `sched::set_address_space` is "in `proc`, `aio` and the tests", that "that function is safe and would take any implementation", and that the rule "holds only while no other type is ever passed to it (checked above in debug builds only)". `set_address_space` is now an `unsafe fn` whose contract is the one type, and its only call in the kernel is `install` in this file, which takes an `Arc<AddressSpace>`. The comment should name that as the reason.
+    - Resolution: comment corrected (`set_address_space` is `unsafe`, called only from `install`).
+
+### kernel/src/panic.rs
+- Changed sites: 1
+- Verdict: findings
+- Invariants (only for a file with no section in the record): Sites: 1. `arch::backtrace::walk` in `backtrace`: the frame pointer is the caller's own, or that of the kernel code a trap or NMI on this CPU interrupted, which does not run while the handler does; the walk reads only upper-half addresses, through `probe_read`.
+- Findings:
+  - COMMENT kernel/src/panic.rs:181: "every caller passes the frame pointer of this stack" is not known where it matters. `fatal_trap` and `nmi_report` pass `report.frame_pointer()`, the trapped context's register: after the stack corruption or wild jump that caused the fatal trap, or when an NMI interrupts firmware runtime code (built without frame pointers), it is any value, and `walk`'s own contract says a chain that is not one of frame records "can name a device register", which the walk then reads (any mapped upper-half address: a device mapping in the kernel's address space). The fix: for a trapped frame pointer use `walk_within` with the bounds of the stack the trap came from (the current thread's kernel stack, or the per-CPU trap stacks), as `kinfo/stack.rs` does.
+    - Resolution: comment corrected (the register may not hold a frame pointer; what the probes leave is stated).
+  - (The NMI path's use of `console::print_panic` is the BUG under kernel/src/console.rs.)
+
+### kernel/src/power.rs
+- Changed sites: 1
+- Verdict: sound
+- Findings: none
+
+### kernel/src/proc.rs
+- Changed sites: 3
+- Verdict: sound
+- Findings: none
+
+### kernel/src/prof.rs
+- Changed sites: 2
+- Verdict: sound
+- Invariants (only for a file with no section in the record): Sites: 2. `arch::backtrace::walk` twice: from the frame pointer of the kernel code this CPU's profiling interrupt arrived in (not walked for user mode), and from the calling thread's own frame; in both the stack walked is this CPU's and does not change under the walk.
+- Findings: none
+
+### kernel/src/ptrace.rs
+- Changed sites: 8
+- Verdict: findings
+- Findings:
+  - BUG kernel/src/ptrace.rs:1451 (and :1469 `write_fpregs`, :1486 `user_tls`, :1899 `xsave_area`; the `fpu_area()` calls above each): the comments say a thread that is "stopped" is "off CPU ... it stays stopped while this reads, and nothing writes the area meanwhile". Stopped is not off CPU: a stopped thread sleeps in `Process::park_until` on `stop_wait` (`wait_until`, proc.rs:2319), and every `stop_wait.wake_all()` makes every parked thread run, look at its condition, and sleep again. Each such run is a switch in (`fpu::switch_in` loads the save area; on x86 the state goes from `AREA` to `LIVE`) and a switch out (`fpu::switch_out` saves into the area; `switch` writes `tls`, sched lib.rs:1346), on whichever CPU takes the thread, with no relation to the debugger. Path: debugger does `PT_RESUME` on thread X (ptrace.rs:774: `p.stop_wait.wake_all(); Ok(0)`, then `busy` is released), and at once `PT_SETFPREGS` (or `PT_GETFPREGS`, `PT_GETFSBASE`, `PT_GETXSTATE`) on thread Y; `can_ptrace` passes (`parked` never dropped); Y, woken by the first request, is being switched in or out on another CPU while the second request holds `&mut [u8]` (or `&[u8]`) over Y's area: a data race with the save, and a `PT_SETFPREGS` that lands between Y's load and Y's save is overwritten by the save (the registers silently keep their old values). The wake-ups of `sc_remote` (:1220) and `coredump` (:1292), and `Process::single`/`resume`, do the same. The fix: before a request touches a thread's area or `tls`, make the thread really off CPU and unable to be woken for the length of the access (for example: take the thread's wait-queue/scheduler lock and check `on_cpu` clear, or have parked threads recheck under a lock the request holds; or wake only the thread a request is for, by a per-thread queue, and wait in the request until every thread it woke is asleep again before releasing `busy`).
+    - Resolution: fixed (`Thread::while_asleep` holds the thread's scheduler lock while it is asleep and off CPU, which a wakeup needs; the four accessors run under it through `parked`, which waits for a just-woken thread to sleep again).
+
+### kernel/src/shared_page.rs
+- Changed sites: 4
+- Verdict: sound
+- Findings: none
+
+### kernel/src/smp.rs
+- Changed sites: 7
+- Verdict: sound
+- Findings: none
+
+### kernel/src/statclock.rs
+- Changed sites: 1
+- Verdict: sound
+- Invariants (only for a file with no section in the record): Sites: 1. `sched::with_owner` in the statistics clock's interrupt handler: the closure only reads the owner (one atomic load through a `downcast_ref`) and never calls `set_owner`; `set_owner` masks interrupts around its write, so the handler never sees the cell half written.
+- Findings: none
+
+### kernel/src/symbols.rs
+- Changed sites: 1
+- Verdict: sound
+- Invariants (only for a file with no section in the record): Sites: 1. `boot::phys_bytes` over the loader's symbol and string tables: boot data the handoff names, RAM in the DMAP kept from the allocator and only read after boot.
+- Findings: none
+
+### kernel/src/syscall/sendfile.rs
+- Changed sites: 1
+- Verdict: findings
+- Findings:
+  - BUG kernel/src/syscall/sendfile.rs:57: `FilePage::bytes` calls `PageRun::contiguous`, whose contract is that nothing writes the page while the slice lives, and the SAFETY comment itself says "the other half of the contract is not met". Path: a program calls `sendfile` on a file while it (or another process) writes the file (`PageOps::access` writes the same page) or stores through a shared mapping of it; the network stack reads the page through the `&[u8]` (copy to the driver, checksum) while the page changes: a data race on a shared slice, and a TCP checksum computed over bytes that differ from those then sent. The record lists this file as "Findings: none". The fix is the one the comment names: `mbuf::Pages` lends the bytes by address (pointer and length, read with `ptr::copy_nonoverlapping`/volatile reads, as `PageRun::to_vec` and `DmaBuf` do) and the readers of an external mbuf's bytes go by address; until then it should be in the record as an open item, not only in a comment.
+    - Resolution: open, and not a memory error: the page is held for as long as the network stack has it, so the slice is always over mapped memory of the right size; what can happen is that a write to the file changes bytes the stack is reading (a packet with a checksum over other bytes than were sent, which TCP sends again). FreeBSD's `sendfile` lends the page the same way. In Rust's terms a shared slice over memory that is written is not allowed; closing it means `mbuf::Pages` lending by address and every reader of an mbuf's bytes copying through pointers.
+
+### kernel/src/tests.rs
+- Changed sites: 13
+- Verdict: findings
+- Findings:
+  - COMMENT kernel/src/tests.rs:5786: the comment on `probe_read(a + PAGE)` in `kernel_cannot_touch_or_run_user_pages` is the pasted one ("memory the test owns or a hole it knows of, never a device register or a user address"), and here the address is a user address on purpose. `probe_read`'s contract excludes user addresses because a CPU without SMAP or PAN would read one outside the copy routines; the call is right only because it is under `if data` (the CPU has SMAP or PAN, so the read faults). The comment should say that.
+    - Resolution: comment corrected.
+
+### kernel/src/threads.rs
+- Changed sites: 1
+- Verdict: sound
+- Findings: none
+
+### kernel/src/time.rs
+- Changed sites: 15
+- Verdict: sound
+- Findings: none
+
+### kernel/src/tty/info.rs
+- Changed sites: 1
+- Verdict: sound
+- Invariants (only for a file with no section in the record): Sites: 1. `kinfo::sleepable()` in `status_line`: its one caller is `Tty::info`, which runs in thread context with no spin lock held (terminal input given a `Sleepable`, a pseudo-terminal write, an ioctl); the token stays a local.
+- Findings: none
+
+### kernel/src/tty/mod.rs
+- Changed sites: 1
+- Verdict: sound
+- Findings: none
+
+### kernel/src/uaccess.rs
+- Changed sites: 5
+- Verdict: sound
+- Findings: none
+
+### kernel/src/uthread.rs
+- Changed sites: 1
+- Verdict: sound
+- Findings: none
+
+### kernel/src/vtcons.rs
+- Changed sites: 1
+- Verdict: sound
+- Findings: none
+
+### sys/sched/src/lock/mod.rs
+- Changed sites: 1
+- Verdict: sound
+- Invariants: `set_reporter` is `unsafe`: the reporter runs while the lock-order checker holds the
+  current thread's list of held locks, so it must not take or release a lock the checker tracks.
+  The kernel's one caller (`threads::init`) prints and symbolizes under `sync` spin locks only.
+- Findings: none (added by the lead with the fix for the finding in `witness.rs`).
 

@@ -49,13 +49,17 @@ const WAITERS: usize = READ_WAITERS | WRITE_WAITERS;
 const BARRED: usize = WRITER | WRITE_WAITERS;
 const SHIFT: u32 = 3;
 const ONE_READER: usize = 1 << SHIFT;
-/// Bits of the reader count. The count is not checked as it is added to
-/// (the read path is one `fetch_add`), so a lock's users must keep its
-/// read holds and tries below 65,536 at once: one per thread at most, and
-/// no read guard forgotten (`mem::forget`) without bound. A count that
-/// carried out would show the lock free to a writer beside live readers.
+/// Bits of the reader count. A count that carried out would show the lock
+/// free to a writer beside live readers, so a reader that finds the
+/// count's top bit set gives its count back and panics
+/// ([`too_many_readers`]): 32,768 read holds at once (guards forgotten
+/// with `mem::forget` in a loop, or that many threads asleep with a hold)
+/// end the kernel instead. The other half of the range is for the counts
+/// of readers between their add and that check, as in `Arc`.
 const COUNT_BITS: u32 = 16;
 const COUNT_MASK: usize = ((1 << COUNT_BITS) - 1) << SHIFT;
+/// The top bit of the reader count: no reader enters once it is set.
+const COUNT_TOP: usize = 1 << (SHIFT + COUNT_BITS - 1);
 /// Where the writer's address (divided by 8) sits.
 const OWNER_SHIFT: u32 = SHIFT + COUNT_BITS;
 const OWNER_MASK: usize = !0 << OWNER_SHIFT;
@@ -68,6 +72,13 @@ const OWNER_UNSET_LOOKS: u32 = 8;
 
 const fn readers(w: usize) -> usize {
     (w & COUNT_MASK) >> SHIFT
+}
+
+/// A reader found the count half used up: see [`COUNT_BITS`].
+#[cold]
+#[inline(never)]
+fn too_many_readers() -> ! {
+    panic!("too many read holds of one lock");
 }
 
 /// The owner field for the thread at `addr`: its address divided by 8, or
@@ -140,8 +151,12 @@ impl RwCore {
         // ours if nothing bars readers; else the count was a mistake and
         // goes back (a writer's unlock does not wait for it).
         let old = hal::atomic::fetch_add_acquire(&self.word, ONE_READER);
-        if old & BARRED != 0 {
+        // One test for both: the count's limit costs the path nothing.
+        if old & (BARRED | COUNT_TOP) != 0 {
             self.read_release();
+            if old & COUNT_TOP != 0 {
+                too_many_readers();
+            }
             self.read_slow(s);
         }
         // Recorded once held, so waiting is not "sleeping while holding".
@@ -154,6 +169,9 @@ impl RwCore {
         // Only after the fast path was barred: the contended
         // compare-and-swap (`hal::atomic::cas`).
         while w & BARRED == 0 {
+            if w & COUNT_TOP != 0 {
+                too_many_readers();
+            }
             match hal::atomic::cas(&self.word, w, w + ONE_READER) {
                 Ok(_) => return true,
                 Err(v) => w = v,
@@ -187,6 +205,9 @@ impl RwCore {
                 let mut w = self.word.load(Ordering::Relaxed);
                 loop {
                     if w & BARRED == 0 {
+                        if w & COUNT_TOP != 0 {
+                            too_many_readers();
+                        }
                         match self.word.compare_exchange_weak(
                             w,
                             w + ONE_READER,
@@ -244,7 +265,7 @@ impl RwCore {
 
     #[inline]
     fn write(&self, s: &Sleepable) {
-        let me = owner_field(ptr::from_ref(crate::current()).expose_provenance());
+        let me = owner_field(ptr::from_ref(crate::current_ref()).expose_provenance());
         if self
             .word
             .compare_exchange(UNLOCKED, WRITER | me, Ordering::Acquire, Ordering::Relaxed)
@@ -477,7 +498,7 @@ macro_rules! shared_exclusive {
             /// waiting (for taking several locks against their usual order
             /// and backing off).
             pub fn try_write(&self) -> Option<WriteGuard<'_, T>> {
-                let me = owner_field(ptr::from_ref(crate::current()).expose_provenance());
+                let me = owner_field(ptr::from_ref(crate::current_ref()).expose_provenance());
                 if !self.core.try_write(me) {
                     return None;
                 }
@@ -581,6 +602,22 @@ mod tests {
         assert_eq!(owner_field(0x8000_0000_0000_0000), 0);
         assert_eq!(owner_field(0xffff_8000_1234_5679), 0);
         assert!(owner_of(WRITER).is_null());
+    }
+
+    #[test]
+    #[should_panic(expected = "too many read holds")]
+    fn a_reader_that_finds_half_the_count_used_panics() {
+        static CLASS: LockClass = LockClass::new("rw limit test", 1);
+        // The limit is the count's own top bit, below the owner field.
+        assert_eq!(COUNT_TOP & COUNT_MASK, COUNT_TOP);
+        assert_eq!(readers(COUNT_TOP), 1 << (COUNT_BITS - 1));
+        let core = RwCore::new(&CLASS);
+        core.word.store(COUNT_TOP - ONE_READER, Ordering::Relaxed);
+        // The last hold below the limit is given.
+        assert!(core.try_read());
+        // The next one would start on the half kept for readers that
+        // have added themselves and not yet looked.
+        let _ = core.try_read();
     }
 
     #[test]

@@ -254,8 +254,8 @@ impl Chain {
     ///
     /// What `f` returns, `NoBufs` (converted) at a zone's limit.
     ///
-    /// As with [`Mbuf::fill`], a piece is not initialized: `f` must write
-    /// every byte it counts and must not read the piece.
+    /// As with [`Mbuf::fill`], a piece is not cleared (it holds what the
+    /// storage held before): `f` should write every byte it counts.
     pub fn fill<E: From<NoBufs>>(
         len: usize,
         f: impl FnMut(&mut [u8], usize) -> Result<usize, E>,
@@ -573,8 +573,9 @@ impl Chain {
     ///
     /// `NoBufs` at the mbuf zone's limit, or `n` over `MLEN`.
     ///
-    /// As with [`Mbuf::prepend`], the bytes are not initialized: the
-    /// caller must write all `n` before it reads them or sends the chain.
+    /// As with [`Mbuf::prepend`], the bytes are not cleared (they hold
+    /// what the storage held before): the caller should write all `n`
+    /// before it sends the chain.
     pub fn prepend(&mut self, n: usize) -> Result<&mut [u8], NoBufs> {
         if n > MLEN as usize {
             return Err(NoBufs);

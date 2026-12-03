@@ -27,7 +27,10 @@ pub(crate) fn map_reserved(pa: PhysAddr, len: u64) -> Result<VirtAddr, crate::mm
 
 struct KernelPlatform;
 
-impl Platform for KernelPlatform {
+// SAFETY: the two mapping methods return what the kernel's device mapper
+// returned for the same `pa` and `len`: a mapping that stays until
+// `unmap_device` hands it back to `mm::unmap_device`.
+unsafe impl Platform for KernelPlatform {
     fn map_device(&self, pa: u64, len: u64) -> Option<usize> {
         crate::mm::map_device(PhysAddr::new(pa), len)
             .ok()

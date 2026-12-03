@@ -142,7 +142,11 @@ pub(crate) fn interrupted(pc: u64, fp: u64, from_user: bool) {
         } else if from_user {
             (USER, 0)
         } else {
-            (pc, crate::arch::backtrace::walk(fp).next().unwrap_or(0))
+            // SAFETY: `fp` is the frame pointer of the kernel code this
+            // CPU's interrupt arrived in, whose stack does not change
+            // while the handler runs on top of it.
+            let caller = unsafe { crate::arch::backtrace::walk(fp) }.next();
+            (pc, caller.unwrap_or(0))
         };
         PC[cpu].store(pc, Ordering::Relaxed);
         CALLER[cpu].store(caller, Ordering::Relaxed);
@@ -176,10 +180,9 @@ fn io_waited(ns: u64) {
         return;
     }
     let mut chain = [0u64; CHAIN];
-    for (slot, ret) in chain
-        .iter_mut()
-        .zip(crate::arch::backtrace::walk(crate::arch::backtrace::here()))
-    {
+    // SAFETY: this thread's own stack, from this function's frame up.
+    let walk = unsafe { crate::arch::backtrace::walk(crate::arch::backtrace::here()) };
+    for (slot, ret) in chain.iter_mut().zip(walk) {
         *slot = ret;
     }
     let mut w = WAITS.lock();

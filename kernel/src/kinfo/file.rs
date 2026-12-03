@@ -32,35 +32,69 @@ use crate::fs::file::{File, FileKind};
 use crate::proc::Process;
 use crate::uaccess::{Plain, bytes_of};
 
+/// A type `kf_un` may be: one of the `Kf*` types.
+///
+/// # Safety
+///
+/// The type is `Plain` and [`KF_UN_SIZE`] bytes long, and a `KinfoFile`
+/// of it is [`KINFO_FILE_SIZE`] bytes, the sum of its members' sizes, so
+/// it has no padding: `kf_un` lies between an `i64` and a `u16`, and a
+/// type of another size or a stricter alignment would leave some.
+unsafe trait KfUnion: Plain {
+    /// The sizes the trait promises, checked where the type is used
+    /// ([`record`]).
+    const FITS: () =
+        assert!(size_of::<Self>() == KF_UN_SIZE && size_of::<KinfoFile<Self>>() == KINFO_FILE_SIZE);
+}
+
 // SAFETY: integers, byte arrays, and padding fields, no implicit padding
-// (each member's size is asserted in abi; `abi-check` the layout). That
-// holds only for a `U` aligned to 8 bytes and a multiple of 8 bytes long,
-// as the eleven `Kf*` types below are (304 bytes each): `kf_un` lies
-// between an `i64` and a `u16`, so another `U` would leave padding.
-// `KinfoFile` must be given no other `U` than those.
-unsafe impl<U: Plain> Plain for KinfoFile<U> {}
+// (each member's size is asserted in abi; `abi-check` the layout), with a
+// `kf_un` that leaves none around it (`KfUnion`).
+unsafe impl<U: KfUnion> Plain for KinfoFile<U> {}
 // SAFETY: as above.
 unsafe impl Plain for KfFile {}
+// SAFETY: 304 bytes, and no padding around it (`FITS` checks both).
+unsafe impl KfUnion for KfFile {}
 // SAFETY: as above.
 unsafe impl Plain for KfSock {}
+// SAFETY: 304 bytes, and no padding around it (`FITS` checks both).
+unsafe impl KfUnion for KfSock {}
 // SAFETY: as above.
 unsafe impl Plain for KfPipe {}
+// SAFETY: 304 bytes, and no padding around it (`FITS` checks both).
+unsafe impl KfUnion for KfPipe {}
 // SAFETY: as above.
 unsafe impl Plain for KfPts {}
+// SAFETY: 304 bytes, and no padding around it (`FITS` checks both).
+unsafe impl KfUnion for KfPts {}
 // SAFETY: as above.
 unsafe impl Plain for KfProc {}
+// SAFETY: 304 bytes, and no padding around it (`FITS` checks both).
+unsafe impl KfUnion for KfProc {}
 // SAFETY: as above.
 unsafe impl Plain for KfEventfd {}
+// SAFETY: 304 bytes, and no padding around it (`FITS` checks both).
+unsafe impl KfUnion for KfEventfd {}
 // SAFETY: as above.
 unsafe impl Plain for KfInotify {}
+// SAFETY: 304 bytes, and no padding around it (`FITS` checks both).
+unsafe impl KfUnion for KfInotify {}
 // SAFETY: as above.
 unsafe impl Plain for KfTimerfd {}
+// SAFETY: 304 bytes, and no padding around it (`FITS` checks both).
+unsafe impl KfUnion for KfTimerfd {}
 // SAFETY: as above.
 unsafe impl Plain for KfJail {}
+// SAFETY: 304 bytes, and no padding around it (`FITS` checks both).
+unsafe impl KfUnion for KfJail {}
 // SAFETY: as above.
 unsafe impl Plain for KfKqueue {}
+// SAFETY: 304 bytes, and no padding around it (`FITS` checks both).
+unsafe impl KfUnion for KfKqueue {}
 // SAFETY: as above.
 unsafe impl Plain for KfNone {}
+// SAFETY: 304 bytes, and no padding around it (`FITS` checks both).
+unsafe impl KfUnion for KfNone {}
 
 /// An opaque identity for an object (FreeBSD's kernel addresses, which
 /// `procstat` and `fstat` only compare).
@@ -111,7 +145,8 @@ const NO_RIGHTS: CapRights = CapRights {
     ],
 };
 
-fn record<U: Plain>(fd: i32, fflags: u32) -> Box<KinfoFile<U>> {
+fn record<U: KfUnion>(fd: i32, fflags: u32) -> Box<KinfoFile<U>> {
+    let () = U::FITS;
     let mut k: Box<KinfoFile<U>> = zeroed();
     k.kf_cap_rights = NO_RIGHTS;
     k.kf_structsize = i32::try_from(KINFO_FILE_SIZE).unwrap_or(0);
@@ -167,7 +202,7 @@ pub(crate) fn vnode_kinfo(
     clippy::boxed_local,
     reason = "a kilobyte and more: kept off the stack"
 )]
-fn finish<U: Plain>(mut k: Box<KinfoFile<U>>, packed: bool) -> Vec<u8> {
+fn finish<U: KfUnion>(mut k: Box<KinfoFile<U>>, packed: bool) -> Vec<u8> {
     let path_at = core::mem::offset_of!(KinfoFile<KfNone>, kf_path);
     let len = if packed {
         let n = k.kf_path.iter().position(|&b| b == 0).unwrap_or(PATH_MAX);
@@ -610,7 +645,10 @@ pub(crate) fn add_nodes(t: &mut Tree, kern: sysctl::NodeId, procs: sysctl::NodeI
         "Process filedesc entries",
         Arc::new(|r: &[i32], out: &mut Vec<u8>| {
             let p = process(arg(r)?, Access::Debug)?;
-            out.extend(files(&sleepable(), &p));
+            // SAFETY: a sysctl handler runs in the thread that made the request,
+            // holding no spin lock, and the token stays a local of the handler.
+            let s = unsafe { sleepable() };
+            out.extend(files(&s, &p));
             Ok(())
         }),
     )
@@ -625,7 +663,9 @@ pub(crate) fn add_nodes(t: &mut Tree, kern: sysctl::NodeId, procs: sysctl::NodeI
             if p.is_zombie() {
                 return Err(ReadError::Failed(Errno::ESRCH));
             }
-            let s = sleepable();
+            // SAFETY: a sysctl handler runs in the thread that made the request,
+            // holding no spin lock, and the token stays a local of the handler.
+            let s = unsafe { sleepable() };
             let cwd = Arc::clone(p.cwd.lock().vnode());
             // `kern_proc_cwd_out` packs nothing (its flags are 0).
             let mut k = vnode_kinfo(&s, &p, &cwd);
@@ -647,7 +687,10 @@ pub(crate) fn add_nodes(t: &mut Tree, kern: sysctl::NodeId, procs: sysctl::NodeI
             if !r.is_empty() {
                 return Err(ReadError::Invalid);
             }
-            out.extend(all_files(&sleepable()));
+            // SAFETY: a sysctl handler runs in the thread that made the request,
+            // holding no spin lock, and the token stays a local of the handler.
+            let s = unsafe { sleepable() };
+            out.extend(all_files(&s));
             Ok(())
         }),
     )
@@ -662,7 +705,10 @@ pub(crate) fn add_nodes(t: &mut Tree, kern: sysctl::NodeId, procs: sysctl::NodeI
             if !r.is_empty() {
                 return Err(ReadError::Invalid);
             }
-            out.extend(shm_list(&sleepable()));
+            // SAFETY: a sysctl handler runs in the thread that made the request,
+            // holding no spin lock, and the token stays a local of the handler.
+            let s = unsafe { sleepable() };
+            out.extend(shm_list(&s));
             Ok(())
         }),
     )

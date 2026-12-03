@@ -29,10 +29,14 @@ abyss_probe_read_fault:
     // table, drops it from the stack, and resumes at the fixup.
     .global abyss_probe_exec
 abyss_probe_exec:
+    // The stack is 16-byte aligned at the call, for code that does run.
+    sub rsp, 8
     call rdi
 5:  xor eax, eax
+    add rsp, 8
     ret
 6:  mov eax, 1
+    add rsp, 8
     ret
 
     .pushsection abyss_extable, "aw"
@@ -140,12 +144,13 @@ pub struct Fault;
 /// Reads the 8-byte value at `addr`, returning [`Fault`] instead of
 /// crashing if the address is not mapped readable.
 ///
-/// For addresses that are ordinary memory if they are anything (the
-/// backtrace walker's frame pointers, tests). A mapped address is really
-/// read: do not pass a device register, whose read may have effects, and
-/// on a CPU without supervisor mode access prevention a user address is
-/// read as well, outside the copy routines.
-pub fn probe_read(addr: u64) -> Result<u64, Fault> {
+/// # Safety
+/// `addr` must be ordinary memory if it is mapped at all (the backtrace
+/// walker's frame pointers, tests): a mapped address is really read, with
+/// no regard to who writes it. It must not be a device register, whose
+/// read may have effects, nor a user address (on a CPU without supervisor
+/// mode access prevention it would be read outside the copy routines).
+pub unsafe fn probe_read(addr: u64) -> Result<u64, Fault> {
     if !addr.is_multiple_of(8) {
         return Err(Fault);
     }

@@ -1490,7 +1490,11 @@ impl Tty {
 
     /// Prints the status line (`tty_info`), unless `NOKERNINFO` is set.
     fn info(&self) {
-        let s = crate::kinfo::sleepable();
+        // SAFETY: the status line is printed from thread context with no
+        // spin lock held: by the terminal's input path (which is given a
+        // `Sleepable`), by a write to a pseudo-terminal, or by an ioctl. The
+        // token stays a local.
+        let s = unsafe { crate::kinfo::sleepable() };
         let (wanted, column0) = self.st.lock(&s).d.status_wanted();
         if !wanted {
             return;

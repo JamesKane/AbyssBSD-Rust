@@ -859,6 +859,10 @@ impl Dev {
         size: u32,
         flush_id: u32,
     ) -> Result<Arc<dyn drm::Fence>, Errno> {
+        // Nothing is queued for a GPU the driver has let go of.
+        if self.gone() {
+            return Err(Errno::ENODEV);
+        }
         {
             let g = core
                 .files
@@ -1067,6 +1071,14 @@ impl Dev {
         }
         if core.files.get(&file).is_some_and(|f| f.vms.is_empty()) {
             core.files.remove(&file);
+        }
+    }
+
+    /// The driver is stopping: every queue of every group is failed, so each job's fence is
+    /// signaled (the caller wakes the waiters).
+    pub(crate) fn fail_all(&self, core: &mut Core) {
+        for g in core.files.values_mut().flat_map(|f| f.groups.values_mut()) {
+            fail_queues(g, u32::MAX);
         }
     }
 

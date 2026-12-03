@@ -194,13 +194,25 @@ fn xinpgen(count: usize, gen_: u64) -> Xinpgen {
     }
 }
 
-fn push<T: Copy>(out: &mut Vec<u8>, v: &T) {
-    // SAFETY: the condition is the callers', and the `Copy` bound does not
-    // enforce it: `T` must have no implicit padding, so that all
-    // `size_of::<T>()` bytes are initialized. Every caller (all in this
-    // module) passes `Xinpgen`, `Xinpcb` or `Xtcpcb`, `#[repr(C)]` records
-    // of integers and byte arrays whose padding is explicit spare fields.
-    // A new record type must keep that before it is passed here.
+/// A record [`push`] may copy out as bytes.
+///
+/// # Safety
+/// The type has no implicit padding: every one of its `size_of` bytes is
+/// initialized in every value.
+unsafe trait Record: Copy {}
+
+// SAFETY: `#[repr(C)]` records of integers and byte arrays whose padding
+// is explicit spare fields (`lib/base/abi`, sizes checked against
+// FreeBSD's by `abi-check`).
+unsafe impl Record for Xinpgen {}
+// SAFETY: as above.
+unsafe impl Record for Xinpcb {}
+// SAFETY: as above.
+unsafe impl Record for Xtcpcb {}
+
+fn push<T: Record>(out: &mut Vec<u8>, v: &T) {
+    // SAFETY: a `Record` has no implicit padding, so all `size_of::<T>()`
+    // bytes of `v` are initialized.
     let b =
         unsafe { core::slice::from_raw_parts(core::ptr::from_ref(v).cast::<u8>(), size_of::<T>()) };
     out.extend_from_slice(b);

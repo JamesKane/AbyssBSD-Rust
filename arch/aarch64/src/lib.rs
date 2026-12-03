@@ -278,7 +278,10 @@ mod hal_hooks {
 
     #[unsafe(no_mangle)]
     fn abyss_hal_set_current_thread(p: *const ()) {
-        crate::cpu::set_current_thread(p);
+        // SAFETY: the hook is reached only through
+        // `hal::set_current_thread`, an `unsafe fn` whose contract is
+        // the one this function asks for.
+        unsafe { crate::cpu::set_current_thread(p) };
     }
 
     #[unsafe(no_mangle)]

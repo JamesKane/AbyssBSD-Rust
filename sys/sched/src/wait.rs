@@ -90,7 +90,7 @@ impl WaitQueue {
         _s: &crate::Sleepable,
         mut done: impl FnMut() -> bool,
     ) -> Result<(), Interrupted> {
-        let me = crate::current();
+        let me = crate::current_ref();
         let mut slept = false;
         loop {
             let irq = hal::irq::disable();

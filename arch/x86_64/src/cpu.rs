@@ -413,36 +413,43 @@ pub fn timestamp() -> u64 {
 #[derive(Clone, Copy, Debug)]
 pub struct PortBlock {
     base: u16,
+    len: u16,
 }
 
 impl PortBlock {
-    /// Registers at ports `base..`.
+    /// The `len` registers at ports `base..base + len`.
     ///
     /// # Safety
     ///
-    /// Accesses to those ports must be acceptable to the device there.
-    /// The block does not know its length: [`read`](Self::read) and
-    /// [`write`](Self::write) reach any port from `base` up, so whoever is
-    /// handed the block must keep to the device's register numbers.
-    pub const unsafe fn new(base: u16) -> Self {
-        Self { base }
+    /// Reads and writes of every one of those ports must be acceptable
+    /// to the device there.
+    pub const unsafe fn new(base: u16, len: u16) -> Self {
+        Self { base, len }
     }
 
-    /// Reads register `n`: all ones (an empty bus) if there is no such
-    /// port number.
+    /// The port of register `n`, if the block has one.
+    fn port(&self, n: u16) -> Option<u16> {
+        if n < self.len {
+            self.base.checked_add(n)
+        } else {
+            None
+        }
+    }
+
+    /// Reads register `n`: all ones (an empty bus) if the block has no
+    /// such register.
     pub fn read(&self, n: u16) -> u8 {
-        let Some(port) = self.base.checked_add(n) else {
+        let Some(port) = self.port(n) else {
             return 0xff;
         };
-        // SAFETY: a port at or above `base`, which the constructor's
-        // contract covers as long as `n` is one of the device's registers
-        // (the rule stated there).
+        // SAFETY: one of the block's ports, which the constructor's
+        // contract covers.
         unsafe { inb(port) }
     }
 
-    /// Writes register `n`: nothing if there is no such port number.
+    /// Writes register `n`: nothing if the block has no such register.
     pub fn write(&self, n: u16, v: u8) {
-        let Some(port) = self.base.checked_add(n) else {
+        let Some(port) = self.port(n) else {
             return;
         };
         // SAFETY: as for `read`.

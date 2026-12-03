@@ -2,35 +2,43 @@
 //! The firmware's ACPI tables, read through the DMAP.
 
 use acpi_tables::{PhysMem, Sdt, Tables};
+use bootproto::MemoryKind;
 use bootproto::layout::dmap;
 use sync::Once;
 
-/// Physical memory through the DMAP, limited to RAM the memory map lists
-/// (anything else is not mapped, and reading it would fault).
-///
-/// The check is of RAM of any kind, not only the kinds firmware keeps its
-/// tables in, and the slice is shared and for good. It is sound only for
-/// addresses the firmware's own tables name (the RSDP, the XSDT, the
-/// FADT), which are trusted to point at tables no one writes: use it for
-/// nothing else.
+/// Physical memory through the DMAP, limited to the memory firmware keeps
+/// for good: the ACPI kinds, where UEFI says the tables are, and the
+/// runtime kinds. The kernel never hands those to an allocator and never
+/// writes them, so a shared slice over any part of them is sound for
+/// good. Other RAM is refused (free memory, the kernel's image, the
+/// loader's data: memory the kernel writes, where a table would not have
+/// survived the allocator anyway), and memory that is not RAM is not in
+/// the DMAP.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DmapMem;
 
 impl PhysMem<'static> for DmapMem {
     fn bytes(&self, pa: u64, len: usize) -> Option<&'static [u8]> {
         let end = pa.checked_add(u64::try_from(len).ok()?)?;
-        let in_ram = crate::boot::memory_map().iter().any(|r| {
+        let kept = crate::boot::memory_map().iter().any(|r| {
             let range = r.range();
-            r.kind.is_ram() && range.start.get() <= pa && end <= range.end.get()
+            matches!(
+                r.kind,
+                MemoryKind::AcpiReclaimable
+                    | MemoryKind::AcpiNvs
+                    | MemoryKind::RuntimeCode
+                    | MemoryKind::RuntimeData
+            ) && range.start.get() <= pa
+                && end <= range.end.get()
         });
-        if !in_ram {
+        if !kept {
             return None;
         }
         let va = dmap(addr::PhysAddr::new(pa))?;
-        // SAFETY: the range is RAM, which the DMAP maps read/write for the
-        // life of the kernel. The address comes from firmware's tables
-        // (the rule above), so the range holds an ACPI table, which is
-        // never reclaimed while in use and which the kernel never writes.
+        // SAFETY: the range lies in one region of a kind checked above:
+        // RAM, which the DMAP maps for the life of the kernel, which is
+        // never given to an allocator (ACPI memory is not reclaimed), and
+        // which the kernel does not write.
         Some(unsafe { core::slice::from_raw_parts(va.get() as *const u8, len) })
     }
 }

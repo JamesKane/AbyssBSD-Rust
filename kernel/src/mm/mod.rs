@@ -409,13 +409,9 @@ impl pt::Memory for Frames {
         // while it holds the lock of the table the frame belongs to (the
         // kernel map's lock for the kernel's tables, an address space's
         // `tables` lock for its own, nothing yet for a table being built)
-        // or during single-threaded init. One caller holds no such lock:
-        // `AddressSpace::with_map` reads the upper root entries of the
-        // live kernel root while another CPU may hold a reference to that
-        // root under the kernel map's lock. Those entries are set before
-        // the first address space is made and never change, so the read
-        // races no write, but the reference made here is then not the
-        // only one to the frame.
+        // or during single-threaded init. Nothing else makes a reference
+        // to a frame: a new address space reads the live kernel root
+        // through a raw pointer (`copy_kernel_half`).
         unsafe { &mut *(va.get() as *mut Frame) }
     }
 
@@ -623,18 +619,22 @@ fn init_phys(map: &[MemoryRegion]) {
         .carve(array_pages)
         .expect("no room for the page array");
     let va = dmap(array).expect("page array outside the DMAP");
+    let count = usize::try_from(entries).expect("page array size");
+    let first = va.get() as *mut VmPage;
+    for i in 0..count {
+        // SAFETY: `carve` reserved `array_pages` pages (free RAM in the
+        // DMAP, page aligned) for the `count` entries, which nothing else
+        // uses. The memory holds whatever bytes were there, which need
+        // not be values of `VmPage` (it has an enumerated field), so each
+        // entry is written through the raw pointer before a reference to
+        // any is made.
+        unsafe { first.add(i).write(VmPage::RESERVED) };
+    }
     // SAFETY: `carve` reserved these frames (free RAM in the DMAP) for the
     // array, and the boot allocator is retired below, so nothing else will
-    // ever use them. The memory holds whatever bytes were there, which
-    // need not be values of `VmPage` (it has an enumerated field):
-    // `PhysAllocator::new` writes `VmPage::RESERVED` over every entry it
-    // keeps before it reads one, and reads nothing before that.
-    let pages = unsafe {
-        core::slice::from_raw_parts_mut(
-            va.get() as *mut VmPage,
-            usize::try_from(entries).expect("page array size"),
-        )
-    };
+    // ever use them. Every entry was just written, so the slice is of
+    // values of `VmPage`.
+    let pages = unsafe { core::slice::from_raw_parts_mut(first, count) };
     let mut alloc = PhysAllocator::new(pages, segs).expect("buddy allocator setup");
     let carved = (array.get(), array.get() + array_pages * 4096);
     for (i, r) in map.iter().enumerate() {
@@ -849,6 +849,27 @@ impl Frames {
         let pa = alloc_pages(Order::ZERO)?;
         pt::Memory::frame(self, pa).fill(0);
         Some(pa)
+    }
+}
+
+/// Copies the kernel's half of the live kernel root (entries 256 to 511)
+/// into `root`, the root of a table being built, so that the new table
+/// shares the kernel's tables (x86_64; aarch64 has a root of its own for
+/// the upper half).
+#[cfg(target_arch = "x86_64")]
+pub(super) fn copy_kernel_half(root: PhysAddr) {
+    let from = dmap(kernel_root()).expect("kernel root outside the DMAP");
+    let to = dmap(root).expect("page-table frame outside the DMAP");
+    let (from, to) = (from.get() as *const u64, to.get() as *mut u64);
+    for i in 256..512 {
+        // SAFETY: both are page-table frames of 512 entries, RAM in the
+        // DMAP. `root` is a new table's, which only the caller reaches.
+        // The kernel root is live, and another CPU may hold a reference
+        // to it under the kernel map's lock, so none is made here: each
+        // entry is read through the raw pointer. The upper entries are
+        // set before the first address space is made and never change,
+        // so the read races no write.
+        unsafe { to.add(i).write(from.add(i).read_volatile()) };
     }
 }
 

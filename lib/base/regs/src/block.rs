@@ -107,18 +107,40 @@ pub struct Reg<B, T, A> {
     _p: Marker<B, T, A>,
 }
 
-impl<B, T, A> Reg<B, T, A> {
+impl<B: RegisterBlock, T, A> Reg<B, T, A> {
     /// The register at `offset` (use
-    /// [`register_block!`](crate::register_block), which checks it).
+    /// [`register_block!`](crate::register_block)).
     ///
-    /// For the macro only. `Mmio::read` and `Mmio::write` trust the offset
-    /// with no check at run time, so a caller must have `offset` aligned
-    /// for `T` and `offset + size_of::<T>() <= B::SIZE`, as the macro
-    /// asserts at compile time; anything else reads or writes outside the
-    /// mapping.
+    /// `Mmio::read` and `Mmio::write` trust a register's offset with no
+    /// check of their own, so every `Reg` is made in bounds and aligned
+    /// here: in the macro's constants the check runs at compile time.
+    ///
+    /// # Panics
+    ///
+    /// If `offset` is not aligned for `T` or the register does not lie
+    /// inside the block's `SIZE` bytes.
     #[doc(hidden)]
     #[must_use]
     pub const fn new(offset: usize) -> Self {
+        assert!(
+            offset.is_multiple_of(size_of::<T>()),
+            "register offset is not aligned for its width"
+        );
+        assert!(
+            match offset.checked_add(size_of::<T>()) {
+                Some(end) => end <= B::SIZE,
+                None => false,
+            },
+            "register lies outside its block"
+        );
+        Self::unchecked(offset)
+    }
+}
+
+impl<B, T, A> Reg<B, T, A> {
+    /// A register whose offset the caller checked ([`Reg::new`],
+    /// [`RegArray::at`]).
+    const fn unchecked(offset: usize) -> Self {
         Self {
             offset,
             _p: PhantomData,
@@ -150,23 +172,43 @@ pub struct RegArray<B, T, A, const N: usize> {
     _p: Marker<B, T, A>,
 }
 
-impl<B, T, A, const N: usize> RegArray<B, T, A, N> {
+impl<B: RegisterBlock, T, A, const N: usize> RegArray<B, T, A, N> {
     /// The array at `offset` (use
-    /// [`register_block!`](crate::register_block), which checks it).
+    /// [`register_block!`](crate::register_block)).
     ///
-    /// For the macro only. `Mmio::read` and `Mmio::write` trust the offset
-    /// with no check at run time, so a caller must have `offset` aligned
-    /// for `T` and `offset + N * size_of::<T>() <= B::SIZE`, as the macro
-    /// asserts at compile time.
+    /// As [`Reg::new`]: every element is checked here to be aligned and
+    /// inside the block, at compile time in the macro's constants, so
+    /// [`RegArray::at`] has only its index to check.
+    ///
+    /// # Panics
+    ///
+    /// If `offset` is not aligned for `T` or the array does not lie
+    /// inside the block's `SIZE` bytes.
     #[doc(hidden)]
     #[must_use]
     pub const fn new(offset: usize) -> Self {
+        assert!(
+            offset.is_multiple_of(size_of::<T>()),
+            "register array offset is not aligned for its width"
+        );
+        assert!(
+            match N.checked_mul(size_of::<T>()) {
+                Some(bytes) => match offset.checked_add(bytes) {
+                    Some(end) => end <= B::SIZE,
+                    None => false,
+                },
+                None => false,
+            },
+            "register array lies outside its block"
+        );
         Self {
             offset,
             _p: PhantomData,
         }
     }
+}
 
+impl<B, T, A, const N: usize> RegArray<B, T, A, N> {
     /// Element `i`.
     ///
     /// # Panics
@@ -175,7 +217,8 @@ impl<B, T, A, const N: usize> RegArray<B, T, A, N> {
     #[must_use]
     pub const fn at(self, i: usize) -> Reg<B, T, A> {
         assert!(i < N, "register index out of range");
-        Reg::new(self.offset + i * size_of::<T>())
+        // In bounds and aligned: `RegArray::new` checked all `N`.
+        Reg::unchecked(self.offset + i * size_of::<T>())
     }
 
     /// The number of elements.

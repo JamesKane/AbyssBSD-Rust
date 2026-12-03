@@ -186,7 +186,7 @@ pub(crate) fn mark_awake_at(inner: &mut thread::Inner, state: State, now: u64) {
 /// `piperd` or `nanslp`) until the guard drops, which brings back the
 /// previous one.
 pub fn wait_message(msg: &'static str) -> WaitMessage {
-    let me = current();
+    let me = current_ref();
     let previous = core::mem::replace(&mut me.inner.lock().next_wmesg, msg);
     WaitMessage { previous }
 }
@@ -224,7 +224,7 @@ pub struct WaitMessage {
 
 impl Drop for WaitMessage {
     fn drop(&mut self) {
-        current().inner.lock().next_wmesg = self.previous;
+        current_ref().inner.lock().next_wmesg = self.previous;
     }
 }
 
@@ -253,7 +253,7 @@ pub enum TickState {
 /// user, system, or interrupt ticks) and to its CPU-share window
 /// (`sched_clock`). Returns where it found the CPU. Interrupt context.
 pub fn stat_tick(user: bool) -> TickState {
-    let t = current();
+    let t = current_ref();
     if t.idle {
         return TickState::Idle;
     }
@@ -527,11 +527,13 @@ fn publish(pcpu: &'static mut PerCpu) {
 }
 
 /// Starts scheduling on the boot CPU: the code running now becomes a
-/// thread named `name`, and an idle thread is created. Interrupts must be
-/// masked, and this is called once on the boot CPU before anything else
-/// here: the per-CPU block is built and published with nothing able to
-/// interrupt or move the caller.
-pub fn init_cpu(name: &str) {
+/// thread named `name`, and an idle thread is created.
+///
+/// # Safety
+/// Interrupts must be masked, and this is called once, on the boot CPU,
+/// before anything else here: the per-CPU block is built and published
+/// with nothing able to interrupt or move the caller.
+pub unsafe fn init_cpu(name: &str) {
     let id = hal::cpu_id();
     let pcpu = new_percpu(id);
     let boot = Arc::new(Thread::new(name, Priority::KERNEL, id, None, None, false));
@@ -555,10 +557,14 @@ pub fn init_cpu(name: &str) {
 
 /// Starts scheduling on another CPU: the code running now (on a stack the
 /// caller keeps forever) becomes this CPU's idle thread, and the CPU
-/// starts taking work. Interrupts must be masked (they are enabled here),
-/// and this is called once on a CPU that has no per-CPU block yet: the
-/// block is built and published with nothing able to interrupt the caller.
-pub fn run_idle() -> ! {
+/// starts taking work.
+///
+/// # Safety
+/// Interrupts must be masked (they are enabled here), and this is called
+/// once on a CPU that has no per-CPU block yet, on a stack that is never
+/// freed: the block is built and published with nothing able to interrupt
+/// the caller.
+pub unsafe fn run_idle() -> ! {
     let id = hal::cpu_id();
     let pcpu = new_percpu(id);
     let idle = Arc::new(Thread::new(
@@ -578,15 +584,36 @@ pub fn run_idle() -> ! {
     unreachable!("the idle loop returned")
 }
 
+/// The running thread, as [`current`] lends it to the code it runs: a
+/// borrow with no reference count, good for as long as the thread runs,
+/// so it is neither `Send` nor `Sync` and what it lends (`&Thread`, by
+/// dereferencing) lives no longer than the value itself. That keeps it
+/// from reaching another thread or anything that outlives this one, which
+/// matters because the `Thread` is freed after the thread exits and its
+/// last `Arc` is dropped ([`current_thread`] gives an `Arc` to keep).
+#[derive(Clone, Copy, Debug)]
+pub struct Current(&'static Thread, core::marker::PhantomData<*const ()>);
+
+impl core::ops::Deref for Current {
+    type Target = Thread;
+
+    #[inline]
+    fn deref(&self) -> &Thread {
+        self.0
+    }
+}
+
 /// The running thread.
-///
-/// The reference is for the calling thread's own use while it runs: the
-/// `Thread` is freed after the thread exits and its last `Arc` is dropped,
-/// so the reference must not be handed to another thread or kept in
-/// anything that outlives this one ([`current_thread`] gives an `Arc` for
-/// that).
+#[inline]
 #[must_use]
-pub fn current() -> &'static Thread {
+pub fn current() -> Current {
+    Current(current_ref(), core::marker::PhantomData)
+}
+
+/// The running thread, for this crate: the reference must stay with the
+/// calling thread (it is not `'static` in truth: see [`Current`]).
+#[must_use]
+pub(crate) fn current_ref() -> &'static Thread {
     // The HAL's read cannot be split by a preemption (which could move the
     // thread and return another CPU's).
     let p = hal::current_thread().cast::<Thread>();
@@ -597,8 +624,9 @@ pub fn current() -> &'static Thread {
     assert!(!p.is_null(), "scheduler not running on this CPU");
     // SAFETY: `current` always holds a live reference while the thread
     // runs, and the running thread cannot be freed under itself. That
-    // covers uses by the running thread only, which is the rule the
-    // function's documentation gives its callers.
+    // covers uses by the running thread only: outside this crate the
+    // reference goes out inside a [`Current`], which cannot leave the
+    // thread, and nothing in the crate hands it to another.
     unsafe { &*p }
 }
 
@@ -612,14 +640,14 @@ pub fn current_thread() -> Arc<Thread> {
 /// reference and wakes nothing: its next interruptible sleep ends at
 /// once, and `ast` is looked at on its way to user mode.
 pub fn interrupt_current(ast: u32) {
-    let t = current();
+    let t = current_ref();
     t.interrupted.store(true, Ordering::SeqCst);
     t.request_ast(ast);
 }
 
 /// A new reference to the running thread.
 pub(crate) fn current_arc() -> Arc<Thread> {
-    let p = ptr::from_ref(current());
+    let p = ptr::from_ref(current_ref());
     // SAFETY: `current` holds a reference; bump the count for the copy.
     unsafe {
         Arc::increment_strong_count(p);
@@ -858,13 +886,13 @@ pub fn set_bound(t: &Thread, cpu: Option<CpuId>) {
 /// The CPU the current thread is bound to, if any.
 #[must_use]
 pub fn bound_cpu() -> Option<CpuId> {
-    current().inner.lock().bound
+    current_ref().inner.lock().bound
 }
 
 /// Binds the current thread to `cpu`, or lets it run anywhere (`None`),
 /// and moves it there now if it runs elsewhere.
 pub fn move_to(cpu: Option<CpuId>) {
-    current().inner.lock().bound = cpu;
+    current_ref().inner.lock().bound = cpu;
     if cpu.is_some_and(|c| c != hal::cpu_id()) {
         yield_now();
     }
@@ -1016,7 +1044,7 @@ pub(crate) fn set_priority_locked(t: &Thread, inner: &mut thread::Inner, p: Prio
 
 /// Sets the current thread's base priority.
 pub fn set_base_priority(p: Priority) {
-    let me = current();
+    let me = current_ref();
     let mut inner = me.inner.lock();
     let lent = inner.priority.beats(inner.floor());
     inner.base = p;
@@ -1113,20 +1141,23 @@ impl Drop for PreemptGuard {
 /// slice included ([`Thread::runtime`]).
 #[must_use]
 pub fn current_runtime() -> u64 {
-    current().runtime()
+    current_ref().runtime()
 }
 
 /// When the current time slice ends, if threads are waiting for this CPU
-/// (nothing to preempt otherwise). Interrupts must be masked: with them
-/// on, the caller could move to another CPU after this one's block is
-/// found, and then read a `current` that CPU is switching away from and
-/// may free.
+/// (nothing to preempt otherwise).
+///
+/// # Safety
+/// Interrupts must be masked: with them on, the caller could move to
+/// another CPU after this one's block is found, and then read a `current`
+/// that CPU is switching away from and may free.
 #[must_use]
-pub fn slice_deadline(slice: u64) -> Option<u64> {
+pub unsafe fn slice_deadline(slice: u64) -> Option<u64> {
     let c = this_cpu();
     // SAFETY: `current` is live while it runs on this CPU, and the caller
-    // has interrupts masked (the function's rule), so this is still the
-    // CPU whose block `c` is and no switch replaces `current` meanwhile.
+    // has interrupts masked (this function's contract), so this is still
+    // the CPU whose block `c` is and no switch replaces `current`
+    // meanwhile.
     let cur = unsafe { &*c.current.get() };
     // A pending reschedule (held off by a preemption-disabled section)
     // needs no timer: it happens when the section ends.
@@ -1137,13 +1168,17 @@ pub fn slice_deadline(slice: u64) -> Option<u64> {
 }
 
 /// Timer-interrupt bookkeeping: asks for a reschedule if the current
-/// thread has used up its slice and others are waiting. Interrupts must
-/// be masked, for the reason [`slice_deadline`] gives: the per-CPU state
-/// read here is only this CPU's while the caller cannot move.
-pub fn tick(slice: u64) {
+/// thread has used up its slice and others are waiting.
+///
+/// # Safety
+/// Interrupts must be masked, for the reason [`slice_deadline`] gives:
+/// the per-CPU state read here is only this CPU's while the caller cannot
+/// move.
+pub unsafe fn tick(slice: u64) {
     let c = this_cpu();
     let now = platform().now();
-    if slice_deadline(slice).is_some_and(|d| now >= d) {
+    // SAFETY: interrupts are masked, by this function's contract.
+    if unsafe { slice_deadline(slice) }.is_some_and(|d| now >= d) {
         c.request_resched();
     }
     // Age the waiting time-sharing threads: their usage falls, so their
@@ -1407,7 +1442,7 @@ fn finish_switch() {
 /// Loads the current thread's address space into the MMU, unless it has
 /// none or it is loaded already. Interrupts are masked.
 fn load_space(c: &PerCpu) {
-    let t = current();
+    let t = current_ref();
     // SAFETY: only the thread itself writes its `space` and `tls`, and it
     // is the current thread here (or its previous CPU's writes are ordered
     // before this by the `on_cpu` handoff).
@@ -1447,13 +1482,21 @@ fn load_space(c: &PerCpu) {
 /// Sets the current thread's user address space (at `exec`, or when a new
 /// process's first thread starts) and loads it. With `None` the thread
 /// runs on whatever is loaded, like a kernel thread. Returns the old one.
-pub fn set_address_space(space: Option<Arc<dyn AddressSpace>>) -> Option<Arc<dyn AddressSpace>> {
+///
+/// # Safety
+///
+/// Every space ever passed must be of one concrete type: the kernel's
+/// readers of [`address_space_at`] take the pointer to be that type
+/// without asking.
+pub unsafe fn set_address_space(
+    space: Option<Arc<dyn AddressSpace>>,
+) -> Option<Arc<dyn AddressSpace>> {
     let irq = hal::irq::disable();
     let c = this_cpu();
     // SAFETY: the current thread writes its own `space` (and `tls`), with
     // interrupts masked so no switch reads them meanwhile.
     let old = unsafe {
-        let t = current();
+        let t = current_ref();
         if (*t.space.get()).is_some() {
             // What it runs with now, which may not be what was loaded: kept,
             // so the load below (and later switches) compare against it.
@@ -1478,7 +1521,7 @@ pub fn set_address_space(space: Option<Arc<dyn AddressSpace>>) -> Option<Arc<dyn
 #[inline]
 #[must_use]
 pub fn address_space_at() -> *const () {
-    current().space_at.load(Ordering::Relaxed)
+    current_ref().space_at.load(Ordering::Relaxed)
 }
 
 /// Drops this CPU's hold on the address space it has loaded, when the
@@ -1489,7 +1532,7 @@ pub fn unload_address_space(to_kernel: impl FnOnce()) {
     let irq = hal::irq::disable();
     let c = this_cpu();
     // SAFETY: only the current thread writes its own `space`.
-    let mine = unsafe { (*current().space.get()).is_some() };
+    let mine = unsafe { (*current_ref().space.get()).is_some() };
     let loaded = if mine { None } else { c.space.take() };
     if let Some(l) = &loaded {
         to_kernel();
@@ -1501,10 +1544,17 @@ pub fn unload_address_space(to_kernel: impl FnOnce()) {
 
 /// Sets what the kernel runs the current thread for (FreeBSD's
 /// `td_proc`); returns the old value.
-pub fn set_owner(
+///
+/// # Safety
+/// Readers of [`owner_at`] cast the address to the type they know, with
+/// no check: every value set in one kernel must be of the one type its
+/// readers cast to. No borrow that [`with_owner`] lent, and no reference
+/// a reader made from [`owner_at`], may be live (their code must not come
+/// here): the old value may be freed when the caller drops it.
+pub unsafe fn set_owner(
     owner: Option<Arc<dyn core::any::Any + Send + Sync>>,
 ) -> Option<Arc<dyn core::any::Any + Send + Sync>> {
-    let t = current();
+    let t = current_ref();
     let at = owner
         .as_ref()
         .map_or(core::ptr::null(), |o| Arc::as_ptr(o).cast::<()>());
@@ -1515,7 +1565,7 @@ pub fn set_owner(
     t.owner_at.store(at.cast_mut(), Ordering::Relaxed);
     // SAFETY: only the current thread writes its own `owner`, and with
     // interrupts masked no handler on this thread reads it meanwhile. No
-    // borrow from `with_owner` is live: its closure must not call this.
+    // borrow from `with_owner` is live, by this function's contract.
     let old = unsafe { core::mem::replace(&mut *t.owner.get(), owner) };
     hal::irq::restore(irq);
     old
@@ -1527,44 +1577,47 @@ pub fn set_owner(
 #[inline]
 #[must_use]
 pub fn owner_at() -> *const () {
-    current().owner_at.load(Ordering::Relaxed)
+    current_ref().owner_at.load(Ordering::Relaxed)
 }
 
 /// What the kernel runs the current thread for, if it said.
 #[must_use]
 pub fn owner() -> Option<Arc<dyn core::any::Any + Send + Sync>> {
     // SAFETY: only the current thread writes it, and that is us.
-    unsafe { (*current().owner.get()).clone() }
+    unsafe { (*current_ref().owner.get()).clone() }
 }
 
 /// Runs `f` on what the kernel runs the current thread for, borrowed: no
-/// reference count changes, for paths as short as `getpid`. `f` must not
-/// call [`set_owner`], directly or through anything it calls: that would
-/// drop the value `f` borrows (a use after free, which this function does
-/// not check for, to keep the path short).
-pub fn with_owner<R>(f: impl FnOnce(Option<&(dyn core::any::Any + Send + Sync)>) -> R) -> R {
+/// reference count changes, for paths as short as `getpid`.
+///
+/// # Safety
+/// `f` must not call [`set_owner`], directly or through anything it
+/// calls: that would drop the value `f` borrows.
+pub unsafe fn with_owner<R>(f: impl FnOnce(Option<&(dyn core::any::Any + Send + Sync)>) -> R) -> R {
     // SAFETY: only the current thread writes it (in `set_owner`), and
-    // that is us; `f` does not call it (the function's rule), so the
-    // value outlives the borrow.
-    f(unsafe { (*current().owner.get()).as_deref() })
+    // that is us; `f` does not call it (this function's contract), so
+    // the value outlives the borrow.
+    f(unsafe { (*current_ref().owner.get()).as_deref() })
 }
 
 /// Runs `f` on the current thread's user address space, borrowed (no
-/// reference count changes). `f` must not call [`set_address_space`],
-/// directly or through anything it calls: that would drop the space `f`
-/// borrows (a use after free, which this function does not check for).
-pub fn with_address_space<R>(f: impl FnOnce(Option<&dyn AddressSpace>) -> R) -> R {
+/// reference count changes).
+///
+/// # Safety
+/// `f` must not call [`set_address_space`], directly or through anything
+/// it calls: that would drop the space `f` borrows.
+pub unsafe fn with_address_space<R>(f: impl FnOnce(Option<&dyn AddressSpace>) -> R) -> R {
     // SAFETY: only the current thread writes it (in `set_address_space`),
-    // and `f` does not call that (the function's rule), so the value
-    // outlives the borrow; a switch only reads it.
-    f(unsafe { (*current().space.get()).as_deref() })
+    // and `f` does not call that (this function's contract), so the
+    // value outlives the borrow; a switch only reads it.
+    f(unsafe { (*current_ref().space.get()).as_deref() })
 }
 
 /// The current thread's user address space.
 #[must_use]
 pub fn address_space() -> Option<Arc<dyn AddressSpace>> {
     // SAFETY: only the current thread writes it, and that is us.
-    unsafe { (*current().space.get()).clone() }
+    unsafe { (*current_ref().space.get()).clone() }
 }
 
 /// A kernel FP/SIMD section (FreeBSD's `fpu_kern_enter` with
@@ -1613,7 +1666,7 @@ pub(crate) extern "C" fn thread_start(_: usize) -> ! {
     finish_switch();
     fpu::switch_in(this_cpu());
     platform().rearm_timer();
-    let entry = current().entry.lock().take();
+    let entry = current_ref().entry.lock().take();
     hal::irq::enable();
     // SAFETY: a fresh thread, interrupts enabled, holding nothing: it may
     // sleep.
@@ -1628,7 +1681,7 @@ pub(crate) extern "C" fn thread_start(_: usize) -> ! {
 
 /// Ends the current thread.
 pub fn exit() -> ! {
-    let me = current();
+    let me = current_ref();
     // Release pairs with `has_exited`'s Acquire.
     me.exited.store(true, Ordering::Release);
     me.joiners.wake_all();

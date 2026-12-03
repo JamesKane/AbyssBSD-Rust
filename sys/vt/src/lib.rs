@@ -41,7 +41,7 @@ use vtterm::{Cell, DEFAULT_HISTORY, Terminal};
 pub use font::Face;
 pub use ioctl::ioctl;
 pub use keys::process_keys;
-pub use render::{Display, Renderer};
+pub use render::{Display, Pixels, Renderer};
 pub use vtterm::Pos;
 
 /// `VT_MAXWINDOWS`.

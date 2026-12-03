@@ -82,8 +82,14 @@ pub(crate) fn setup(st: &SystemTable, root: &File<'_>) -> Option<(bootproto::Log
         Some((at, Err(why))) => Outcome::Refused(at, why),
         Some((addr, Ok(_))) => {
             // The same memory serves again, ring or not.
-            let (outcome, boots) = recover(root, addr);
-            Ring::format(region(addr), boots).ok()?;
+            // SAFETY: `tracked::log_ring` just allocated `PAGES` pages at
+            // `addr` for the ring, and no reference to them exists yet.
+            let (outcome, boots) = unsafe { recover(root, addr) };
+            // SAFETY: the same pages; `recover` has returned, so its slices
+            // and the `Ring` over them are gone, and this slice is the only
+            // reference to the memory.
+            let memory = unsafe { region(addr) };
+            Ring::format(memory, boots).ok()?;
             let recovered = match outcome {
                 Outcome::Recovered(n) => n,
                 _ => 0,
@@ -95,7 +101,10 @@ pub(crate) fn setup(st: &SystemTable, root: &File<'_>) -> Option<(bootproto::Log
     let addr = quiet_spot(st)
         .and_then(|a| tracked::log_ring(st, Some(a), PAGES).ok())
         .or_else(|| tracked::log_ring(st, None, PAGES).ok())?;
-    Ring::format(region(addr), 1).ok()?;
+    // SAFETY: `tracked::log_ring` just allocated `PAGES` pages at `addr`
+    // for the ring, and nothing else has made a reference to them.
+    let memory = unsafe { region(addr) };
+    Ring::format(memory, 1).ok()?;
     // Without the variable the next boot cannot find the ring; still use
     // it for this boot.
     let _ = st.set_variable(&VARIABLE, VENDOR, &addr.to_le_bytes());
@@ -104,10 +113,18 @@ pub(crate) fn setup(st: &SystemTable, root: &File<'_>) -> Option<(bootproto::Log
 }
 
 /// Saves the log of the ring at `addr`, and gives this boot's number.
-fn recover(root: &File<'_>, addr: u64) -> (Outcome, u64) {
+///
+/// # Safety
+///
+/// `addr` must be the start of `PAGES` pages allocated as log-ring memory
+/// (`tracked::log_ring`), and no reference to that memory may be live.
+unsafe fn recover(root: &File<'_>, addr: u64) -> (Outcome, u64) {
+    // SAFETY: the caller's contract is `region`'s; this is the only
+    // reference to the memory until the next statement ends.
+    let memory = unsafe { region(addr) };
     let mut first = [0u8; SHOWN];
-    first.copy_from_slice(&region(addr)[..SHOWN]);
-    let Ok(ring) = Ring::open(region(addr)) else {
+    first.copy_from_slice(&memory[..SHOWN]);
+    let Ok(ring) = Ring::open(memory) else {
         return (Outcome::NotARing(addr, first), 1);
     };
     let (a, b) = ring.contents();
@@ -140,12 +157,17 @@ fn describe(addr: u64, recovered: u64, boots: u64) -> bootproto::LogRing {
     }
 }
 
-fn region(addr: u64) -> &'static mut [u8] {
-    // SAFETY: the caller allocated `PAGES` pages at `addr` as log-ring
-    // memory, and the loader runs identity mapped. The slice must be the
-    // only reference to the ring while it is used: this function cannot
-    // check that, so each caller in this file is done with one slice (and
-    // with the `Ring` made over it) before it asks for the next.
+/// The memory of the ring at `addr`.
+///
+/// # Safety
+///
+/// `addr` must be the start of `PAGES` pages allocated as log-ring memory
+/// (`tracked::log_ring`), and the slice returned must be the only reference
+/// to that memory for as long as it (or a `Ring` made over it) is used: the
+/// caller must be done with one slice before it asks for the next.
+unsafe fn region(addr: u64) -> &'static mut [u8] {
+    // SAFETY: by the contract above the pages are allocated, `SIZE` bytes
+    // long and referred to by nothing else; the loader runs identity mapped.
     unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, SIZE) }
 }
 

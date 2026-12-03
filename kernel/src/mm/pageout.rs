@@ -83,7 +83,7 @@ pub(crate) fn wait_for_heap() -> bool {
         return false;
     }
     // The daemon cannot wait for itself.
-    if DAEMON.load(Ordering::Relaxed) == core::ptr::from_ref(sched::current()) as usize {
+    if DAEMON.load(Ordering::Relaxed) == core::ptr::from_ref(&*sched::current()) as usize {
         return false;
     }
     let saved = hal::irq::disable();
@@ -118,7 +118,7 @@ pub(crate) fn start() {
 
 fn daemon(s: &Sleepable) {
     DAEMON.store(
-        core::ptr::from_ref(sched::current()) as usize,
+        core::ptr::from_ref(&*sched::current()) as usize,
         Ordering::Relaxed,
     );
     let mut target_met = true;

@@ -33,17 +33,16 @@ static ONLINE: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_C
 /// A zeroed `T` on the heap, leaked: for per-CPU blocks too large to
 /// build on a kernel stack.
 ///
-/// Only for a `T` that is not zero-sized and of which all-zero bytes are
-/// a valid value: nothing checks either. Its two callers pass the two
-/// architectures' `CpuBlock`.
-fn leak_zeroed<T>() -> &'static mut T {
+/// # Safety
+///
+/// `T` is not zero-sized, and all-zero bytes are a valid value of it.
+unsafe fn leak_zeroed<T>() -> &'static mut T {
     let layout = Layout::new::<T>();
-    // SAFETY: `T` is not zero-sized (the rule above: both per-CPU block
-    // types are large).
+    // SAFETY: `T` is not zero-sized (the caller's contract).
     let p = unsafe { alloc_zeroed(layout) }.cast::<T>();
     assert!(!p.is_null(), "out of memory for a per-CPU block");
     // SAFETY: freshly allocated, never freed, and zeroed, which is a
-    // value of `T` by the rule above (true of both `CpuBlock` types).
+    // value of `T` by the caller's contract.
     unsafe { &mut *p }
 }
 
@@ -173,7 +172,10 @@ pub(crate) fn ap_main(_arg: usize) -> ! {
     arch::user::init_cpu();
     crate::topology::record_this_cpu(cpu);
     ONLINE[cpu.index()].store(true, Ordering::Release);
-    sched::run_idle()
+    // SAFETY: a started CPU arrives here once, with interrupts masked
+    // since its first instruction, on the stack its start-up leaked for
+    // it, and has no scheduler block yet.
+    unsafe { sched::run_idle() }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -192,7 +194,9 @@ fn arch_start(cpu: CpuId, hw: u64, stack_top: u64) -> bool {
     }
     let low = *LOW.get().expect("set above");
     let page = bootproto::layout::dmap(low).expect("low memory in the DMAP");
-    let block = leak_zeroed::<arch::CpuBlock>();
+    // SAFETY: the per-CPU block is large, and made of integers, raw
+    // pointers and arrays of them, of which all zeros are values.
+    let block = unsafe { leak_zeroed::<arch::CpuBlock>() };
     let start = Box::leak(Box::new(smp::ApStart {
         cpu: cpu.0,
         block,
@@ -211,11 +215,16 @@ fn arch_start(cpu: CpuId, hw: u64, stack_top: u64) -> bool {
 
     let apic = u32::try_from(hw).unwrap_or(u32::MAX);
     let vector = u8::try_from(low.get() >> 12).unwrap_or(0);
-    arch::apic::send_init(apic);
-    crate::time::spin_ns(10_000_000);
-    arch::apic::send_startup(apic, vector);
-    crate::time::spin_ns(200_000);
-    arch::apic::send_startup(apic, vector);
+    // SAFETY: `apic` is a CPU this start-up has not started yet (it runs
+    // no kernel code), and `vector` names the page the trampoline was
+    // copied to above, identity mapped for the CPU's first instructions.
+    unsafe {
+        arch::apic::send_init(apic);
+        crate::time::spin_ns(10_000_000);
+        arch::apic::send_startup(apic, vector);
+        crate::time::spin_ns(200_000);
+        arch::apic::send_startup(apic, vector);
+    }
     true
 }
 
@@ -287,7 +296,9 @@ fn arch_start(cpu: CpuId, hw: u64, stack_top: u64) -> bool {
             info.kernel.size,
         ));
     }
-    let block = leak_zeroed::<arch::cpu::CpuBlock>();
+    // SAFETY: the per-CPU block is not zero-sized, and is made of
+    // integers and raw pointers, of which all zeros are values.
+    let block = unsafe { leak_zeroed::<arch::cpu::CpuBlock>() };
     let start = Box::leak(Box::new(smp::ApStart {
         cpu: cpu.0,
         block,
@@ -305,7 +316,10 @@ fn arch_start(cpu: CpuId, hw: u64, stack_top: u64) -> bool {
     let boot_pa =
         bootproto::layout::dmap_to_phys(VirtAddr::new(boot_va as u64)).expect("heap in the DMAP");
     let entry = info.kernel.phys.get() + (smp::entry_point() - info.kernel.virt.get());
-    let r = smp::psci_cpu_on(psci_conduit(), hw, entry, boot_pa.get());
+    // SAFETY: `entry` is the physical address of the start-up entry point
+    // in the loaded image, and `boot_pa` that of the leaked `ApBoot`
+    // above, cleaned to the point of coherency.
+    let r = unsafe { smp::psci_cpu_on(psci_conduit(), hw, entry, boot_pa.get()) };
     if r != 0 {
         kprintln!("smp: PSCI CPU_ON for {hw:#x} failed: {r}");
     }

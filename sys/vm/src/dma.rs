@@ -809,7 +809,7 @@ fn mapped_alias(p: *const u8) -> Option<*mut u8> {
 /// mapped heap pages.
 fn heap_ranges(ptr: *const u8, len: usize) -> usize {
     if len > 4096 && mapped_alias(ptr).is_some() {
-        len.div_ceil(4096)
+        (ptr.addr() % 4096 + len).div_ceil(4096)
     } else {
         1
     }
@@ -817,20 +817,21 @@ fn heap_ranges(ptr: *const u8, len: usize) -> usize {
 
 /// Range `i` of `len` bytes at `ptr` (see [`heap_ranges`]).
 ///
-/// A mapped heap block must start on a page boundary: each 4096-byte
-/// range is translated by its first byte, and the direct-map page after
-/// it is not the block's next page, so a range that crossed a page would
-/// run into another frame. The heap's mapped allocator gives out whole
-/// pages (`PageSource::alloc_mapped`), so a `Vec<u8>` or `Box<[u8]>` it
-/// backs is page-aligned; nothing here asserts it.
+/// Each range of a mapped heap block is translated by its first byte,
+/// and the direct-map page after it is not the block's next page, so no
+/// range crosses a page boundary: the ranges are cut at the boundaries,
+/// wherever `ptr` lies in its page (the heap's mapped allocator gives
+/// out whole pages, so the first one is a whole page too).
 fn heap_range(ptr: *const u8, len: usize, i: usize) -> (*mut u8, usize) {
     if len > 4096
         && let Some(_) = mapped_alias(ptr)
     {
-        let at = i * 4096;
+        let lead = ptr.addr() % 4096;
+        let at = (i * 4096).saturating_sub(lead).min(len);
+        let end = ((i + 1) * 4096 - lead).min(len);
         let page = ptr.wrapping_add(at);
         let alias = mapped_alias(page).unwrap_or(page.cast_mut());
-        return (alias, (len - at).min(4096));
+        return (alias, end - at);
     }
     (ptr.cast_mut(), len)
 }

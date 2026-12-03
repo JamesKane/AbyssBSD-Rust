@@ -245,11 +245,13 @@ pub(crate) fn retarget(s: &Sleepable, phys: u64, width: u32, height: u32, stride
         return false;
     };
     // SAFETY: just mapped, write-combining, `size` bytes = `pixels` words
-    // at `va`; the memory is the driver's for good and given to `vt` alone
-    // (the driver's display reads it, the processor writes it only here).
-    let pixels = unsafe { core::slice::from_raw_parts_mut(va.get() as *mut u32, pixels) };
+    // at `va`, page aligned, for good (the mapping is never undone and
+    // the memory is the driver's for good). No reference to it is made:
+    // `vt` writes it through the raw pointer, and programs that map it
+    // (`set_framebuffer`) write it from user mode.
+    let pixels = unsafe { crate::console::FramePixels::new(va.get() as *mut u32, pixels) };
     let display = vt::Display {
-        pixels,
+        pixels: alloc::boxed::Box::new(pixels),
         width,
         height,
         stride,

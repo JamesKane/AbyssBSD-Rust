@@ -332,8 +332,12 @@ pub(crate) static OWNERS: crate::lock::Epoch = crate::lock::Epoch::new();
 
 impl Drop for Thread {
     fn drop(&mut self) {
-        // The sections are a few instructions with preemption off: a
-        // spin, in any context.
+        // The sections are a few instructions with preemption off, so
+        // this is a short spin. Not from an interrupt handler (it may
+        // have interrupted a section on this CPU, which then never
+        // ends), nor with a thread's lock held that a section's
+        // propagation wants: threads are dropped by the reaper and by
+        // their last holders in thread context, with no such lock.
         OWNERS.synchronize(hal::spin_hint);
     }
 }
@@ -541,27 +545,48 @@ impl Thread {
         self.inner.lock().cpu
     }
 
-    /// The frame pointer the thread was switched out with, where a walk
-    /// of its kernel stack starts; `None` while a CPU runs it (its stack
-    /// changes as one looks: FreeBSD's `KKST_STATE_RUNNING`).
-    #[must_use]
-    pub fn saved_frame_pointer(&self) -> Option<u64> {
+    /// Runs `f` with the frame pointer the thread was switched out with
+    /// (where a walk of its kernel stack starts) and the top of that
+    /// stack, which cannot be freed while `f` runs. `None`, without
+    /// running `f`, while a CPU runs the thread (its stack changes as one
+    /// looks: FreeBSD's `KKST_STATE_RUNNING`) and for a thread with no
+    /// stack of its own or whose stack is freed already.
+    ///
+    /// The thread may be switched in and out again while `f` runs: the
+    /// frame pointer is then a stale one, and the stack's contents change
+    /// under `f`. `f` runs under a spin lock: it must be short and must
+    /// not sleep.
+    /// Runs `f` while the thread is asleep and off every CPU, and stays
+    /// so: `None`, without running it, if the thread is not asleep now
+    /// (running, runnable, or still being switched out). A wakeup takes
+    /// the lock this holds before it makes the thread runnable, so the
+    /// thread's saved state (its floating point area, its thread
+    /// pointers) is not loaded or saved while `f` runs. `f` runs under a
+    /// spin lock: no sleeping, no allocation.
+    pub fn while_asleep<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        let inner = self.inner.lock();
+        if inner.state != State::Sleeping || self.on_cpu.load(Ordering::Acquire) {
+            return None;
+        }
+        let r = f();
+        drop(inner);
+        Some(r)
+    }
+
+    pub fn with_saved_stack<R>(&self, f: impl FnOnce(u64, u64) -> R) -> Option<R> {
         if self.on_cpu.load(Ordering::Acquire) {
             return None;
         }
-        // SAFETY: the context is this thread's, alive as long as `self`.
-        // The read is of words only a switch of this thread writes, and
-        // is sound when none runs during it: the caller keeps the thread
-        // off every CPU (a stopped or sleeping thread it holds there).
-        // The check above alone does not give that: a CPU can switch the
-        // thread in and out again after it, and its write of these words
-        // is then not synchronised with this plain read. The diagnostic
-        // takes that as `stack_save_td` does (a stale value only makes
-        // the walk stop early, as every frame read is checked); a
-        // volatile read through an accessor of the context would be
-        // needed to make it defined.
-        let fp = unsafe { (*self.context.get()).frame_pointer() };
-        Some(fp)
+        // The reaper frees the stack only after it took it out under
+        // this lock.
+        let stack = self.stack.lock();
+        let top = stack.as_ref()?.top;
+        // SAFETY: the context is inside this thread, alive as long as
+        // `self`. A switch of the thread on another CPU may write the
+        // word meanwhile, which the volatile load allows: no reference
+        // to the context is made.
+        let fp = unsafe { hal::Context::frame_pointer_racy(self.context.get()) };
+        Some(f(fp, top))
     }
 
     /// Whether this is a per-CPU idle thread.
@@ -670,16 +695,18 @@ impl Thread {
     /// thread is stopped. The state is there only while the thread is off
     /// CPU (switched out); it loads it from there as it next runs.
     ///
+    /// # Safety
     /// The thread must be the caller, or be off CPU and stay off (stopped)
-    /// while this runs and the area is used: for a thread running on
-    /// another CPU, the initial state written here races with that CPU's
-    /// saving and loading of the same area.
+    /// while this runs: for a thread running on another CPU, the initial
+    /// state written here races with that CPU's saving and loading of the
+    /// same area.
     #[must_use]
-    pub fn fpu_area(&self) -> Option<(*mut u8, usize)> {
+    pub unsafe fn fpu_area(&self) -> Option<(*mut u8, usize)> {
         let f = self.fpu.as_ref()?;
         // A thread that has not loaded its state (a dropped one's is the
         // initial) has it in the area now, and leaves it there.
-        crate::fpu::materialize(self);
+        // SAFETY: the caller or off CPU, by this function's contract.
+        unsafe { crate::fpu::materialize(self) };
         Some((f.as_ptr(), f.layout.size()))
     }
 
@@ -752,7 +779,7 @@ impl Thread {
         self.request_ast(ast);
         // The running thread itself: not asleep on any queue, and on this
         // CPU, so nothing to wake and nobody to kick.
-        if core::ptr::eq(alloc::sync::Arc::as_ptr(self), crate::current()) {
+        if core::ptr::eq(alloc::sync::Arc::as_ptr(self), crate::current_ref()) {
             return;
         }
         let woken = {

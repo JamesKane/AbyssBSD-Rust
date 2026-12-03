@@ -138,7 +138,7 @@ fn with_held<R>(f: impl FnOnce(&mut Held) -> R) -> R {
     // no handler runs on the thread and it is not switched out, so this is
     // the only borrow; `f` is one of this file's closures, none of which
     // comes back here.
-    let r = f(unsafe { &mut *crate::current().held.get() });
+    let r = f(unsafe { &mut *crate::current_ref().held.get() });
     hal::irq::restore(irq);
     r
 }

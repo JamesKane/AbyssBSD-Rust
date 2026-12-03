@@ -398,7 +398,10 @@ pub(crate) fn add_nodes(t: &mut Tree, kern: sysctl::NodeId, procs: sysctl::NodeI
             if p.is_zombie() {
                 return Ok(());
             }
-            let env = environment(&sleepable(), &p).map_err(ReadError::Failed)?;
+            // SAFETY: a sysctl handler runs in the thread that made the request,
+            // holding no spin lock, and the token stays a local of the handler.
+            let s = unsafe { sleepable() };
+            let env = environment(&s, &p).map_err(ReadError::Failed)?;
             out.extend_from_slice(&env);
             Ok(())
         },
@@ -468,7 +471,9 @@ pub(crate) fn add_nodes(t: &mut Tree, kern: sysctl::NodeId, procs: sysctl::NodeI
                 _ => return Err(ReadError::Invalid),
             };
             let p = process(pid, Access::Debug)?;
-            let s = sleepable();
+            // SAFETY: a sysctl handler runs in the thread that made the request,
+            // holding no spin lock, and the token stays a local of the handler.
+            let s = unsafe { sleepable() };
             let value = |w: u32| {
                 usage_of(&s, &p, w, p.cred().ruid)
                     .map_or(-1i64, |v| i64::try_from(v).unwrap_or(i64::MAX))
@@ -569,7 +574,9 @@ pub(crate) fn add_nodes(t: &mut Tree, kern: sysctl::NodeId, procs: sysctl::NodeI
         "Process virtual address space layout info",
         |r, out| {
             let p = process(arg(r)?, Access::Debug)?;
-            let s = sleepable();
+            // SAFETY: a sysctl handler runs in the thread that made the request,
+            // holding no spin lock, and the token stays a local of the handler.
+            let s = unsafe { sleepable() };
             let space = p.space();
             let bounds = (crate::mm::space::USER_START, crate::mm::space::USER_END);
             let layout = p.layout();
@@ -615,7 +622,10 @@ pub(crate) fn add_nodes(t: &mut Tree, kern: sysctl::NodeId, procs: sysctl::NodeI
             _ => return Err(ReadError::Invalid),
         };
         let p = process(pid, Access::Debug)?;
-        out.extend_from_slice(&kqueues(&sleepable(), &p, one)?);
+        // SAFETY: a sysctl handler runs in the thread that made the request,
+        // holding no spin lock, and the token stays a local of the handler.
+        let s = unsafe { sleepable() };
+        out.extend_from_slice(&kqueues(&s, &p, one)?);
         Ok(())
     });
     node(
@@ -630,7 +640,9 @@ pub(crate) fn add_nodes(t: &mut Tree, kern: sysctl::NodeId, procs: sysctl::NodeI
                 return Err(ReadError::Invalid);
             }
             let p = Process::current().ok_or(ReadError::Invalid)?;
-            let s = sleepable();
+            // SAFETY: a sysctl handler runs in the thread that made the request,
+            // holding no spin lock, and the token stays a local of the handler.
+            let s = unsafe { sleepable() };
             let n = i32::try_from(p.files.lock(&s).count()).unwrap_or(i32::MAX);
             out.extend_from_slice(&n.to_ne_bytes());
             Ok(())
@@ -645,7 +657,10 @@ pub(crate) fn add_nodes(t: &mut Tree, kern: sysctl::NodeId, procs: sysctl::NodeI
             if !r.is_empty() {
                 return Err(ReadError::Invalid);
             }
-            out.extend_from_slice(&lockf(&sleepable()));
+            // SAFETY: a sysctl handler runs in the thread that made the request,
+            // holding no spin lock, and the token stays a local of the handler.
+            let s = unsafe { sleepable() };
+            out.extend_from_slice(&lockf(&s));
             Ok(())
         }),
     )

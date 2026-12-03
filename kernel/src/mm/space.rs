@@ -108,7 +108,10 @@ fn user_page() -> Option<vm::PhysAddr> {
 /// `vm.stats.vm.v_active_count` reports.
 pub(crate) static OBJECT_PAGES: sync::PerCpuCounter = sync::PerCpuCounter::new();
 
-impl PageOps for KernelPages {
+// SAFETY: `page_ptr` returns the page's place in the direct map, which
+// is mapped whole, readable and writable, and fixed while the frame is
+// allocated.
+unsafe impl PageOps for KernelPages {
     fn alloc_zeroed(&self) -> Option<Pfn> {
         let pa = user_page()?;
         OBJECT_PAGES.add(1, core::sync::atomic::Ordering::Relaxed);
@@ -497,19 +500,30 @@ impl Drop for Wired {
     }
 }
 
+/// Makes `space` the current thread's address space and loads it
+/// (`sched::set_address_space`); returns the old one. The only call of
+/// that function in the kernel, which is what lets
+/// [`AddressSpace::with_current`] take the current space to be an
+/// [`AddressSpace`] without asking.
+pub(crate) fn install(space: Option<Arc<AddressSpace>>) -> Option<Arc<dyn sched::AddressSpace>> {
+    // SAFETY: the argument's type is the one concrete type there is.
+    unsafe { sched::set_address_space(space.map(|s| s as Arc<dyn sched::AddressSpace>)) }
+}
+
 impl AddressSpace {
     /// Runs `f` on the current thread's address space, borrowed (no
     /// reference taken): `None` if it runs in none.
     #[inline]
     pub(crate) fn with_current<R>(f: impl FnOnce(&Self) -> R) -> Option<R> {
-        debug_assert!(sched::with_address_space(
-            |a| a.is_none_or(|a| a.as_any().is::<Self>())
-        ));
+        // SAFETY: the closure only asks the space for its type.
+        debug_assert!(unsafe {
+            sched::with_address_space(|a| a.is_none_or(|a| a.as_any().is::<Self>()))
+        });
         // SAFETY: this type is the kernel's one `sched::AddressSpace`,
-        // and every call of `sched::set_address_space` (in `proc`, `aio`
-        // and the tests) passes one. That function is safe and would take
-        // any implementation, so this holds only while no other type is
-        // ever passed to it (checked above in debug builds only). A
+        // and the kernel's one call of `sched::set_address_space`
+        // (`install`, below) takes an `Arc<AddressSpace>`: that
+        // function's rule, which makes it `unsafe`, is that only one
+        // type is ever passed. A
         // pointer that is not null is then to this type; the thread holds
         // it until it sets another, which `f` does not. Asking the value
         // what it is (`as_any`, `downcast_ref`) would be two indirect
@@ -684,15 +698,8 @@ impl AddressSpace {
         let table = PageTable::<Format>::new(&mut frames, pt::PageSize::Size4K)
             .map_err(|_| SpaceError::OutOfMemory)?;
         #[cfg(target_arch = "x86_64")]
-        {
-            // The kernel's half: the same root entries, so the same tables.
-            let kernel = super::kernel_root();
-            // An entry at a time, not 4 KiB of table on the stack.
-            for i in 256..512 {
-                let e = pt::Memory::frame(&mut frames, kernel)[i];
-                pt::Memory::frame(&mut frames, table.root())[i] = e;
-            }
-        }
+        // The kernel's half: the same root entries, so the same tables.
+        super::copy_kernel_half(table.root());
         let space = Arc::new(Self {
             map: Mutex::new(&MAP_LOCK, map),
             tables: SpinLock::new(table),
@@ -1454,15 +1461,8 @@ impl AddressSpace {
     }
 
     /// How many times the map has changed (`PT_VM_TIMESTAMP`).
-    ///
-    /// Only for a caller in thread context that holds no spin lock (it
-    /// takes the map's lock, which may sleep): nothing checks. Its
-    /// callers are `ptrace` requests.
-    pub(crate) fn timestamp(&self) -> u32 {
-        // SAFETY: a sysctl or ptrace request reads it with no lock held,
-        // which may sleep.
-        let s = unsafe { Sleepable::assume() };
-        self.map.lock(&s).timestamp()
+    pub(crate) fn timestamp(&self, s: &Sleepable) -> u32 {
+        self.map.lock(s).timestamp()
     }
 
     /// The `index`th mapping (in address order), as `PT_VM_ENTRY` and

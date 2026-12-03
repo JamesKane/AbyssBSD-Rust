@@ -314,7 +314,7 @@ pub struct MemoryDescriptor {
 
 /// One `EFI_CONFIGURATION_TABLE` entry.
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct ConfigurationTable {
     /// Identifies the table.
     pub vendor_guid: RawGuid,

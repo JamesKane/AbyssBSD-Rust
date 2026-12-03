@@ -215,20 +215,22 @@ pub fn send_nmi(dest: u32) {
 
 /// Sends INIT to `dest` (SMP start-up).
 ///
-/// INIT resets the CPU it reaches. Only the start-up of the other
-/// processors may call this, for a CPU that is not running yet; the
-/// function is safe only because that is its one caller.
-pub fn send_init(dest: u32) {
+/// # Safety
+/// INIT resets the CPU it reaches: `dest` must be a CPU that is not
+/// running kernel code yet (the start-up of the other processors).
+pub unsafe fn send_init(dest: u32) {
     // INIT, level assert, edge.
     send_icr(dest, 0x0000_4500);
 }
 
 /// Sends a start-up IPI pointing at real-mode page `page` (SMP start-up).
 ///
-/// The CPU starts executing at `page << 12` in real mode. Only the
-/// start-up of the other processors may call this, after [`send_init`],
-/// with the page that holds its trampoline.
-pub fn send_startup(dest: u32, page: u8) {
+/// # Safety
+/// The CPU starts executing at `page << 12` in real mode: `dest` must be
+/// a CPU [`send_init`] reset that is not running kernel code, and `page`
+/// the page that holds the start-up trampoline, complete and mapped for
+/// that CPU's first instructions.
+pub unsafe fn send_startup(dest: u32, page: u8) {
     send_icr(dest, 0x0000_4600 | u32::from(page));
 }
 

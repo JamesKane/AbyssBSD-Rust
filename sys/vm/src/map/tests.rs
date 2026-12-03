@@ -58,7 +58,8 @@ impl Pages {
     }
 }
 
-impl PageOps for Pages {
+// SAFETY: no `page_ptr` of its own: the default lends no address.
+unsafe impl PageOps for Pages {
     fn alloc_zeroed(&self) -> Option<Pfn> {
         Some(self.alloc(0))
     }
@@ -849,7 +850,9 @@ impl HeldPages {
     }
 }
 
-impl PageOps for HeldPages {
+// SAFETY: `page_ptr` returns the start of the page's own boxed bytes,
+// which stay where they are until the page is freed.
+unsafe impl PageOps for HeldPages {
     fn alloc_zeroed(&self) -> Option<Pfn> {
         Some(self.alloc(Box::new([0; 4096])))
     }
@@ -878,7 +881,7 @@ impl PageOps for HeldPages {
 
     fn page_ptr(&self, pfn: Pfn) -> Option<core::ptr::NonNull<u8>> {
         let mut s = self.state.lock().unwrap();
-        Some(core::ptr::NonNull::from(&mut s.1.get_mut(&pfn.0)?[0]))
+        core::ptr::NonNull::new(s.1.get_mut(&pfn.0)?.as_mut_ptr())
     }
 }
 
@@ -1029,7 +1032,8 @@ struct Blocks {
     live: std::sync::Mutex<std::collections::BTreeSet<u64>>,
 }
 
-impl PageOps for Blocks {
+// SAFETY: no `page_ptr` of its own: the default lends no address.
+unsafe impl PageOps for Blocks {
     fn alloc_zeroed(&self) -> Option<Pfn> {
         None
     }

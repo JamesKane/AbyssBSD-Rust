@@ -69,18 +69,27 @@ impl Arena {
         self.used.lock().unwrap().iter().filter(|&&u| u).count()
     }
 
+    /// [`Arena::ptr`], for `len` bytes that must all be in the arena.
+    fn range(&self, pa: u64, len: usize) -> *mut u8 {
+        let end = pa.checked_add(len as u64).expect("range overflows");
+        assert!(end <= BASE + SIZE, "{pa:#x}+{len:#x} outside the arena");
+        self.ptr(pa)
+    }
+
     fn bytes(&self, pa: u64, len: usize) -> Vec<u8> {
         let mut v = vec![0; len];
-        // SAFETY: `ptr` checks that `pa` is in the arena; that `pa + len`
-        // is too is the tests' to keep (each passes a length inside what
-        // it allocated). The test is single-threaded.
-        unsafe { core::ptr::copy_nonoverlapping(self.ptr(pa), v.as_mut_ptr(), len) };
+        // SAFETY: `range` checks that all `len` bytes are in the arena,
+        // which is leaked; `v` is a different allocation of `len` bytes.
+        // The test is single-threaded.
+        unsafe { core::ptr::copy_nonoverlapping(self.range(pa, len), v.as_mut_ptr(), len) };
         v
     }
 
     fn fill(&self, pa: u64, data: &[u8]) {
         // SAFETY: as above, with `data.len()` for the length.
-        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr(pa), data.len()) };
+        unsafe {
+            core::ptr::copy_nonoverlapping(data.as_ptr(), self.range(pa, data.len()), data.len());
+        };
     }
 }
 

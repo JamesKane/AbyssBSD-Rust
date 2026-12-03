@@ -63,12 +63,18 @@ static PLATFORM: Platform = Platform;
 pub(crate) fn init() {
     sched::init(&PLATFORM);
     // A witness report comes with where it happened.
-    sched::lock::set_reporter(|args| {
-        kprintln!("{args}");
-        crate::panic::backtrace_here();
-    });
+    // SAFETY: the console and the symbol lookup take only `sync` spin
+    // locks, which the checker does not track.
+    unsafe {
+        sched::lock::set_reporter(|args| {
+            kprintln!("{args}");
+            crate::panic::backtrace_here();
+        });
+    }
     let irq = hal::irq::disable();
-    sched::init_cpu("kmain");
+    // SAFETY: interrupts are masked just above; this is the boot CPU's
+    // one call, before any other use of the scheduler.
+    unsafe { sched::init_cpu("kmain") };
     hal::irq::restore(irq);
     sched::spawn("reaper", sched::Priority::KERNEL, |s| sched::reaper(s)).expect("reaper thread");
     crate::softclock::init();

@@ -359,7 +359,10 @@ fn init_this_cpu(cpu: CpuId) {
         .lock()
         .iter()
         .find_map(|&(base, len, pa)| {
-            gic::find_redistributor(base, len, mpidr).map(|g| (g, pa + (g - base)))
+            // SAFETY: `GICR_REGIONS` holds only redistributor regions
+            // from the firmware's table, each mapped for good at `base`
+            // before it was pushed.
+            unsafe { gic::find_redistributor(base, len, mpidr) }.map(|g| (g, pa + (g - base)))
         })
         .expect("no redistributor for this CPU");
     GICR[cpu.index()].store(gicr, Ordering::Relaxed);
@@ -372,9 +375,13 @@ fn init_this_cpu(cpu: CpuId) {
         TIMER_PPI.store(t.gsiv, Ordering::Relaxed);
     }
     let edge = timer.is_some_and(|t| t.flags.edge_triggered());
-    gic::enable_private(gicr, TIMER_PPI.load(Ordering::Relaxed), edge);
-    gic::enable_private(gicr, u32::from(RESCHED_SGI), true);
-    gic::enable_private(gicr, u32::from(CALL_SGI), true);
+    // SAFETY: `gicr` is this CPU's redistributor, found above in a region
+    // mapped for good.
+    unsafe {
+        gic::enable_private(gicr, TIMER_PPI.load(Ordering::Relaxed), edge);
+        gic::enable_private(gicr, u32::from(RESCHED_SGI), true);
+        gic::enable_private(gicr, u32::from(CALL_SGI), true);
+    }
 }
 
 /// Sets up `sys/irq`'s handler table for this platform. Call once, on the
@@ -484,7 +491,9 @@ pub(crate) fn gsi_domain() -> &'static dyn ::irq::IrqDomain {
 struct LapicMsi;
 
 #[cfg(target_arch = "x86_64")]
-impl pci::msi::MsiPlatform for LapicMsi {
+// SAFETY: `map` returns what the kernel's device mapper returned for the
+// same `pa` and `len`, a mapping that stays until `unmap` hands it back.
+unsafe impl pci::msi::MsiPlatform for LapicMsi {
     fn compose(&self, _: pci::PciAddress, cpu: CpuId) -> Option<(u64, u32, u32)> {
         // The address holds an 8-bit destination; larger APIC IDs need
         // interrupt remapping (P7).

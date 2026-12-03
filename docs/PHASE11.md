@@ -372,9 +372,10 @@ Open:
 mitigations read from stock (only the return stack buffer flush applies on the reference
 machines, and is implemented), the finding on canaries and pointer authentication (not in stable
 1.99), and the known defects. [UNSAFE-REVIEW.md](UNSAFE-REVIEW.md) is the review's record;
-`cargo xtask unsafe-review` is the check. Left for the P11 exit, on the machines: stock's
-`machdep.mitigations` on the X870E and the Orange Pi (read from the source here), and the
-phase's long suites.
+`cargo xtask unsafe-review` is the check. Stock's mitigations were read on all three machines
+(the build server and the X870E directly, the Orange Pi from its 2026-11-09 capture). Left for
+the P11 exit: the phase's long suites, and on the Orange Pi the `panthor` fix for a detach with a
+DRM file open.
 
 ### P11.6 kyua
 - Run the suite again first. Until the `md(4)` fix (P11.1), a file read from disk on a UFS on a

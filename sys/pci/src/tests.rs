@@ -585,7 +585,9 @@ const DOORBELL_IOVA: u64 = 0x7000;
 /// `GITS_TRANSLATER`. The MSI-X table "mapping" is host memory.
 struct FakeIts;
 
-impl msi::MsiPlatform for FakeIts {
+// SAFETY: `map` returns a leaked array of 64 dwords, more than any table
+// these tests enable (16 bytes an entry), and never unmaps it.
+unsafe impl msi::MsiPlatform for FakeIts {
     fn compose(&self, _: PciAddress, _: hal::CpuId) -> Option<(u64, u32, u32)> {
         Some((TRANSLATER, 7, 8192))
     }

@@ -20,16 +20,42 @@ struct Sky1Scmi;
 impl sky1_pd::Conduit for Sky1Scmi {
     fn scmi_smc(&self, page: u64, offset: u64) -> i64 {
         const SCMI_SMC: u64 = 0xC200_0001;
-        // The caller must pass the page number and offset of the shared-memory window the bus
-        // granted it, and nothing else: both go to the firmware unchecked, and it reads and
-        // writes 128 bytes wherever they point. `sky1_pd`, the one holder of this grant, takes
-        // them from that resource.
+        /// SMCCC's "invalid parameter".
+        const INVALID_PARAMETER: i64 = -3;
+        // The firmware reads and writes the 128 bytes the two values name. They are passed on
+        // only when that window holds no memory the kernel uses: the agent's shared memory is
+        // reserved by the UEFI map, not RAM.
+        if !window_outside_ram(page, offset) {
+            return INVALID_PARAMETER;
+        }
         // SAFETY: a fast SiP call to Trusted Firmware through the PSCI conduit. Its only memory
-        // effect is on the agent's shared memory (`page` and `offset` name it, by the rule
-        // above), which the UEFI map reserves, so no memory the kernel uses is touched;
-        // registers are as SMCCC says.
+        // effect is on the 128 bytes `page` and `offset` name, which overlap no RAM of the
+        // memory map (checked above), so no memory the kernel uses is touched; registers are
+        // as SMCCC says.
         unsafe {
             crate::arch::smp::psci_call(crate::smp::psci_conduit(), SCMI_SMC, page, offset, 0)
         }
     }
+}
+
+/// Whether the 128 bytes at `offset` in page `page` overlap no memory the memory map lists as
+/// RAM or as persistent memory.
+#[cfg(target_arch = "aarch64")]
+fn window_outside_ram(page: u64, offset: u64) -> bool {
+    const WINDOW: u64 = 128;
+    if offset >= 4096 {
+        return false;
+    }
+    let Some(start) = page.checked_mul(4096).and_then(|p| p.checked_add(offset)) else {
+        return false;
+    };
+    let Some(end) = start.checked_add(WINDOW) else {
+        return false;
+    };
+    !crate::boot::memory_map().iter().any(|r| {
+        let range = r.range();
+        (r.kind.is_ram() || r.kind == bootproto::MemoryKind::Persistent)
+            && range.start.get() < end
+            && start < range.end.get()
+    })
 }

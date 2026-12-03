@@ -156,10 +156,13 @@ fn tick(cpu: usize, _: &IrqCx) {
 /// Whether the running thread's process has a positive nice value
 /// (`CP_NICE` rather than `CP_USER`).
 fn nice_positive() -> bool {
-    sched::with_owner(|o| {
-        o.and_then(|o| o.downcast_ref::<crate::uthread::UserThread>())
-            .is_some_and(|t| t.process().nice.load(Ordering::Relaxed) > 0)
-    })
+    // SAFETY: the closure loads one atomic and sets no owner.
+    unsafe {
+        sched::with_owner(|o| {
+            o.and_then(|o| o.downcast_ref::<crate::uthread::UserThread>())
+                .is_some_and(|t| t.process().nice.load(Ordering::Relaxed) > 0)
+        })
+    }
 }
 
 /// CPU `cpu`'s ticks in each state (`kern.cp_times`' slice for it).

@@ -416,7 +416,9 @@ fn setup() -> Result<Its, ItsError> {
             if pta {
                 pa >> 16
             } else {
-                u64::from(gic::processor_number(gicr))
+                // SAFETY: `rds` holds the redistributors the interrupt
+                // controller's set-up found, each mapped for good.
+                u64::from(unsafe { gic::processor_number(gicr) })
             }
         })
         .collect();
@@ -466,7 +468,9 @@ fn setup() -> Result<Its, ItsError> {
 /// The ITS as the PCI MSI domain's message composer.
 struct ItsMsi;
 
-impl pci::msi::MsiPlatform for ItsMsi {
+// SAFETY: `map` returns what the kernel's device mapper returned for the
+// same `pa` and `len`, a mapping that stays until `unmap` hands it back.
+unsafe impl pci::msi::MsiPlatform for ItsMsi {
     fn compose(&self, from: pci::PciAddress, cpu: CpuId) -> Option<(u64, u32, u32)> {
         let mut its = ITS.lock();
         match its.as_mut()?.compose(from, cpu) {

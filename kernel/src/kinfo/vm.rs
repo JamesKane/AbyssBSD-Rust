@@ -292,7 +292,10 @@ pub(crate) fn add_nodes(t: &mut Tree, procs: sysctl::NodeId) {
             if p.is_zombie() {
                 return Err(sysctl::ReadError::Failed(abi::errno::Errno::ESRCH));
             }
-            out.extend(vmmap(&sleepable(), &p));
+            // SAFETY: a sysctl handler runs in the thread that made the request,
+            // holding no spin lock, and the token stays a local of the handler.
+            let s = unsafe { sleepable() };
+            out.extend(vmmap(&s, &p));
             Ok(())
         }),
     )

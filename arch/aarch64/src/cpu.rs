@@ -419,11 +419,12 @@ pub(crate) fn read_sp_el0() -> u64 {
 
 /// Records the running thread. Interrupts must be masked.
 ///
-/// For `hal::set_current_thread` alone, whose contract is this one's:
-/// `t` is null or starts with a `hal::ThreadLocal` and stays valid while
-/// it runs here, since the critical-section counts dereference it later.
-/// It is not an `unsafe fn` only because that hook is its one caller.
-pub fn set_current_thread(t: *const ()) {
+/// # Safety
+/// The contract of `hal::set_current_thread`, whose hook is the one
+/// caller: interrupts are masked, and `t` is null or starts with a
+/// `hal::ThreadLocal` and stays valid while it runs here, since the
+/// critical-section counts dereference it later.
+pub(crate) unsafe fn set_current_thread(t: *const ()) {
     let p = read_sysreg!("tpidr_el1") as *mut CpuLocal;
     // SAFETY: as above; only this CPU writes its block. `SP_EL0` is the
     // kernel's to use while it runs ([`current_thread`]). The first
@@ -510,13 +511,12 @@ pub fn semihosting_exit(code: u64) {
     // ADP_Stopped_ApplicationExit and the exit code.
     let block: [u64; 2] = [0x2_0026, code];
     // SAFETY: the semihosting call reads the two-word block and ends the
-    // emulator, so nothing runs after it. The block declares `x0` an
-    // input only, though the call would return its result there: sound
-    // because `SYS_EXIT_EXTENDED` does not return under QEMU.
+    // emulator; were it to return, its result would be in `x0`, which
+    // the block declares changed.
     unsafe {
         asm!(
             "hlt #0xf000",
-            in("x0") 0x20u64,
+            inout("x0") 0x20u64 => _,
             in("x1") block.as_ptr(),
             options(nostack, readonly),
         );

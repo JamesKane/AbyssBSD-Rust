@@ -83,12 +83,21 @@ fn write_gas(reg: acpi_tables::Gas, bytes: u8, value: u32) {
         acpi_tables::AddressSpace::Memory => {
             if let Ok(va) = crate::mm::map_device(addr::PhysAddr::new(reg.address), 4) {
                 let p = va.get() as usize;
-                // SAFETY: as above, through a fresh uncached mapping. The
-                // FADT's address is trusted to be aligned to the
-                // register's width, as a register of that width is;
-                // nothing checks it.
+                let width = match bytes {
+                    1 => 1,
+                    2 => 2,
+                    _ => 4,
+                };
+                if !p.is_multiple_of(width) {
+                    // A register is aligned to its width; firmware that
+                    // names one that is not gets no write.
+                    return;
+                }
+                // SAFETY: as above, through a fresh uncached mapping of 4
+                // bytes, at an address aligned to the width written
+                // (checked above).
                 unsafe {
-                    match bytes {
+                    match width {
                         1 => core::ptr::with_exposed_provenance_mut::<u8>(p)
                             .write_volatile(value as u8),
                         2 => core::ptr::with_exposed_provenance_mut::<u16>(p)

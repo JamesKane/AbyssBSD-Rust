@@ -162,10 +162,14 @@ ktest! {
 ktest! {
     fn recoverable_page_fault_is_reported() {
         static VALUE: u64 = 0x5a5a_1234_abcd_0001;
-        assert_eq!(arch::fixup::probe_read((&raw const VALUE) as u64), Ok(VALUE));
+        // SAFETY: the address is memory the test owns or a hole it knows of,
+        // never a device register or a user address.
+        assert_eq!(unsafe { arch::fixup::probe_read((&raw const VALUE) as u64) }, Ok(VALUE));
         // Unmapped kernel address: the fault is taken and recovered.
         let hole = bootproto::layout::KVA_BASE + bootproto::layout::KVA_SIZE - 4096;
-        assert_eq!(arch::fixup::probe_read(hole), Err(arch::fixup::Fault));
+        // SAFETY: the address is memory the test owns or a hole it knows of,
+        // never a device register or a user address.
+        assert_eq!(unsafe { arch::fixup::probe_read(hole) }, Err(arch::fixup::Fault));
     }
 }
 
@@ -234,7 +238,9 @@ ktest! {
         // The kernel's own physical address was identity mapped by the
         // loader; it must not be any more.
         let phys = crate::boot::info().kernel.phys.get();
-        assert_eq!(arch::fixup::probe_read(phys), Err(arch::fixup::Fault));
+        // SAFETY: the address is memory the test owns or a hole it knows of,
+        // never a device register or a user address.
+        assert_eq!(unsafe { arch::fixup::probe_read(phys) }, Err(arch::fixup::Fault));
         assert!(crate::mm::translate(VirtAddr::new(phys)).is_none());
     }
 }
@@ -247,8 +253,12 @@ ktest! {
         assert_eq!(t.pa, info.kernel.phys);
         assert!(!t.attrs.exec);
         // The DMAP alias of the image holds the same bytes.
-        let first = arch::fixup::probe_read(va.get()).unwrap();
-        assert_eq!(first, arch::fixup::probe_read(crate::mm::layout().start).unwrap());
+        // SAFETY: the address is memory the test owns or a hole it knows of,
+        // never a device register or a user address.
+        let first = unsafe { arch::fixup::probe_read(va.get()) }.unwrap();
+        // SAFETY: the address is memory the test owns or a hole it knows of,
+        // never a device register or a user address.
+        assert_eq!(first, unsafe { arch::fixup::probe_read(crate::mm::layout().start) }.unwrap());
     }
 }
 
@@ -375,16 +385,24 @@ ktest! {
         let t = crate::mm::translate(stack.top() - 8).expect("stack mapped");
         assert!(t.attrs.write && !t.attrs.exec);
         assert!(crate::mm::translate(stack.guard()).is_none());
-        assert_eq!(arch::fixup::probe_read(stack.guard().get()), Err(arch::fixup::Fault));
+        // SAFETY: the address is memory the test owns or a hole it knows of,
+        // never a device register or a user address.
+        assert_eq!(unsafe { arch::fixup::probe_read(stack.guard().get()) }, Err(arch::fixup::Fault));
         // Fresh stacks are zeroed, and usable.
-        assert_eq!(arch::fixup::probe_read(stack.bottom().get()), Ok(0));
+        // SAFETY: the address is memory the test owns or a hole it knows of,
+        // never a device register or a user address.
+        assert_eq!(unsafe { arch::fixup::probe_read(stack.bottom().get()) }, Ok(0));
         // SAFETY: the stack's pages are mapped and ours.
         unsafe { (stack.bottom().get() as *mut u64).write_volatile(5) };
-        assert_eq!(arch::fixup::probe_read(stack.bottom().get()), Ok(5));
+        // SAFETY: the address is memory the test owns or a hole it knows of,
+        // never a device register or a user address.
+        assert_eq!(unsafe { arch::fixup::probe_read(stack.bottom().get()) }, Ok(5));
         let bottom = stack.bottom();
         drop(stack);
         assert!(crate::mm::translate(bottom).is_none());
-        assert_eq!(arch::fixup::probe_read(bottom.get()), Err(arch::fixup::Fault));
+        // SAFETY: the address is memory the test owns or a hole it knows of,
+        // never a device register or a user address.
+        assert_eq!(unsafe { arch::fixup::probe_read(bottom.get()) }, Err(arch::fixup::Fault));
         assert_eq!(crate::mm::kstack::kva_allocated(), kva);
         assert_eq!(free_pages(), free);
     }
@@ -409,7 +427,9 @@ ktest! {
             assert!(crate::mm::translate(guard).is_none());
             let again = KernelStack::new(pages).expect("stack");
             assert_eq!(again.guard(), guard);
-            assert_eq!(arch::fixup::probe_read(again.guard().get()), Err(arch::fixup::Fault));
+            // SAFETY: the address is memory the test owns or a hole it knows of,
+            // never a device register or a user address.
+            assert_eq!(unsafe { arch::fixup::probe_read(again.guard().get()) }, Err(arch::fixup::Fault));
         } else {
             // The cache was full: freed outright.
             assert!(crate::mm::translate(guard + 4096).is_none());
@@ -5632,11 +5652,11 @@ mod user_memory {
     }
 
     fn enter(space: &Arc<AddressSpace>) {
-        sched::set_address_space(Some(Arc::clone(space) as Arc<dyn sched::AddressSpace>));
+        crate::mm::space::install(Some(Arc::clone(space)));
     }
 
     fn leave() {
-        sched::set_address_space(None);
+        crate::mm::space::install(None);
         space::unload();
     }
 
@@ -5761,7 +5781,11 @@ mod user_memory {
             // stand-in for the 2013 Mac Pro, which has no SMAP).
             assert!(run, "no SMEP");
             if data {
-                assert_eq!(crate::arch::fixup::probe_read(a + PAGE), Err(crate::arch::fixup::Fault));
+                // SAFETY: a user address, which a probe may read only
+                // where the processor refuses the kernel such a read
+                // (`data`: SMAP or PAN is on), so that it faults and reads
+                // nothing; the page is the test's own.
+                assert_eq!(unsafe { crate::arch::fixup::probe_read(a + PAGE) }, Err(crate::arch::fixup::Fault));
             } else {
                 kprintln!("ktest: no SMAP or PAN on this processor");
             }

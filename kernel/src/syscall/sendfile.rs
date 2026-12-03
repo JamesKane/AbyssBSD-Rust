@@ -46,7 +46,15 @@ struct FilePage(PageRun);
 
 impl mbuf::Pages for FilePage {
     fn bytes(&self) -> &[u8] {
-        self.0.contiguous().unwrap_or(&[])
+        // SAFETY: bytes of one page of the file's object, which the run
+        // holds for as long as the mbuf refers to it. The other half of
+        // the contract is not met: a write to the file, or through a
+        // shared mapping of it, can change the page while the network
+        // stack reads this slice (what is sent is then a mix of old and
+        // new bytes, as with FreeBSD's `sendfile`). Closing that needs
+        // `mbuf::Pages` and every reader of an mbuf's bytes to go by
+        // address, not by slice.
+        unsafe { self.0.contiguous() }.unwrap_or(&[])
     }
 }
 

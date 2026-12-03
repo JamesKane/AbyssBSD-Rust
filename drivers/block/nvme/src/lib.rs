@@ -1353,6 +1353,25 @@ impl Admin {
     }
 }
 
+/// Turns off a controller whose attach failed after it was enabled, before
+/// the memory its queues are in goes back (`nvme_ctrlr_fail`, then
+/// `nvme_ctrlr_disable`, as FreeBSD's failed attach does): disabled, waited
+/// for, and with bus mastering off, so that it cannot read or write that
+/// memory afterwards whatever state it is in (a controller that reports a
+/// fatal status may never say it is no longer ready).
+fn give_up(regs: &Regs, child: &PciChild, s: &Sleepable, timeout_ms: u64) {
+    regs.mmio.write32(reg::INTMS, u32::MAX);
+    regs.mmio.write32(reg::CC, 0);
+    for _ in 0..timeout_ms.max(1) {
+        let csts = regs.csts();
+        if csts == GONE || csts & CSTS_RDY == 0 {
+            break;
+        }
+        sleep_ms(s, 1);
+    }
+    child.set_bus_master(false);
+}
+
 /// Waits until `CSTS.RDY` is `ready`, for at most CAP.TO (attach).
 fn wait_ready(regs: &Regs, s: &Sleepable, ready: bool, timeout_ms: u64) -> Result<(), AttachError> {
     for _ in 0..timeout_ms.max(1) {
@@ -1684,13 +1703,19 @@ impl Driver for Nvme {
         // Interrupts stay masked while admin commands are polled.
         regs.mmio.write32(reg::INTMS, u32::MAX);
         regs.mmio.write32(reg::CC, CC_EN | CC_ENTRIES);
-        wait_ready(&regs, s, true, timeout_ms)?;
+        // From here the controller has the addresses of memory that is
+        // freed when this returns an error: every such return turns the
+        // controller off first (`failed` runs before the locals drop).
+        let failed = |regs: &Regs, e: AttachError| {
+            give_up(regs, &child, s, timeout_ms);
+            e
+        };
+        wait_ready(&regs, s, true, timeout_ms).map_err(|e| failed(&regs, e))?;
         let mut admin = Admin { rings, next_cid: 0 };
-        let fail = |regs: &Regs| regs.mmio.write32(reg::CC, 0);
 
         let identify = tag
             .coherent::<u8>(PAGE)
-            .map_err(|_| AttachError::NoMemory)?;
+            .map_err(|_| failed(&regs, AttachError::NoMemory))?;
         let id_cmd = |cns: u32, nsid: u32| Command {
             opcode: ADMIN_IDENTIFY,
             nsid,
@@ -1702,8 +1727,10 @@ impl Driver for Nvme {
             .run(&regs, s, &id_cmd(CNS_CONTROLLER, 0), admin_ms)
             .is_err()
         {
-            fail(&regs);
-            return Err(AttachError::Device("identify controller failed"));
+            return Err(failed(
+                &regs,
+                AttachError::Device("identify controller failed"),
+            ));
         }
         let bytes = |a: usize, b: usize| (a..b).map(|i| identify.read(i)).collect::<Vec<u8>>();
         let page = || {
@@ -1761,19 +1788,21 @@ impl Driver for Nvme {
         for i in 0..nqueues {
             let qid = (i + 1) as u16;
             let vector = if msix > 0 { i % msix } else { 0 };
-            let rings = Rings::new(&rings_tag, entries)?;
+            let rings = Rings::new(&rings_tag, entries).map_err(|e| failed(&regs, e))?;
             let size = u32::from(entries) - 1;
             let (cq, sq) =
                 queue_commands(qid, vector, size, rings.cq.bus_addr(), rings.sq.bus_addr());
             if admin.run(&regs, s, &cq, admin_ms).is_err()
                 || admin.run(&regs, s, &sq, admin_ms).is_err()
             {
-                fail(&regs);
-                return Err(AttachError::Device("I/O queue creation failed"));
+                return Err(failed(
+                    &regs,
+                    AttachError::Device("I/O queue creation failed"),
+                ));
             }
             let prps = rings_tag
                 .coherent::<u64>(usize::from(entries) * (PRP_LIST / 8))
-                .map_err(|_| AttachError::NoMemory)?;
+                .map_err(|_| failed(&regs, AttachError::NoMemory))?;
             queues.push(Mutex::new(
                 &QUEUE_LOCK,
                 IoQueue {
@@ -1839,7 +1868,7 @@ impl Driver for Nvme {
         }
         let admin_prp = rings_tag
             .coherent::<u64>(PRP_LIST / 8)
-            .map_err(|_| AttachError::NoMemory)?;
+            .map_err(|_| failed(&regs, AttachError::NoMemory))?;
         // Unmask (INTx and MSI; MSI-X ignores the masks).
         *regs.masks.lock() -= 1;
         regs.unmask_unheld();

@@ -14,14 +14,32 @@ use alloc::sync::Arc;
 use abi::errno::Errno;
 
 use crate::font::{Face, Font, Header, Map, validate};
-use crate::render::{Display, Renderer, text_size};
+use crate::render::{Display, Pixels, Renderer, text_size};
+
+/// Pixels on the heap.
+#[derive(Debug)]
+struct Heap(Vec<u32>);
+
+impl Pixels for Heap {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn fill(&mut self, at: usize, n: usize, value: u32) {
+        self.0[at..at + n].fill(value);
+    }
+    fn put(&mut self, at: usize, src: &[u32]) {
+        self.0[at..at + src.len()].copy_from_slice(src);
+    }
+    fn get(&self, at: usize) -> u32 {
+        self.0[at]
+    }
+}
 
 /// A 20×36-pixel screen with a stride of 24: two rows of two cells,
 /// centered, with a border.
 fn renderer() -> Renderer {
-    let pixels: &'static mut [u32] = Box::leak(vec![0x1234_5678u32; 24 * 36].into_boxed_slice());
     let d = Display {
-        pixels,
+        pixels: Box::new(Heap(vec![0x1234_5678u32; 24 * 36])),
         width: 20,
         height: 36,
         stride: 24,
@@ -68,7 +86,7 @@ fn only_changed_cells_are_drawn_and_the_cursor_is_reversed() {
     let view = vec![pack(u32::from(b' '), &NORMAL); 4];
     r.draw(&view, None);
     // Scribble on a cell: unchanged, it isn't drawn again.
-    r.pixels()[2 * 24 + 2] = 0xdead;
+    r.poke(2 * 24 + 2, 0xdead);
     r.draw(&view, None);
     assert_eq!(r.pixels()[2 * 24 + 2], 0xdead);
     // The cursor there reverses the blank: it's drawn in light grey.

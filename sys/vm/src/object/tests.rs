@@ -47,7 +47,10 @@ impl Frames {
     }
 }
 
-impl PageOps for Frames {
+// SAFETY: with `fixed` set, `page_ptr` returns an address that is not
+// a page's: the tests that set it only count and compare what is lent,
+// and none reads or writes through it.
+unsafe impl PageOps for Frames {
     fn alloc_zeroed(&self) -> Option<Pfn> {
         self.take()
     }
@@ -457,7 +460,8 @@ impl Memory {
     }
 }
 
-impl PageOps for Memory {
+// SAFETY: `page_ptr` lends no address.
+unsafe impl PageOps for Memory {
     fn alloc_zeroed(&self) -> Option<Pfn> {
         self.make(|_| {})
     }

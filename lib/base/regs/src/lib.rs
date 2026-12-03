@@ -80,10 +80,10 @@ impl<B: RegisterBlock> Mmio<B> {
     }
 
     fn reg_ptr<T>(&self, r: Reg<B, T, impl Sized>) -> *mut T {
-        // In bounds and aligned: `register_block!` checked the offset
-        // against `B::SIZE` and `T`'s alignment at compile time. Nothing
-        // is checked here, so that holds only for a `Reg` the macro made
-        // (the rule `Reg::new` and `RegArray::new` give their callers).
+        // In bounds and aligned: every `Reg` is made by `Reg::new` or
+        // `RegArray::at`, which check the offset against `B::SIZE` and
+        // `T`'s size (at compile time for the constants of
+        // `register_block!`). Nothing more is checked here.
         (self.base + r.offset()) as *mut T
     }
 

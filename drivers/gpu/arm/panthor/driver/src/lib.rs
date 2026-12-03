@@ -44,7 +44,7 @@ use panthor::id::Info;
 use panthor::{Delay, Regs, control, id, sky1};
 use regs::Bytes;
 use sched::IrqCx;
-use sched::lock::{LockClass, Mutex};
+use sched::lock::{LockClass, Mutex, MutexGuard};
 use sched::{Sleepable, Thread, WaitQueue};
 use sync::{Once, SpinLock};
 use vm::dma::{Coherency, DmaConstraints, DmaTag};
@@ -78,15 +78,47 @@ fn provider(e: ProviderError) -> AttachError {
     AttachError::from(ResourceError::Provider(e))
 }
 
-/// The GPU's register window.
-struct Window(MmioGrant<Bytes>);
+/// The GPU's register window, which the driver can give up while the render card's open files
+/// (and through them [`Dev`]) still refer to it: once the driver stops, the grant goes back, and
+/// reads give 0 and writes do nothing. Without it a file left open kept the grant past the
+/// driver's detach (the ledger's "detach left 1 grant(s) outstanding"), and a request already
+/// past the card's check could touch the registers of a GPU with no clock or power.
+///
+/// The lock masks interrupts, so the interrupt filter may read through it. Every wait on a
+/// register in this driver is bounded, and a window that reads 0 ends each of them: by its
+/// bound (a completion bit that never comes) or at once (an idle or a status that reads 0).
+struct Window(SpinLock<Option<MmioGrant<Bytes>>>);
+
+impl Window {
+    fn new(g: MmioGrant<Bytes>) -> Self {
+        Self(SpinLock::new(Some(g)))
+    }
+
+    /// Masks every interrupt block and gives the grant back, with nothing between the two: an
+    /// interrupt thread that is finishing cannot unmask a block of a GPU nobody listens to.
+    fn revoke(&self) {
+        let g = {
+            let mut w = self.0.lock();
+            if let Some(g) = w.as_ref() {
+                for block in BLOCKS {
+                    g.write32(block + panthor::regs::INT_MASK, 0);
+                }
+            }
+            w.take()
+        };
+        // Unmapped outside the lock.
+        drop(g);
+    }
+}
 
 impl Regs for Window {
     fn read32(&self, off: usize) -> u32 {
-        self.0.read32(off)
+        self.0.lock().as_ref().map_or(0, |g| g.read32(off))
     }
     fn write32(&self, off: usize, v: u32) {
-        self.0.write32(off, v);
+        if let Some(g) = self.0.lock().as_ref() {
+            g.write32(off, v);
+        }
     }
 }
 
@@ -112,6 +144,9 @@ pub(crate) struct Dev {
     requested: AtomicBool,
     closed: SpinLock<Vec<u64>>,
     exit: AtomicBool,
+    /// The driver has stopped: the GPU is shut down and the window given back. Set under the
+    /// core lock; nothing starts hardware work after it.
+    gone: AtomicBool,
     queue: WaitQueue,
     /// The firmware and the GPU's work.
     pub(crate) core: Mutex<work::Core>,
@@ -145,10 +180,26 @@ impl Dev {
         self.status.lock().clone()
     }
 
+    /// The core lock for a request from the card: `ENODEV` once the driver has stopped, so a
+    /// request that was past the card's check does no work (and no bounded wait) on a window
+    /// that reads 0.
+    pub(crate) fn live(&self, s: &Sleepable) -> Result<MutexGuard<'_, work::Core>, Errno> {
+        let core = self.core.lock(s);
+        if self.gone() {
+            return Err(Errno::ENODEV);
+        }
+        Ok(core)
+    }
+
     /// Boots the firmware if it is not running yet (on the caller's thread: the image is read
     /// from the root file system).
+    /// Whether the driver has stopped (the device is detached or the system is shutting down).
+    pub(crate) fn gone(&self) -> bool {
+        self.gone.load(Ordering::Acquire)
+    }
+
     pub(crate) fn ensure_booted(&self, s: &Sleepable) -> Result<(), Errno> {
-        if self.boot_failed.lock().is_some() {
+        if self.gone() || self.boot_failed.lock().is_some() {
             return Err(Errno::ENODEV);
         }
         if self.core.lock(s).fw.is_some() {
@@ -159,6 +210,10 @@ impl Dev {
         let image = mcu::read_image(s, &self.info, &log);
         // Another caller may have booted it, or failed to, meanwhile.
         let mut core = self.core.lock(s);
+        // The driver may have stopped: `gone` is set under this lock, so no boot starts after.
+        if self.gone() {
+            return Err(Errno::ENODEV);
+        }
         if core.fw.is_some() {
             return Ok(());
         }
@@ -199,6 +254,11 @@ impl Dev {
 
     /// A file closed: its objects go on the driver's thread.
     pub(crate) fn close_file(&self, file: u64) {
+        // Once the driver has stopped there is no thread and no GPU: what the file had goes
+        // with the device's state, when the last file closes.
+        if self.gone() {
+            return;
+        }
         self.closed.lock().push(file);
         self.queue.wake_all();
     }
@@ -206,6 +266,9 @@ impl Dev {
     /// The firmware's liveness (05 §5.8): a ping, answered within 100 ms.
     fn ping(&self, s: &Sleepable) {
         let core = self.core.lock(s);
+        if self.gone() {
+            return;
+        }
         let Some(fw) = core.fw.as_ref() else {
             return;
         };
@@ -235,7 +298,7 @@ fn worker(d: &Dev, s: &Sleepable) {
                 || !d.closed.lock().is_empty()
         };
         bus::manager().wait_timeout(s, &d.queue, &mut stop, 12_000_000_000);
-        if d.exit.load(Ordering::Acquire) {
+        if d.exit.load(Ordering::Acquire) || d.gone() {
             return;
         }
         if d.requested.swap(false, Ordering::AcqRel) {
@@ -305,7 +368,10 @@ fn irq_thread(p: &Panthor, line: usize, s: &Sleepable) {
             )),
         }
     }
-    d.regs.write32(block + panthor::regs::INT_MASK, enabled());
+    // Not once the driver has stopped (the window would drop the write anyway).
+    if !d.gone() {
+        d.regs.write32(block + panthor::regs::INT_MASK, enabled());
+    }
 }
 
 /// A `panthorN` instance.
@@ -391,7 +457,7 @@ impl Driver for Panthor {
             rcsu.read32(sky1::RCSU_PGCTRL)
         ));
         // 5. Identify.
-        let gpu = Window(gpu);
+        let gpu = Window::new(gpu);
         let mut info = id::probe(&gpu).map_err(|e| {
             log(format_args!("identification failed: {e:?}"));
             AttachError::Device("GPU identification failed")
@@ -456,6 +522,7 @@ impl Driver for Panthor {
                 requested: AtomicBool::new(false),
                 closed: SpinLock::new(Vec::new()),
                 exit: AtomicBool::new(false),
+                gone: AtomicBool::new(false),
                 queue: WaitQueue::new(),
                 core: Mutex::new(&CORE_LOCK, work::Core::new(info.as_present)),
                 boot_failed: SpinLock::new(None),
@@ -522,6 +589,9 @@ impl Driver for Panthor {
                 0,
                 sysctl::Value::Int(Box::new(|| 0)),
                 sysctl::int_writer(move |v| {
+                    if b.gone() {
+                        return Err(Errno::ENODEV);
+                    }
                     if v == 1 {
                         b.requested.store(true, Ordering::Release);
                         b.queue.wake_all();
@@ -547,11 +617,25 @@ impl Driver for Panthor {
             t.join(s);
         }
         // Then a running MCU is stopped and its memory freed (05 §5.7.4), before the clocks,
-        // the domain vote and the register grants are released with the instance.
-        let booted = self.dev.core.lock(s).fw.take();
-        if let Some(b) = booted {
-            b.shut_down(&self.dev.regs, &|a| self.dev.log(a));
+        // the domain vote and the RCSU's grant are released with the instance. All of it under
+        // the core lock: a request of a file still open (the card's files keep `Dev`) that was
+        // past the card's check either finished before this or finds the device gone.
+        let d = &self.dev;
+        let mut core = d.core.lock(s);
+        d.gone.store(true, Ordering::Release);
+        // No job finishes from here on: each one's fence is signaled, with an error status, so
+        // nothing waits for a GPU that is not there.
+        d.fail_all(&mut core);
+        if let Some(b) = core.fw.take() {
+            b.shut_down(&d.regs, &|a| d.log(a));
         }
+        // The GPU's window goes back now, not with the last open file: the ledger is counted
+        // when this returns, and the clocks, the reset and the power go right after it. The
+        // interrupt handlers are still installed (the framework removes them next): the filter
+        // reads 0, which is "not ours".
+        d.regs.revoke();
+        drop(core);
+        d.wake_all();
     }
 }
 

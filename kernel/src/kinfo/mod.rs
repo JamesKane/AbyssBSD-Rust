@@ -63,12 +63,14 @@ pub(crate) fn text(dst: &mut [u8], src: &[u8]) {
 /// A thread-context token for a handler, which runs in the calling
 /// thread.
 ///
-/// Only a sysctl handler may call this, in the thread that made the
-/// request, holding no spin lock: the token says so, and nothing checks.
-/// The token stays a local of the handler (see
+/// # Safety
+///
+/// The caller runs in thread context, holding no spin lock, as a sysctl
+/// handler does in the thread that made the request. The token stays a
+/// local of the caller: it is not stored, boxed or leaked (see
 /// [`UserThread::current_cred`], which bounds a borrow by it).
-pub(crate) fn sleepable() -> Sleepable {
-    // SAFETY: sysctl handlers run in the calling thread, which may sleep.
+pub(crate) unsafe fn sleepable() -> Sleepable {
+    // SAFETY: the caller's contract is that of `Sleepable::assume`.
     unsafe { Sleepable::assume() }
 }
 
@@ -561,7 +563,10 @@ pub(crate) fn proc_entries_to(
 
 /// The bytes of `kinfo_proc`s for the processes `keep` selects.
 fn select(out: &mut Vec<u8>, per_thread: bool, keep: impl Fn(&Process) -> bool) {
-    let s = sleepable();
+    // SAFETY: called only by the handlers below: a sysctl handler runs in
+    // the thread that made the request, holding no spin lock; the token
+    // stays a local.
+    let s = unsafe { sleepable() };
     let mut procs = crate::proc::all();
     procs.sort_unstable_by_key(|p| p.pid());
     // Only what the caller may see (`p_cansee`).
@@ -690,7 +695,10 @@ pub(crate) fn init(s: &Sleepable) {
             }),
             (select::PID, "pid", |r, td, out| {
                 let p = process(arg(r)?, Access::See)?;
-                entries(&sleepable(), out, &p, td);
+                // SAFETY: a sysctl handler runs in the thread that made the request,
+                // holding no spin lock, and the token stays a local of the handler.
+                let s = unsafe { sleepable() };
+                entries(&s, out, &p, td);
                 Ok(())
             }),
             (select::PGRP, "pgrp", |r, td, out| {

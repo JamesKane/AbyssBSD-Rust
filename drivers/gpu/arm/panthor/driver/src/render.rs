@@ -53,7 +53,7 @@ impl DrmDriver for Render {
                 if u::u32_at(arg, 0) != 0 {
                     return Err(Errno::EINVAL);
                 }
-                let mut core = d.core.lock(cx.sleepable());
+                let mut core = d.live(cx.sleepable())?;
                 let (id, range) = d.vm_create(&mut core, file, u::u64_at(arg, 8))?;
                 u::put_u32(arg, 4, id);
                 u::put_u64(arg, 8, range);
@@ -63,13 +63,13 @@ impl DrmDriver for Render {
                 if u::u32_at(arg, 4) != 0 {
                     return Err(Errno::EINVAL);
                 }
-                let mut core = d.core.lock(cx.sleepable());
+                let mut core = d.live(cx.sleepable())?;
                 d.vm_destroy(&mut core, file, u::u32_at(arg, 0))?;
                 Ok(0)
             }
             u::VM_BIND => self.vm_bind(cx, arg),
             u::VM_GET_STATE => {
-                let core = d.core.lock(cx.sleepable());
+                let core = d.live(cx.sleepable())?;
                 let vm = core
                     .files
                     .get(&file)
@@ -91,7 +91,7 @@ impl DrmDriver for Render {
                 if flags & u::BO_WB_MMAP != 0 {
                     return Err(Errno::EINVAL);
                 }
-                let mut core = d.core.lock(cx.sleepable());
+                let mut core = d.live(cx.sleepable())?;
                 if excl != 0
                     && !core
                         .files
@@ -112,7 +112,7 @@ impl DrmDriver for Render {
                 }
                 let h = u::u32_at(arg, 0);
                 let gem = cx.gem(h).ok_or(Errno::ENOENT)?;
-                let core = d.core.lock(cx.sleepable());
+                let core = d.live(cx.sleepable())?;
                 let flags = core
                     .files
                     .get(&file)
@@ -130,7 +130,7 @@ impl DrmDriver for Render {
                 if u::u32_at(arg, 4) != 0 {
                     return Err(Errno::EINVAL);
                 }
-                let mut core = d.core.lock(cx.sleepable());
+                let mut core = d.live(cx.sleepable())?;
                 d.group_destroy(&mut core, file, u::u32_at(arg, 0))?;
                 Ok(0)
             }
@@ -139,7 +139,7 @@ impl DrmDriver for Render {
                 if u::u32_at(arg, 12) != 0 {
                     return Err(Errno::EINVAL);
                 }
-                let core = d.core.lock(cx.sleepable());
+                let core = d.live(cx.sleepable())?;
                 let (state, fatal) = d.group_state(&core, file, u::u32_at(arg, 0))?;
                 arg[..16].fill(0);
                 u::put_u32(arg, 4, state);
@@ -147,7 +147,7 @@ impl DrmDriver for Render {
                 Ok(0)
             }
             u::TILER_HEAP_CREATE => {
-                let mut core = d.core.lock(cx.sleepable());
+                let mut core = d.live(cx.sleepable())?;
                 let (h, ctx, first) = d.heap_create(
                     &mut core,
                     file,
@@ -166,7 +166,7 @@ impl DrmDriver for Render {
                 if u::u32_at(arg, 4) != 0 {
                     return Err(Errno::EINVAL);
                 }
-                let mut core = d.core.lock(cx.sleepable());
+                let mut core = d.live(cx.sleepable())?;
                 d.heap_destroy(&mut core, file, u::u32_at(arg, 0))?;
                 Ok(0)
             }
@@ -182,7 +182,7 @@ impl DrmDriver for Render {
                 if off != u::USER_MMIO_64 && off != u::USER_MMIO_32 {
                     return Err(Errno::EINVAL);
                 }
-                let mut core = d.core.lock(cx.sleepable());
+                let mut core = d.live(cx.sleepable())?;
                 Dev::file(&mut core, file).user_mmio = off;
                 Ok(0)
             }
@@ -271,7 +271,7 @@ impl Render {
                         Err(Errno::EINVAL)
                     } else {
                         let gem = cx.gem(handle).ok_or(Errno::EINVAL)?;
-                        let mut core = d.core.lock(cx.sleepable());
+                        let mut core = d.live(cx.sleepable())?;
                         d.vm_map(&mut core, file, vm_id, op, va, size, Some((gem, off)))
                     }
                 }
@@ -279,7 +279,7 @@ impl Render {
                     if op & !u::OP_TYPE_MASK != 0 || handle != 0 || off != 0 {
                         Err(Errno::EINVAL)
                     } else {
-                        let mut core = d.core.lock(cx.sleepable());
+                        let mut core = d.live(cx.sleepable())?;
                         d.vm_map(&mut core, file, vm_id, op, va, size, None)
                     }
                 }
@@ -351,7 +351,7 @@ impl Render {
             }
             queues.push((p, size));
         }
-        let mut core = d.core.lock(cx.sleepable());
+        let mut core = d.live(cx.sleepable())?;
         let h = d.group_create(
             &mut core,
             cx.file_id(),
@@ -398,7 +398,7 @@ impl Render {
             d.wait_syncs(cx, sops)?;
             let mut tries = 0;
             let fence = loop {
-                let mut core = d.core.lock(cx.sleepable());
+                let mut core = d.live(cx.sleepable())?;
                 match d.submit(&mut core, cx.file_id(), handle, *q, *addr, *size, *flush) {
                     Err(Errno::EAGAIN) if tries < 5000 => {
                         drop(core);
@@ -482,7 +482,7 @@ impl Dev {
         match ty {
             u::QUERY_GPU_INFO => self.gpu_info(&mut out),
             u::QUERY_CSIF_INFO => {
-                let core = self.core.lock(cx.sleepable());
+                let core = self.live(cx.sleepable())?;
                 let i = core.fw.as_ref().ok_or(Errno::ENODEV)?.iface;
                 u::put_u32(&mut out, 0, i.groups.min(16));
                 u::put_u32(&mut out, 4, i.streams);
