@@ -1353,12 +1353,15 @@ impl Admin {
     }
 }
 
-/// Turns off a controller whose attach failed after it was enabled, before
-/// the memory its queues are in goes back (`nvme_ctrlr_fail`, then
-/// `nvme_ctrlr_disable`, as FreeBSD's failed attach does): disabled, waited
-/// for, and with bus mastering off, so that it cannot read or write that
-/// memory afterwards whatever state it is in (a controller that reports a
-/// fatal status may never say it is no longer ready).
+/// Turns off a controller before the memory its queues are in goes back:
+/// after an attach that failed once it was enabled, and at stop. It is
+/// disabled, waited for, and its bus mastering turned off, so that it
+/// cannot read or write that memory afterwards whatever state it is in.
+/// (FreeBSD's `nvme_ctrlr_disable` waits for a controller that is still
+/// becoming ready before it clears the enable; this clears it at once,
+/// because the caller may be here for a controller that reports a fatal
+/// status and never becomes ready, and bus mastering off covers the
+/// rest.)
 fn give_up(regs: &Regs, child: &PciChild, s: &Sleepable, timeout_ms: u64) {
     regs.mmio.write32(reg::INTMS, u32::MAX);
     regs.mmio.write32(reg::CC, 0);
@@ -1370,6 +1373,7 @@ fn give_up(regs: &Regs, child: &PciChild, s: &Sleepable, timeout_ms: u64) {
         sleep_ms(s, 1);
     }
     child.set_bus_master(false);
+    fault::record_gave_up(regs.mmio.read32(reg::CC), child.read16(4));
 }
 
 /// Waits until `CSTS.RDY` is `ready`, for at most CAP.TO (attach).
@@ -1711,6 +1715,12 @@ impl Driver for Nvme {
             e
         };
         wait_ready(&regs, s, true, timeout_ms).map_err(|e| failed(&regs, e))?;
+        if fault::take_fail_attach() {
+            return Err(failed(
+                &regs,
+                AttachError::Device("injected attach failure"),
+            ));
+        }
         let mut admin = Admin { rings, next_cid: 0 };
 
         let identify = tag
@@ -1778,7 +1788,7 @@ impl Driver for Nvme {
         let msix = lines.len();
         regs.intx = msix == 0;
         if lines.is_empty() {
-            lines.push(cx.irq(0)?);
+            lines.push(cx.irq(0).map_err(|e| failed(&regs, e.into()))?);
         }
         let nqueues = granted.min(cpus).min(lines.len()).max(1);
         let entries = IO_ENTRIES.min(mqes.saturating_add(1));
@@ -2034,8 +2044,9 @@ impl Driver for Nvme {
         }
         // Masked first: the controller must not leave its INTx input
         // asserted once our handler is gone.
-        regs.mmio.write32(reg::INTMS, u32::MAX);
-        regs.mmio.write32(reg::CC, 0);
+        // Disabled, waited for, and unable to master the bus before the
+        // queues' memory goes back with the instance (`give_up`).
+        give_up(regs, &self.pci, s, 1000);
         let gone = status::make(0, status::SC_ABORTED_BY_REQUEST, true);
         for q in &self.ctrl.queues {
             let mut r = Reaped::default();

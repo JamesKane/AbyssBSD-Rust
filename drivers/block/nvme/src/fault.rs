@@ -28,6 +28,39 @@ pub fn target(unit: Option<u32>) {
     UNIT.store(unit.unwrap_or(u32::MAX), Ordering::Relaxed);
 }
 
+/// Whether the next attach of a controller fails once the controller is
+/// enabled, as one whose identify command fails does.
+static FAIL_ATTACH: AtomicBool = AtomicBool::new(false);
+/// What a failed attach left: bit 63 set, the controller's configuration
+/// register in the low 32 bits and the function's PCI command register
+/// above them.
+static GAVE_UP: AtomicU64 = AtomicU64::new(0);
+
+/// Makes the next attach fail after it has enabled the controller.
+pub fn fail_next_attach() {
+    GAVE_UP.store(0, Ordering::Relaxed);
+    FAIL_ATTACH.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn take_fail_attach() -> bool {
+    FAIL_ATTACH.swap(false, Ordering::Relaxed)
+}
+
+pub(crate) fn record_gave_up(cc: u32, command: u16) {
+    GAVE_UP.store(
+        1 << 63 | u64::from(command) << 32 | u64::from(cc),
+        Ordering::Relaxed,
+    );
+}
+
+/// The controller's configuration register and the function's PCI
+/// command register as the last failed attach left them, read back from
+/// the hardware; `None` if no attach failed since [`fail_next_attach`].
+pub fn gave_up() -> Option<(u32, u16)> {
+    let v = GAVE_UP.load(Ordering::Relaxed);
+    (v >> 63 != 0).then_some((v as u32, (v >> 32) as u16))
+}
+
 /// Makes the controller's interrupt handlers do nothing.
 pub fn ignore_interrupts(on: bool) {
     IGNORE_INTERRUPTS.store(on, Ordering::Relaxed);

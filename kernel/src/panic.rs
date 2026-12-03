@@ -34,6 +34,8 @@ macro_rules! out {
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     arch::cpu::disable_interrupts();
+    // A panic inside an NMI's report is a panic: it may force the lock.
+    NMI_REPORT[hal::cpu_id().index()].store(false, Ordering::Relaxed);
     if PANICKING.swap(true, Ordering::Relaxed) {
         out!("\nnested panic: {info}\n");
         arch::cpu::halt_forever();
@@ -78,6 +80,7 @@ pub(crate) fn spin_stuck(lock: usize, since: &mut u64) {
 /// The arch trap code's report of an exception the kernel cannot handle.
 pub(crate) fn fatal_trap(report: &arch::TrapReport) -> ! {
     arch::cpu::disable_interrupts();
+    NMI_REPORT[hal::cpu_id().index()].store(false, Ordering::Relaxed);
     if PANICKING.swap(true, Ordering::Relaxed) {
         out!("\nfatal trap while panicking:\n{report}");
         arch::cpu::halt_forever();

@@ -330,14 +330,43 @@ impl Drop for FpuArea {
 /// `Drop`).
 pub(crate) static OWNERS: crate::lock::Epoch = crate::lock::Epoch::new();
 
+/// A section of [`OWNERS`], with interrupts masked for its length (a few
+/// instructions): an interrupt handler on this CPU then never runs inside
+/// one, so a thread whose last reference a handler drops (a wakeup's own
+/// reference, after the thread ran and exited elsewhere) waits only for
+/// other CPUs' sections, which end.
+pub(crate) struct OwnersSection {
+    section: Option<crate::lock::EpochGuard<'static>>,
+    irq: Option<hal::irq::Saved>,
+}
+
+impl OwnersSection {
+    pub(crate) fn enter() -> Self {
+        let irq = hal::irq::disable();
+        Self {
+            section: Some(OWNERS.enter()),
+            irq: Some(irq),
+        }
+    }
+}
+
+impl Drop for OwnersSection {
+    fn drop(&mut self) {
+        // The section ends before interrupts come back.
+        drop(self.section.take());
+        if let Some(irq) = self.irq.take() {
+            hal::irq::restore(irq);
+        }
+    }
+}
+
 impl Drop for Thread {
     fn drop(&mut self) {
-        // The sections are a few instructions with preemption off, so
-        // this is a short spin. Not from an interrupt handler (it may
-        // have interrupted a section on this CPU, which then never
-        // ends), nor with a thread's lock held that a section's
-        // propagation wants: threads are dropped by the reaper and by
-        // their last holders in thread context, with no such lock.
+        // The sections are a few instructions with interrupts masked
+        // (`OwnersSection`), so this is a short spin in any context but
+        // inside a section itself, and but with a thread's lock held
+        // that a section's propagation wants: no holder of a thread's
+        // last reference has either.
         OWNERS.synchronize(hal::spin_hint);
     }
 }
@@ -545,6 +574,26 @@ impl Thread {
         self.inner.lock().cpu
     }
 
+    /// Runs `f` while the thread is off every CPU, and stays so: `None`,
+    /// without running it, if the thread is running or still being
+    /// switched out. A thread that sleeps, or waits on a run queue, is
+    /// switched in only by code that takes the lock this holds (a wakeup
+    /// to make it runnable; the switch, after it claims the thread and
+    /// before it loads anything of it), so the thread's saved state (its
+    /// floating point area, its thread pointers) is not loaded or saved
+    /// while `f` runs. `f` runs under a spin lock: it must not sleep.
+    pub fn while_asleep<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        let inner = self.inner.lock();
+        let off = matches!(inner.state, State::Sleeping | State::Runnable)
+            && !self.on_cpu.load(Ordering::Acquire);
+        if !off {
+            return None;
+        }
+        let r = f();
+        drop(inner);
+        Some(r)
+    }
+
     /// Runs `f` with the frame pointer the thread was switched out with
     /// (where a walk of its kernel stack starts) and the top of that
     /// stack, which cannot be freed while `f` runs. `None`, without
@@ -556,23 +605,6 @@ impl Thread {
     /// frame pointer is then a stale one, and the stack's contents change
     /// under `f`. `f` runs under a spin lock: it must be short and must
     /// not sleep.
-    /// Runs `f` while the thread is asleep and off every CPU, and stays
-    /// so: `None`, without running it, if the thread is not asleep now
-    /// (running, runnable, or still being switched out). A wakeup takes
-    /// the lock this holds before it makes the thread runnable, so the
-    /// thread's saved state (its floating point area, its thread
-    /// pointers) is not loaded or saved while `f` runs. `f` runs under a
-    /// spin lock: no sleeping, no allocation.
-    pub fn while_asleep<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
-        let inner = self.inner.lock();
-        if inner.state != State::Sleeping || self.on_cpu.load(Ordering::Acquire) {
-            return None;
-        }
-        let r = f();
-        drop(inner);
-        Some(r)
-    }
-
     pub fn with_saved_stack<R>(&self, f: impl FnOnce(u64, u64) -> R) -> Option<R> {
         if self.on_cpu.load(Ordering::Acquire) {
             return None;
@@ -687,9 +719,6 @@ impl Thread {
         }
     }
 
-    /// Asks for `bits` of work before the thread next returns to user mode
-    /// (the kernel's return path checks [`Thread::ast_pending`]). Another
-    /// CPU running the thread is not told; [`Thread::interrupt`] is.
     /// Where the thread's saved FPU state is (`hal::fpu`'s layout) and
     /// its size, if it has one: for a debugger to read or change while the
     /// thread is stopped. The state is there only while the thread is off
@@ -723,6 +752,9 @@ impl Thread {
         unsafe { *self.tls.get() }
     }
 
+    /// Asks for `bits` of work before the thread next returns to user mode
+    /// (the kernel's return path checks [`Thread::ast_pending`]). Another
+    /// CPU running the thread is not told; [`Thread::interrupt`] is.
     pub fn request_ast(&self, bits: u32) {
         self.ast.fetch_or(bits, Ordering::SeqCst);
     }

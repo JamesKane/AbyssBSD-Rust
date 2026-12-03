@@ -126,7 +126,7 @@ impl RwCore {
     /// sleeping does not cost a wakeup per handoff, many as one that is
     /// not.
     fn writer_running(&self, unset: &mut u32) -> bool {
-        let _owners = crate::thread::OWNERS.enter();
+        let _owners = crate::thread::OwnersSection::enter();
         let w = self.word.load(Ordering::Relaxed);
         if w & WRITER == 0 {
             // Released since the caller looked: try again at once.

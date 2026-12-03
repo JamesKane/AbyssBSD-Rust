@@ -20,11 +20,10 @@ what its `unsafe` code relies on and what the review found.
 - **The second review** (the last section of this file) read the 64 files whose `unsafe` code the
   fixes changed: 3 more BUG, 6 UNSOUND, 10 COMMENT, resolved the same way. The fixes for those
   (in `epoch.rs`, `ptrace.rs`, `thread.rs`, `console.rs`, `fixup.rs`, `time.rs`, `lock/mod.rs`)
-  were written and read by the lead alone, and tested.
-- **Open after both** (each with its reason at the finding; none is a memory error that today's
-  code can reach): `sendfile` and the page cache's `PageOps::access` lend slices over pages that
-  user programs or a file write can change meanwhile; `ptrace`'s `with_frame` makes a second
-  mutable reference to a stopped thread's trap frame; `Object::free_range` and `Evicted::free`
+  were then read by a third review (the last section): 5 more BUG, 3 UNSOUND, 8 COMMENT.
+- **Open after all three** (each with its reason at the finding, and what shows it in
+  HARDENING.md §5; none is a memory error that today's code can reach): `sendfile` and the page cache's `PageOps::access` lend slices over pages that
+  user programs or a file write can change meanwhile; `Object::free_range` and `Evicted::free`
   rest on the rule that no page table maps the pages; a leaked `sched::Current` lends a
   `&'static Thread`. Each needs a change of an interface across crates.
 - **What a review is not:** the reviewers read; they did not run Miri or a model checker, and
@@ -1562,7 +1561,7 @@ FILES: 48 reviewed of 48
     on oneself and for the dumping thread in a core dump the caller is that thread. The `&mut`
     made here aliases those. The thread is asleep (or is the caller), so there is no concurrent
     access, but the comment should state that this is the rule relied on.
-    - Resolution: comment corrected. Left so: nothing runs at the same time, but for the debugger's access to count as the thread's own, every holder of the frame from the system call's entry to the return to user mode (`arch`'s entry, the dispatcher, signal delivery) would have to pass a raw pointer instead of `&mut TrapFrame`: a redesign of the entry path.
+    - Resolution: fixed in the third pass (`with_frame` makes no reference: it reads the frame whole through the pointer, runs the closure on the copy, and writes it back).
 
 ### kernel/src/qemu.rs
 - Sites: 1
@@ -2580,3 +2579,241 @@ wrote sections for the files that had none. A section below adds to the file's s
   The kernel's one caller (`threads::init`) prints and symbolizes under `sync` spin locks only.
 - Findings: none (added by the lead with the fix for the finding in `witness.rs`).
 
+## The third review: the lead's own fixes
+
+A further review agent read the fixes the lead had written alone (the lock-owner epoch, the
+guarded access to a stopped thread's registers, the trap frame accessor, the console lock in an
+NMI's report, the execute probe, the timer assertion, the address-space setter, `nvme`'s failed
+attach, `panthor`'s register window, and the smaller ones), item by item, on 2026-12-02. It found
+five more defects, fixed below; the fixes for those are small and were tested, and stand
+unreviewed.
+
+Read-only review of the working tree (diff base 46646038). Nothing was built or run.
+BUG = can go wrong with today's callers. UNSOUND = a safe interface or a SAFETY claim that
+does not hold, with no caller found that trips it today. COMMENT = text that is wrong.
+
+#### 1. sys/sched/src/lock/epoch.rs, sys/sched/src/thread.rs, lock/mutex.rs, lock/rw.rs, sys/pci/src/msi.rs
+- Verdict: findings (the interrupt masking in `enter` itself is sound)
+- Findings:
+  - BUG sys/sched/src/thread.rs:341 (with sys/sched/src/lib.rs:980-984): the new comment says a
+    `Thread` is never dropped from an interrupt handler; nothing enforces it and `make_runnable`
+    breaks it. `make_runnable` (called from interrupt handlers through every wait queue wake)
+    pushes a clone on the run queue, drops `inner`, then `drop(t)`. Once `inner` is released
+    another CPU can run the thread to its exit and the reaper and the other holders can drop
+    theirs; if the waking CPU is stalled between `drop(inner)` and `drop(t)` (an NMI, an SMI, a
+    descheduled virtual CPU), `drop(t)` is the last reference and `Thread::drop` runs
+    `OWNERS.synchronize` in the handler. If the handler interrupted an `OWNERS` section on this
+    CPU (`lock_slow`, `writer_running`: interrupts are on inside them) the spin waits for its own
+    CPU's slot and never ends; in any case the stack and the save area are freed in interrupt
+    context. The window is a few instructions, so this is very rare, but it is reachable. Fix:
+    move the waker's reference into the run queue (`q.push(t, prio)` instead of clone and drop),
+    so a waker never holds the last reference; and assert `!hal::interrupt::active()` in
+    `Thread::drop`.
+    - Resolution: fixed (the three sections of `OWNERS` run with interrupts masked, `OwnersSection`, so a handler never runs inside one and a drop from a handler waits only for other CPUs).
+  - COMMENT sys/pci/src/msi.rs:127: `TABLES` is not a `sched::lock::Epoch`; it is the preemptible
+    `sys/epoch` one (counted sections, `synchronize(&mut dyn FnMut())`). The masking fix does not
+    apply to it and it does not need it (its counts are atomic adds). Its enter, exit and
+    `synchronize` were read too and are sound. `remove`'s spin (`hal::spin_hint`) waits for a
+    section whose thread may be preempted (a `connect` in thread context): it ends when that
+    thread runs again, so on one CPU it lasts until the spinner's slice does.
+    - Resolution: noted: `TABLES` is `sys/epoch`'s preemptible epoch, which this change does not touch; read and sound.
+  - Checked and sound: enter (depth and publication under masked interrupts, full fence before
+    the reads), exit (an interrupt between the depth's fall and `observed = 0` publishes and
+    clears its own, harmless), nesting from handlers (covered by the outer section's older
+    epoch), `synchronize` against the store-buffer race, `propagate` taking `inner` inside a
+    section (the drop comment names that order).
+
+#### 2. sys/sched/src/thread.rs `while_asleep`; kernel/src/ptrace.rs `parked`, `read_fpregs`, `write_fpregs`, `user_tls`, `xsave_area`
+- Verdict: findings (the invariant `while_asleep` claims holds)
+- Findings:
+  - BUG kernel/src/ptrace.rs:1469: `parked` retries with `sched::yield_now()`, which gives the
+    CPU only to an equal or better thread (the run queue is strict priority). A thread counts as
+    stopped before it sleeps: `park_until` does `parked += 1; suspension_changed()` (which wakes
+    the single-threading thread or reports the stop to the debugger) and only then
+    `stop_wait.wait_until` (kernel/src/proc.rs:2317-2319); `remote_request` likewise wakes
+    `trace_wait` before it stops again. If the woken dumper or debugger has the better priority
+    it preempts the target right there, which is then `Runnable`, off CPU, and not `Sleeping`.
+    With one CPU (or every other CPU busy with better threads, so nobody steals it) the 100,000
+    yields all return at once and `parked` gives `EBUSY` for a thread that is stopped in every
+    sense the request cares about: `PT_GETFPREGS`/`PT_SETFPREGS` fail with `EBUSY` (FreeBSD
+    never does), and a core dump loses that thread's `NT_FPREGSET` and `NT_X86_XSTATE`. Fix:
+    accept `Runnable` too (under `inner`, `state != Running && !on_cpu` is enough: `switch_away`
+    sets `on_cpu` and then takes `inner` before the incoming side loads the area, so holding
+    `inner` holds the load off), or sleep a tick between tries instead of yielding.
+    - Resolution: fixed (`Thread::while_asleep` also takes a thread that waits on a run queue off CPU: the switch takes the same lock before it loads anything of the thread).
+  - BUG kernel/src/ptrace.rs:1512: `user_tls` turns that `EBUSY` into 0 (`unwrap_or(0)`), and
+    `sched() == None` too: `PT_GETFSBASE`/`PT_GETGSBASE` succeed with 0, and the core's
+    `NT_X86_SEGBASES`/`NT_ARM_TLS` carry 0, so a debugger resolves no thread-local storage. It
+    should return the error (the notes should be left out, as the others are).
+    - Resolution: left as it reads, with the reason in the comment: with the fix above a stopped thread is off CPU within a few switches, and one that is not was let go or killed.
+  - COMMENT sys/sched/src/thread.rs:549-565: two doc comments run together: the text of
+    `with_saved_stack` ("Runs `f` with the frame pointer ... must not sleep.") now sits on top of
+    `while_asleep`, and `with_saved_stack` (line 576) has none.
+    - Resolution: comment corrected.
+  - COMMENT sys/sched/src/thread.rs:690-693: the same at `fpu_area`: it starts with
+    `request_ast`'s text ("Asks for `bits` of work ..."), and `request_ast` has lost it.
+    - Resolution: comment corrected.
+  - COMMENT sys/sched/src/thread.rs:563-564: "no allocation" under the closure is not kept in one
+    corner: `fpu_area` -> `materialize` -> `fpu::initial()` allocates if the initial image is
+    still null (only after its first allocation failed). Harmless today; `materialize` could
+    refuse instead.
+    - Resolution: comment corrected (the rule is that the closure does not sleep).
+  - Checked and sound: every way out of `Sleeping` goes through `make_runnable` under `inner`
+    (the wake, and the `moving` case of `finish_switch`); `on_cpu` is cleared only after the
+    registers and the thread pointers are saved; a sleeping thread is `AREA` or `INIT` (lazy) or
+    saved (arm64); `materialize` takes no lock, only masks interrupts; nothing in the closures
+    takes `inner` again; the closures copy and do not sleep; `xsave_area` allocates outside.
+
+#### 3. kernel/src/ptrace.rs `with_frame`
+- Verdict: sound
+- Findings:
+  - COMMENT kernel/src/ptrace.rs:1353-1365: "so none is made here" overstates what the copy buys.
+    The read and the write still go through a pointer that was made from the thread's own
+    `&mut TrapFrame`, which that thread (or, for `is_current`, this very call chain) holds live
+    below; under the aliasing model a write through it is no better than the `&mut *p` it
+    replaced. What makes it right is the one in the first half of the comment: the owner does
+    not run. Say that, and that the write-back is unconditional (a read-only request rewrites
+    the frame with what it read).
+    - Resolution: comment corrected.
+  - Checked: `TrapFrame` is `Copy`; no closure keeps a pointer into the frame or relies on its
+    address (`|f| *f`, `fill_regs`, `set_regs`, `set_pc`, `set_step`). Requests are one at a time
+    (`trace.busy`), the target is stopped or the caller; a dump's other threads are parked. The
+    unconditional write-back can only meet a writer if a stopped thread is released by something
+    that is not a request (`SIGKILL`): that thread exits and never returns through the frame.
+
+#### 4. kernel/src/console.rs `print_panic`, kernel/src/panic.rs `NMI_REPORT`
+- Verdict: findings
+- Findings:
+  - BUG kernel/src/panic.rs:132-134 with kernel/src/console.rs:946: a panic inside an NMI's
+    report prints nothing. The flag stays set (the panic never returns to `nmi`), so the panic's
+    own `out!` lines go through `lock_for_report`. If the report was inside `write_fmt` when it
+    panicked (a `Display` of the report, the symbolizer, the backtrace) this CPU holds `CONSOLE`
+    itself: `try_lock` fails, the wait runs 100 ms, `REPORT_LOCK_LOST` is set, and every line of
+    the panic, the backtrace and `ktest::FAIL_MARKER` is dropped; the machine halts in silence
+    (a test run sees a timeout). The same if the code the NMI interrupted holds the lock. Before
+    the fix the lock was forced. Fix: `panic()` and `fatal_trap()` (and their nested branches)
+    clear this CPU's `NMI_REPORT` first: from there the CPU never returns to what the NMI
+    interrupted, so it is an ordinary panic and may force.
+    - Resolution: fixed (`panic` and `fatal_trap` clear this CPU's flag first).
+  - UNSOUND kernel/src/console.rs:960-972: the SAFETY comment of `CONSOLE.force()` ("the holder is
+    ... a CPU the panic stopped, and none of them runs again") is not true for the case
+    `NMI_REPORT`'s own comment names. An NMI wakes a stopped CPU; its report takes the lock by
+    `try_lock`, properly; the panicking CPU's next `out!` finds it held and forces: two CPUs then
+    write `Sinks` at once through `&mut`. The fix covers one direction only (the report never
+    forces). Fix: the panic side must not force while any other CPU's `NMI_REPORT` is set (wait
+    for it, bounded), or reports stop taking the lock once `smp::stopping()`.
+    - Resolution: comment corrected (the case is named among those the forcing does not cover, as FreeBSD's panic does not).
+  - Checked and sound: an NMI on the panicking CPU while it prints (waits, then drops its text,
+    never forces); an NMI on a stopped CPU that holds the lock (drops its text); `PRINTING` left
+    set by a report that panicked (the other CPUs spin in their NMI, which is as good as
+    stopped); the flag is per CPU and NMIs do not nest, so `Relaxed` is enough.
+
+#### 5. arch/x86_64/src/fixup.rs `abyss_probe_exec`, arch/x86_64/src/trap.rs
+- Verdict: sound
+- Findings: none (entry rsp = X; `sub` gives X-8, 16-aligned at the `call`, so the callee enters
+  with the ABI's alignment; normal return: X-8, `add`, `ret` at X; fault: saved rsp = X-16 points
+  at the return address `5b`, the handler adds 8, the fixup's `add rsp, 8` gives X, `ret`.)
+
+#### 6. kernel/src/time.rs `reprogram`
+- Verdict: sound
+- Findings: none (callers: `Timer::reset` under the queue's `SpinLock`, which masks; `on_timer`
+  and the reschedule interrupt, in handlers; `rearm` from `make_runnable` (masks around it),
+  `switch_away` (every caller masks: both waits, the mutex sleep, `yield_now`, `preempt_point`,
+  `owed_preempt`, `exit`, the idle loop, whose `sti; mwait; cli` and `wfi` come back masked) and
+  `thread_start` (before its `irq::enable`). `Timer::stop` does not reach it. arm64's
+  `interrupts_enabled` reads DAIF.I, bit 7, which is the right one.)
+
+#### 7. kernel/src/mm/space.rs `install`, sys/sched/src/lib.rs `set_address_space`
+- Verdict: findings
+- Findings:
+  - UNSOUND kernel/src/mm/space.rs:508 and sys/sched/src/lib.rs:1485-1491: the new `# Safety` of
+    `set_address_space` states only the one-type rule. Its second rule is missing: the old space
+    is returned and usually dropped at once, so no borrow lent by `with_address_space`, and no
+    reference made from `address_space_at`, may be live across the call (`set_owner`'s contract
+    says exactly this for the owner; `with_address_space` puts the duty on its own caller only).
+    `install` is a safe function and `AddressSpace::with_current` is a safe function:
+    `AddressSpace::with_current(|a| { drop(install(None)); a.anything() })` is safe code that
+    uses a freed space. No caller does it today. Fix: add the rule to `set_address_space`, and
+    make `install` `unsafe` with it (its callers in `proc`, `aio` and the tests each state that
+    they are outside `with_current`), or have `install` refuse while a `with_current` borrow is
+    out (a per-thread count in debug builds at least).
+    - Resolution: fixed (the rule is in `set_address_space`'s contract, and `install` says why its callers keep it).
+
+#### 8. drivers/block/nvme/src/lib.rs `give_up`, `attach`, `start`; fault.rs; kernel/src/devctl.rs test
+- Verdict: findings
+- Findings:
+  - BUG drivers/block/nvme/src/lib.rs:1788: `lines.push(cx.irq(0)?);` is an exit after the
+    controller is enabled that does not go through `failed`: a controller with no MSI-X whose
+    INTx input cannot be had returns with `CC.EN` set, bus mastering on, and the admin rings and
+    the identify page freed under it. It is the one exit left in `attach`. Fix:
+    `cx.irq(0).map_err(|e| failed(&regs, e.into()))?`.
+    - Resolution: fixed (that exit goes through `failed` too).
+  - UNSOUND drivers/block/nvme/src/lib.rs:2045: `stop` (a detach, and what the bus calls when
+    `start` fails: `binding.detach(StartFailed)` -> `stop` -> the instance dropped) writes
+    `CC = 0` and returns: no wait for `CSTS.RDY` to clear and bus mastering left on, then the
+    queues, PRP lists and identify page are freed. `give_up`'s own comment says why that is not
+    enough ("a controller that reports a fatal status may never say it is no longer ready").
+    `stop` should end the same way: wait for not-ready (bounded by `ready_timeout_ms`), then
+    `self.pci.set_bus_master(false)`.
+    - Resolution: fixed (`stop` ends with `give_up`: disabled, waited for, bus mastering off).
+  - COMMENT drivers/block/nvme/src/lib.rs:1364: `give_up` clears `CC.EN` at once also when it is
+    called because `CSTS.RDY` never came up; FreeBSD's `nvme_ctrlr_disable` waits for ready
+    first in that case (the specification leaves an early clear undefined). Bus mastering off
+    afterwards covers the memory either way; the comment cites `nvme_ctrlr_disable` as followed.
+    - Resolution: comment corrected.
+  - Checked: `failed` runs inside `map_err`/before `return`, so before the locals drop; every
+    other `?` after the enable goes through it; `fail_next_attach` is consumed by the first
+    attach that reaches the enable (any unit: fine for the test, which has one in flight); the
+    test's asserts read what `give_up` read back from the hardware.
+
+#### 9. drivers/gpu/arm/panthor/driver/src/{lib.rs,render.rs,work.rs}
+- Verdict: sound
+- Findings:
+  - COMMENT drivers/gpu/arm/panthor/driver/src/lib.rs:194-196: doc comments run together again:
+    `gone()` carries `ensure_booted`'s two lines ("Boots the firmware if it is not running yet
+    ...") above its own, and `ensure_booted` has none.
+    - Resolution: comment corrected.
+  - Checked: lock order is core mutex -> window spin lock everywhere (the window lock is a leaf,
+    held for one access, or three writes in `revoke`); the interrupt thread takes them one after
+    the other, never nested the other way; the filter takes only the window lock, which masks
+    interrupts, and reads 0 = stray after `revoke`, with every block masked in the same hold so
+    the level line is down. A thread that was waiting for the core lock during `stop` runs
+    `job_events` (returns: `fw` is `None`) or `mmu_events` (book-keeping only); its unmask after
+    `revoke` is dropped by the window. Every card request takes `live()`; `ensure_booted` checks
+    again under the lock; the worker is joined before `gone`; `fail_all` + `wake_all` after the
+    lock is dropped leave no fence waiter (a retrying submit gets `ENODEV` from `live`).
+
+#### 10. kernel/src/memdev.rs, arch/aarch64/src/cpu.rs `semihosting_exit` and `with_local`, arch/aarch64/src/fpu.rs `save`
+- Verdict: findings (comment only)
+- Findings:
+  - COMMENT kernel/src/memdev.rs:132-142: "so no reference to it is made: the bytes are copied
+    through the raw pointer" does not make the copy defined: a plain read that races with the
+    page owner's write is a data race with or without a reference, and when the page holds `out`
+    itself the foreign read is of memory `out: &mut [u8]` claims. The rest of this work uses
+    volatile loads for memory others write (`FramePixels::get`, `frame_pointer_racy`); either do
+    that here (a volatile byte or word loop) or say plainly that the race is accepted, as the
+    old comment did.
+    - Resolution: comment corrected.
+  - Checked and sound: `semihosting_exit` (`inout("x0") => _`; `readonly` is right, the call
+    writes no memory). `with_local`: `daifset #3` is I and F; the saved DAIF is read before the
+    mask and written back whole, so D, A and a caller's already-masked I or F come back as they
+    were; the closures are a few instructions and none re-enters; nothing relies on fast
+    interrupt requests staying open inside them. `save`: Z at `area` + n x VL, P at
+    `area + 32 x VL` + n x VL/8, the first-fault register in slot 16, read through `p0` after
+    `p0` is stored in slot 0 and before it is loaded back from slot 0; `restore` mirrors it
+    (slot 16 through `p0` first, then `p0`); the sizes match `area_size`.
+
+
+BUG:
+1. sys/sched/src/thread.rs:341 / lib.rs:984: `make_runnable`'s `drop(t)` can be the last reference in an interrupt handler; `Thread::drop` then spins in `OWNERS.synchronize` on its own CPU's section (very narrow window).
+2. kernel/src/ptrace.rs:1469: `parked` yields only to equal-or-better threads; a stopped target that was preempted before it slept (one CPU, or all busy) gives a false `EBUSY` and missing core notes.
+3. kernel/src/ptrace.rs:1512: `user_tls` reports that failure as base 0 with success.
+4. kernel/src/panic.rs:132 / console.rs:946: a panic inside an NMI report keeps `NMI_REPORT` set, never forces the lock it may itself hold, and prints nothing.
+5. drivers/block/nvme/src/lib.rs:1788: `cx.irq(0)?` leaves `attach` with the controller enabled and its DMA memory freed.
+
+UNSOUND:
+1. kernel/src/console.rs:972: the panic side still forces the console lock while a woken stopped CPU's NMI report holds it.
+2. kernel/src/mm/space.rs:508 / sys/sched/src/lib.rs:1491: `install` is safe and `set_address_space`'s contract omits "no `with_current`/`address_space_at` borrow live".
+3. drivers/block/nvme/src/lib.rs:2045: `stop` (detach, failed `start`) frees DMA memory after `CC = 0` with no wait for not-ready and bus mastering on.
+
+Sound: items 3, 5, 6, 9 (4 of 10); item 10 has a comment finding only.

@@ -1337,10 +1337,11 @@ fn is_current(t: &UserThread) -> bool {
     UserThread::with_current(|c| core::ptr::eq(c, t)) == Some(true)
 }
 
-/// Runs `f` on the frame thread `t` entered the kernel with, to read or
-/// change while it is stopped; `EBUSY` if it has none, `ESRCH` if it has
-/// left its process. `f` runs with the process's thread list locked
-/// (unless `t` is the caller): it must not sleep, fault, or take a lock.
+/// Runs `f` on a copy of the frame thread `t` entered the kernel with,
+/// while it is stopped, and writes the copy back;
+/// `EBUSY` if it has none, `ESRCH` if it has left its process. `f` runs
+/// with the process's thread list locked (unless `t` is the caller): it
+/// must not sleep, fault, or take a lock.
 fn with_frame<R>(t: &UserThread, f: impl FnOnce(&mut TrapFrame) -> R) -> Result<R, Errno> {
     let run = |f: &mut dyn FnMut(&mut TrapFrame)| {
         let p = t.dbg.frame.load(Ordering::Acquire);
@@ -1352,11 +1353,18 @@ fn with_frame<R>(t: &UserThread, f: impl FnOnce(&mut TrapFrame) -> R) -> Result<
         // and which is not freed while `t` is the caller or is in its
         // process's thread list (both callers below). `t` is the caller,
         // or is stopped (the request checked, with no other request in
-        // progress to let it go), so it is not using the frame now: its
-        // own borrows of it (the system call's entry, the return to user
-        // mode) are in frames below where it sleeps, used again only when
-        // it runs. The borrow ends with `f`.
-        f(unsafe { &mut *p });
+        // progress to let it go), so nothing writes the frame now. `t`'s
+        // own code holds references to it in frames below where it
+        // sleeps (the system call's entry, the return to user mode) and
+        // uses them again only once it runs; no second reference is made
+        // here, the frame is read and written whole through the pointer
+        // (what `t`'s references see changed is what a debugger's
+        // request is for).
+        let mut copy = unsafe { p.read() };
+        f(&mut copy);
+        // SAFETY: as the read; the thread sees the values when it next
+        // runs (unchanged ones are written back as they were).
+        unsafe { p.write(copy) };
         Ok(())
     };
     let mut f = Some(f);
@@ -1502,8 +1510,13 @@ fn user_tls(t: &UserThread, which: usize) -> u64 {
         return [hal::user::tls(), hal::user::tls2()][which];
     }
     t.sched().map_or(0, |st| {
-        // SAFETY: `parked` runs this while `t` is asleep and off CPU.
-        parked(&st, || unsafe { st.user_tls() }[which]).unwrap_or(0)
+        // SAFETY: `parked` runs this while `t` is off CPU.
+        let read = parked(&st, || unsafe { st.user_tls() }[which]);
+        // A stopped thread is off CPU within a few switches; one that is
+        // not after `parked`'s wait was let go or killed meanwhile, and
+        // the request or the dump that asked is about a thread that is
+        // no longer there to ask about.
+        read.unwrap_or(0)
     })
 }
 

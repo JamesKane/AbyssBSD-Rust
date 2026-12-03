@@ -109,7 +109,7 @@ kernel/src/pciio.rs	4331377bce5eef05	2	46646038+	review agents (Claude Fable 5.2
 kernel/src/power.rs	401ac90121af1d09	3	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/proc.rs	4e9ac99a538ed310	9	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/prof.rs	c41594b2c758649b	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-kernel/src/ptrace.rs	1ca01cce5a2f005d	23	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+kernel/src/ptrace.rs	d43af3c175235e0d	24	d2842718+	third review agent (Claude Fable 5.2); the fixes for its findings by the lead, tested, unreviewed
 kernel/src/qemu.rs	7e1c38969d804948	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/shared_page.rs	7015fc5501c8b3f7	8	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/signal/aarch64.rs	aa2d856e8d786ec4	3	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
@@ -195,7 +195,7 @@ sys/sched/src/lib.rs	e4b770eb117b6eb4	28	46646038+	review agents (Claude Fable 5
 sys/sched/src/list.rs	2b1653b73f07e623	8	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/sched/src/lock/contention.rs	7d4a01ec0edc320c	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/sched/src/lock/mod.rs	3999bbf2af21b00f	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-sys/sched/src/lock/mutex.rs	8b134de6691d4cde	9	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+sys/sched/src/lock/mutex.rs	d7eb375ad01dfee5	9	d2842718+	third review agent (Claude Fable 5.2); the fixes for its findings by the lead, tested, unreviewed
 sys/sched/src/lock/rw.rs	f2e571d478617d20	6	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/sched/src/lock/witness.rs	b1db8f5b56878010	3	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/sched/src/runq.rs	232c7e39fb1bb2d1	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead

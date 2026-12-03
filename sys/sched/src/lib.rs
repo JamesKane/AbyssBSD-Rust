@@ -1487,7 +1487,9 @@ fn load_space(c: &PerCpu) {
 ///
 /// Every space ever passed must be of one concrete type: the kernel's
 /// readers of [`address_space_at`] take the pointer to be that type
-/// without asking.
+/// without asking. No borrow that [`with_address_space`] lent, and no
+/// reference a reader made from [`address_space_at`], may be live: the
+/// old space may be freed when the caller drops it.
 pub unsafe fn set_address_space(
     space: Option<Arc<dyn AddressSpace>>,
 ) -> Option<Arc<dyn AddressSpace>> {

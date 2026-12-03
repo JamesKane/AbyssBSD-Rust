@@ -134,7 +134,8 @@ fn copy_phys(pa: u64, out: &mut [u8]) -> Result<(), Errno> {
         // `out` is a kernel buffer the caller holds alone. The page may
         // be anyone's (the kernel's, a process's) and its owner may write
         // it during the copy, so no reference to it is made: the bytes
-        // are copied through the raw pointer, and a reader of `/dev/mem`
+        // are copied through the raw pointer (a copy that races with a
+        // writer is what `/dev/mem` is, here as on FreeBSD), and a reader of `/dev/mem`
         // expects no more than what was there at some moment during it.
         // The page may even hold `out` itself (a read of the reader's own
         // kernel memory): the copy allows overlap.

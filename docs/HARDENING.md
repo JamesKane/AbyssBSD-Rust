@@ -129,7 +129,32 @@ The second review, of what those fixes changed, found three more, and the list's
 | An NMI's report during a panic forced the console's lock while the panicking CPU held it | an NMI's report never forces it |
 | `ptrace` and a core dump read or wrote a stopped thread's saved floating point state and thread pointers while a wakeup of the stop queue could be switching the thread in and out | the access runs with the thread held asleep (`Thread::while_asleep`) |
 | `nvme`: an attach that failed after enabling the controller freed the queues the controller still had | the controller is disabled, waited for, and its bus mastering turned off first |
-| `sendfile` lends a file's page to the network stack while a write can change it | Open, and not a memory error: the page is held, so the bytes are always mapped memory of the right size; a changed byte costs a retransmission. FreeBSD's `sendfile` does the same. Rust's rules for a shared slice are not met (UNSAFE-REVIEW.md) |
+
+The third review, of the fixes the lead had written alone, found five more:
+
+| Defect | Fix |
+|---|---|
+| A thread whose last reference an interrupt handler dropped waited for the lock-owner sections, and never stopped waiting if the handler had interrupted one on its own CPU | the sections run with interrupts masked |
+| The guarded access of the second review took only a sleeping thread; a stopped thread that was preempted before it slept made `PT_GETFPREGS` fail and a core dump lose its floating point notes | a thread that waits on a run queue off CPU is taken too (the switch takes the same lock) |
+| A panic inside an NMI's report could not force the console's lock, and printed nothing | `panic` and `fatal_trap` clear the flag first |
+| `nvme`: one exit of attach (no interrupt line) still skipped the turning off | it goes through it |
+| `nvme`: detach, and a start that failed, cleared the enable and freed the queues without waiting or turning bus mastering off | they end as a failed attach does |
+
+`nvme`'s failed attach has a test: `nvme_failed_attach_turns_the_controller_off` detaches
+`nvme0`, makes the next attach fail after the enable, and reads back the controller's
+configuration register and the function's PCI command register (enable clear, bus mastering
+off); with the fix taken out it fails with `CC 0x460001`. `ptrace`'s second mutable reference
+to a stopped thread's trap frame, open after the second review, is gone (the frame is copied
+out and back through the pointer).
+
+What stays open is where an interface is unsound by Rust's rules for references and no memory
+error follows:
+
+| Open | What shows it is not a memory error |
+|---|---|
+| `sendfile` and the page cache's `PageOps::access` lend a slice over a page that a write, or a store through a shared mapping, can change meanwhile | The page is held, so the slice is always mapped memory of the right size; a changed byte is a byte the file held. FreeBSD lends the page the same way. `tests/user/sendrace.c` races `sendfile` with `pwrite`, stores through a shared mapping and `msync`, and a second file's truncation with reads, writes and mapped touches: 48 MiB sent, every byte one the file held, on both architectures and on stock FreeBSD 15.1 |
+| `Object::free_range` and `Evicted::free` rest on the rule that no page table maps the pages | Every caller unmaps first (read at each, UNSAFE-REVIEW.md); the same test's truncation under a mapping, and kyua's `sys/vm` (23 of FreeBSD's 24 passes; the other, `mlock__superpage_fault`, is skipped for want of user superpages) |
+| A leaked `sched::Current` lends a `&'static Thread` | No code leaks one (none is passed to `mem::forget`, `ManuallyDrop` or `Box::leak`) |
 
 ### Seen before P11.5
 

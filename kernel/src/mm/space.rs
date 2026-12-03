@@ -507,6 +507,9 @@ impl Drop for Wired {
 /// [`AddressSpace`] without asking.
 pub(crate) fn install(space: Option<Arc<AddressSpace>>) -> Option<Arc<dyn sched::AddressSpace>> {
     // SAFETY: the argument's type is the one concrete type there is.
+    // The borrows `with_current` lends end with its closure, and no
+    // caller of this is inside one (`exec`, a new thread's start, and
+    // the asynchronous I/O workers call it from their own top level).
     unsafe { sched::set_address_space(space.map(|s| s as Arc<dyn sched::AddressSpace>)) }
 }
 

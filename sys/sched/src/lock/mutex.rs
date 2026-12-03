@@ -84,7 +84,7 @@ impl MutexCore {
         let mut backoff = 1;
         loop {
             let running = {
-                let _owners = crate::thread::OWNERS.enter();
+                let _owners = crate::thread::OwnersSection::enter();
                 let word = self.owner.load(Ordering::Relaxed);
                 let owner: *const Thread = ptr::with_exposed_provenance(word & !CONTESTED);
                 // SAFETY: the owner was alive when the word was read, in
@@ -231,7 +231,7 @@ impl MutexCore {
 unsafe fn propagate(owner: *const Thread, prio: Priority) {
     // The owners further along are alive when their lock names them, and
     // their memory outlasts this section whatever they do next.
-    let _owners = crate::thread::OWNERS.enter();
+    let _owners = crate::thread::OwnersSection::enter();
     let mut t = owner;
     for _ in 0..PROPAGATE_DEPTH {
         if t.is_null() {

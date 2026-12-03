@@ -486,4 +486,45 @@ pub(crate) mod ktests {
             let _ = m.take_events();
         }
     }
+
+    ktest! {
+        /// An attach of the NVMe controller that fails after the
+        /// controller was enabled leaves it disabled and unable to master
+        /// the bus before the queues it was given are freed (FreeBSD's
+        /// `nvme_ctrlr_fail` and `nvme_ctrlr_disable`), and the next
+        /// attach works.
+        fn nvme_failed_attach_turns_the_controller_off() {
+            let s = cx();
+            let m = bus::manager();
+            let d2 = open(&s, b"devctl2").unwrap();
+            let ask = |req: u32, name: &str, flags: i32| d2.ioctl(&s, req, &mut devreq(name, flags));
+            let Some((_, nvme0)) = crate::devices::find_named(m, &s, crate::devices::nexus(), "nvme0")
+            else {
+                kprintln!("ktest: no nvme0 on this machine");
+                return;
+            };
+            let selector = match m.ident(nvme0, &s) {
+                Some(bus::Ident::Pci(_, a, _)) => format!("pci{}:{}:{}:{}", a.domain, a.bus, a.slot, a.function),
+                other => panic!("nvme0 is {other:?}"),
+            };
+            if ask(DEV_DETACH, "nvme0", 0).is_err() {
+                kprintln!("ktest: nvme0 is in use and does not detach");
+                return;
+            }
+            assert_eq!(m.state(nvme0, &s), Some(bus::NodeState::NotPresent));
+            nvme::fault::fail_next_attach();
+            let _ = ask(DEV_ATTACH, &selector, 0);
+            m.wait_idle(&s);
+            assert_ne!(m.state(nvme0, &s), Some(bus::NodeState::Attached));
+            let (cc, command) = nvme::fault::gave_up().expect("the attach failed where it was told to");
+            assert_eq!(cc & 1, 0, "the controller is still enabled: CC {cc:#x}");
+            assert_eq!(command & 4, 0, "the function can still master the bus: command {command:#x}");
+            // And again, without the fault.
+            let _ = ask(DEV_ATTACH, &selector, 0);
+            m.wait_idle(&s);
+            assert_eq!(m.state(nvme0, &s), Some(bus::NodeState::Attached));
+            assert!(crate::devices::find_named(m, &s, crate::devices::nexus(), "nvme0").is_some());
+            let _ = m.take_events();
+        }
+    }
 }

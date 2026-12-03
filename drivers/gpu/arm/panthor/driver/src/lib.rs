@@ -191,13 +191,13 @@ impl Dev {
         Ok(core)
     }
 
-    /// Boots the firmware if it is not running yet (on the caller's thread: the image is read
-    /// from the root file system).
     /// Whether the driver has stopped (the device is detached or the system is shutting down).
     pub(crate) fn gone(&self) -> bool {
         self.gone.load(Ordering::Acquire)
     }
 
+    /// Boots the firmware if it is not running yet (on the caller's thread: the image is read
+    /// from the root file system).
     pub(crate) fn ensure_booted(&self, s: &Sleepable) -> Result<(), Errno> {
         if self.gone() || self.boot_failed.lock().is_some() {
             return Err(Errno::ENODEV);
