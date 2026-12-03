@@ -21,7 +21,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use sched::Sleepable;
 
 use abi::errno::Errno;
-use vm::object::{LookupError, Object, PageIndex};
+use vm::object::{IoGuard, LookupError, Object, PageIndex};
 
 use crate::Uio;
 
@@ -116,6 +116,7 @@ fn wait_for_memory(s: &Sleepable) -> bool {
 fn make_room<T>(
     s: &Sleepable,
     object: &Arc<Object>,
+    writing: &IoGuard<'_>,
     mut written: Option<&mut Written<'_>>,
     index: PageIndex,
     mut alloc: impl FnMut() -> Option<T>,
@@ -129,7 +130,7 @@ fn make_room<T>(
             if let Some(w) = written.as_deref_mut() {
                 w.flush();
             }
-            object.drop_clean_behind(index, BEHIND);
+            object.drop_clean_behind(writing, index, BEHIND);
             wait_for_memory(s);
         }
         if let Some(t) = alloc() {
@@ -141,7 +142,7 @@ fn make_room<T>(
         if let Some(w) = written.as_deref_mut() {
             w.flush();
         }
-        object.drop_clean_behind(index, BEHIND);
+        object.drop_clean_behind(writing, index, BEHIND);
         if let Some(t) = alloc() {
             return Some(t);
         }
@@ -158,14 +159,19 @@ fn make_room<T>(
 
 /// A page for a file system that holds its own locks: as the write path
 /// does, frees the file's clean pages behind `index` and waits for the page
-/// daemon when there is none, and gives up as [`make_room`] does.
-pub fn room<T>(
+/// daemon when there is none, and gives up as [`make_room`] does. With the
+/// page comes the transfer guard it was got under: the caller keeps it
+/// until the page is filled and dirty, and holds no other. While it lasts
+/// the file's pages from `index` on are not reclaimed.
+pub fn room<'a, T>(
     s: &Sleepable,
-    object: &Arc<Object>,
+    object: &'a Arc<Object>,
     index: PageIndex,
     alloc: impl FnMut() -> Option<T>,
-) -> Option<T> {
-    make_room(s, object, None, index, alloc)
+) -> Option<(T, IoGuard<'a>)> {
+    // The one guard `drop_clean_behind` takes for the writer's.
+    let io = object.io();
+    make_room(s, object, &io, None, index, alloc).map(|t| (t, io))
 }
 
 /// `object.fill(index)`, waiting for the page daemon as a fault does when
@@ -353,7 +359,7 @@ pub fn write_fresh(
                         let got = *r.as_ref().unwrap_or(&0);
                         p[got..].fill(0);
                     };
-                    let new = make_room(s, object, Some(&mut dirty), index, || {
+                    let new = make_room(s, object, &io, Some(&mut dirty), index, || {
                         object.alloc_filled(&mut fill)
                     })
                     .ok_or(Errno::ENOMEM)?;
@@ -380,16 +386,18 @@ pub fn write_fresh(
             }
         };
         let mut failed = None;
-        let pfn = make_room(s, object, Some(&mut dirty), index, || match page(object) {
-            Ok(pfn) => {
-                // An earlier try that found no memory is no failure now.
-                failed = None;
-                Some(pfn)
-            }
-            Err(e) => {
-                failed = Some(e);
-                // Only a page that was not to be had is worth another try.
-                (e != LookupError::OutOfMemory).then_some(vm::Pfn(0))
+        let pfn = make_room(s, object, &io, Some(&mut dirty), index, || {
+            match page(object) {
+                Ok(pfn) => {
+                    // An earlier try that found no memory is no failure now.
+                    failed = None;
+                    Some(pfn)
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    // Only a page that was not to be had is worth another try.
+                    (e != LookupError::OutOfMemory).then_some(vm::Pfn(0))
+                }
             }
         });
         let pfn = match (pfn, failed) {
@@ -413,7 +421,7 @@ pub fn write_fresh(
     // structures need). FreeBSD puts a sequential writer's pages at the
     // head of the inactive queue for the same reason.
     if memory_low() {
-        object.drop_clean_behind(at / PAGE, 4 * BEHIND);
+        object.drop_clean_behind(&io, at / PAGE, 4 * BEHIND);
     }
     drop(io);
     if vm::object::dirty_total() > dirty_limit() {

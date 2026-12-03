@@ -13,9 +13,13 @@
 //! `M_LEADINGSPACE`, `M_TRAILINGSPACE`).
 
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicU32, Ordering, fence};
+
+use vm::dma::DmaCoherent;
+use vm::object::PageBytes;
 
 use crate::zone::{self, Zone};
 use crate::{MCLBYTES, MJUM9BYTES, MJUM16BYTES, MJUMPAGESIZE, MLEN, MSIZE, NoBufs};
@@ -77,11 +81,78 @@ impl Cluster {
 }
 
 /// Pages an mbuf refers to rather than owns (FreeBSD's `M_EXTPG`): page
-/// cache pages for `sendfile`, a TLS record's. They stay while any mbuf
-/// refers to them; their bytes are read-only.
+/// cache pages for `sendfile`. They stay while any mbuf refers to them; the
+/// network never writes them, but others may meanwhile (a write to the file,
+/// a store through a shared mapping), as under FreeBSD's `sendfile`. So
+/// they are reached by address alone.
 pub trait Pages: Send + Sync {
     /// The bytes.
-    fn bytes(&self) -> &[u8];
+    fn bytes(&self) -> PageBytes<'_>;
+}
+
+/// The data of one mbuf: its own bytes, or those of pages it refers to,
+/// which may be changing.
+#[derive(Clone, Copy, Debug)]
+pub enum Seg<'a> {
+    /// In the mbuf or its cluster.
+    Own(&'a [u8]),
+    /// In [`Pages`].
+    Pages(PageBytes<'a>),
+}
+
+impl<'a> Seg<'a> {
+    /// How many bytes.
+    #[must_use]
+    pub fn len(self) -> usize {
+        match self {
+            Self::Own(b) => b.len(),
+            Self::Pages(p) => p.len(),
+        }
+    }
+
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    /// The `n` bytes from `off` on. Panics if they are not within these.
+    #[must_use]
+    pub fn sub(self, off: usize, n: usize) -> Self {
+        match self {
+            Self::Own(b) => Self::Own(&b[off..off + n]),
+            Self::Pages(p) => Self::Pages(p.sub(off, n)),
+        }
+    }
+
+    /// Fills `dst` from the first `dst.len()` bytes. Panics if there are
+    /// fewer.
+    pub fn read(self, dst: &mut [u8]) {
+        match self {
+            Self::Own(b) => dst.copy_from_slice(&b[..dst.len()]),
+            Self::Pages(p) => p.read(dst),
+        }
+    }
+
+    /// Appends a copy of the bytes to `out`.
+    pub fn append_to(self, out: &mut Vec<u8>) {
+        match self {
+            Self::Own(b) => out.extend_from_slice(b),
+            Self::Pages(p) => {
+                out.reserve(p.len());
+                p.append_to(out);
+            }
+        }
+    }
+
+    /// Copies the bytes into a device's memory at `off`. Panics if they do
+    /// not fit.
+    pub fn copy_to_dma(self, to: &DmaCoherent<u8>, off: usize) {
+        match self {
+            Self::Own(b) => to.copy_from_slice(off, b),
+            Self::Pages(p) => to.copy_from_page(off, p),
+        }
+    }
 }
 
 /// What external storage an mbuf has.
@@ -132,7 +203,9 @@ pub struct Mbuf(NonNull<Node>);
 // SAFETY: an `Mbuf` owns its node; shared clusters are only read through
 // it, and their count is atomic. `Pages` are `Send + Sync`.
 unsafe impl Send for Mbuf {}
-// SAFETY: `&Mbuf` only reads.
+// SAFETY: `&Mbuf` reads its node and storage. It also gives out lent
+// pages by address (`Seg::Pages`), which others change in any case and
+// may be written through that type; the network never does.
 unsafe impl Sync for Mbuf {}
 
 impl core::fmt::Debug for Mbuf {
@@ -217,10 +290,11 @@ impl Mbuf {
         let all = pages.bytes();
         let off = off.min(all.len());
         let len = len.min(all.len() - off);
-        let base = all.as_ptr().cast_mut();
+        let base = all.as_ptr();
         let p = n.as_ptr();
         // SAFETY: a fresh node; `base + off .. + len` lies in `pages`,
-        // which the node keeps alive and never writes.
+        // which the node keeps alive, never writes (`M_RDONLY`) and reaches
+        // by address only (`M_EXTPG`, `Node::seg`).
         unsafe {
             (*p).data = base.add(off);
             #[allow(clippy::cast_possible_truncation, reason = "segments are under 4 GiB")]
@@ -272,8 +346,18 @@ impl Mbuf {
 
     /// Its data.
     #[must_use]
-    pub fn bytes(&self) -> &[u8] {
-        Node::bytes(self.node())
+    pub fn data(&self) -> Seg<'_> {
+        Node::seg(self.node())
+    }
+
+    /// Its data as a slice: `None` if it refers to [`Pages`], whose bytes
+    /// are reached through [`Self::data`] only.
+    #[must_use]
+    pub fn bytes(&self) -> Option<&[u8]> {
+        match self.data() {
+            Seg::Own(b) => Some(b),
+            Seg::Pages(_) => None,
+        }
     }
 
     /// Its data, if writable (`M_WRITABLE`).
@@ -463,14 +547,17 @@ impl Mbuf {
         let len = len.min(src.len as usize - off);
         if src.flags & M_EXT == 0 {
             let mut m = Self::new()?;
-            m.append(&self.bytes()[off..off + len]);
+            if let Some(b) = self.bytes() {
+                m.append(&b[off..off + len]);
+            }
             return Ok(m);
         }
         let n = node()?;
         let p = n.as_ptr();
         // SAFETY: `src` has external storage, so its `ext` is the live
-        // variant; its `mref` is alive while `src` refers to it. The new
-        // node is ours.
+        // variant. A cluster's `mref` is alive while `src` refers to it;
+        // one of pages is not counted on, may be gone, and is only copied
+        // (their `Arc` is the count). The new node is ours.
         unsafe {
             let ext = &src.body.ext;
             let pages = ext.pages.clone();
@@ -504,10 +591,20 @@ impl Drop for Mbuf {
 }
 
 impl Node {
-    pub(crate) fn bytes(&self) -> &[u8] {
+    pub(crate) fn seg(&self) -> Seg<'_> {
+        if self.flags & M_EXTPG != 0
+            && let Some(p) = NonNull::new(self.data)
+        {
+            // SAFETY: `data .. len` lies in the pages this mbuf refers to
+            // (`with_pages`, cut by `share` and the trims), which stay
+            // while it does, readable and writable as the `PageBytes` that
+            // `Pages::bytes` gave; no reference to them is made, and the
+            // mbuf is never writable.
+            return Seg::Pages(unsafe { PageBytes::new(p, self.len as usize) });
+        }
         // SAFETY: `data .. len` is initialized storage of this mbuf, kept
-        // alive by it.
-        unsafe { core::slice::from_raw_parts(self.data, self.len as usize) }
+        // alive by it, which nothing writes while it is borrowed.
+        Seg::Own(unsafe { core::slice::from_raw_parts(self.data, self.len as usize) })
     }
 
     pub(crate) fn eor(&self) -> bool {
@@ -521,8 +618,9 @@ impl Node {
         if self.flags & M_EXT == 0 {
             return true;
         }
-        // SAFETY: an mbuf with external storage holds its `ext`, and its
-        // `mref` lives while it refers to it.
+        // SAFETY: an mbuf with external storage holds its `ext`. One that
+        // is not read-only has a cluster (pages are always `M_RDONLY`),
+        // whose `mref` lives while it refers to it.
         unsafe { ext_of(self.body.ext.mref).refs.load(Ordering::Acquire) == 1 }
     }
 

@@ -8,7 +8,7 @@
 
 use core::ptr::{self, NonNull};
 
-use crate::mbuf::{Cluster, Mbuf, Node, free_node};
+use crate::mbuf::{Cluster, Mbuf, Node, Seg, free_node};
 use crate::{MCLBYTES, MINCLSIZE, MJUMPAGESIZE, MLEN, NoBufs};
 
 /// An owned chain of mbufs.
@@ -313,7 +313,7 @@ impl Chain {
                 continue;
             }
             let n = (s.len() - off).min(dst.len() - at);
-            dst[at..at + n].copy_from_slice(&s[off..off + n]);
+            s.sub(off, n).read(&mut dst[at..at + n]);
             at += n;
             off = 0;
         }
@@ -539,9 +539,10 @@ impl Chain {
             return Err(NoBufs);
         }
         let mut h = self.pop_front().ok_or(NoBufs)?;
-        if h.len() < n {
+        // A head that refers to pages is never lent as a slice.
+        if h.len() < n || h.bytes().is_none() {
             let mut buf = [0u8; MLEN as usize];
-            if h.len() + h.trailing_space() >= n {
+            if h.len() < n && h.len() + h.trailing_space() >= n {
                 let need = n - h.len();
                 self.copy_out(0, &mut buf[..need]);
                 self.trim_front(need);
@@ -598,11 +599,15 @@ impl Chain {
         Ok(unsafe { core::slice::from_raw_parts_mut(p, n) })
     }
 
-    /// The first mbuf's data, if any.
+    /// The first mbuf's data, if any: nothing of it if it refers to pages
+    /// (which [`Self::pullup`] copies out of).
     #[must_use]
     pub fn first(&self) -> Option<&[u8]> {
         // SAFETY: a non-null head is a live node of ours.
-        NonNull::new(self.head).map(|h| unsafe { (*h.as_ptr()).bytes() })
+        NonNull::new(self.head).map(|h| match unsafe { (*h.as_ptr()).seg() } {
+            Seg::Own(b) => b,
+            Seg::Pages(_) => &[],
+        })
     }
 }
 
@@ -637,14 +642,14 @@ pub struct Segments<'a> {
 }
 
 impl<'a> Iterator for Segments<'a> {
-    type Item = &'a [u8];
+    type Item = Seg<'a>;
 
-    fn next(&mut self) -> Option<&'a [u8]> {
+    fn next(&mut self) -> Option<Seg<'a>> {
         let n = NonNull::new(self.n)?;
         // SAFETY: a live node of the borrowed chain.
         unsafe {
             self.n = (*n.as_ptr()).next;
-            Some((*n.as_ptr()).bytes())
+            Some((*n.as_ptr()).seg())
         }
     }
 }

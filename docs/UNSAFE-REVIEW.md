@@ -34,7 +34,8 @@ what its `unsafe` code relies on and what the review found.
   covers each is in HARDENING.md §5): the rule that an object frees no page a page table maps
   (counted and checked in test kernels); a leaked `sched::Current` (a policy rule). Closed in
   the types since the fifth review: `PageOps::access` hands out a page's address
-  (`vm::object::PageBytes`), not a slice, and `sendfile` sends a copy of the page.
+  (`vm::object::PageBytes`), not a slice, and so does an mbuf that refers to a file's page
+  (the eighth review; for a time `sendfile` sent a copy instead).
 - **What a review is not:** the reviewers read; they did not run Miri or a model checker, and
   the largest files with few sites were read around each site, not from top to bottom (each
   group's notes said which; they are kept with the session's working files, not here).
@@ -3423,3 +3424,71 @@ are a few lines each, are tested on both architectures, and were read by the lea
   dropped, the same bytes sent); `copy_region`'s loop; nothing waits for an object's
   transfer count, so holding it cannot stall; the mount's order of operations and error
   paths are as before; nothing reaches the test's RAM after it is freed.
+
+## The eighth review: `sendfile` lends pages again
+
+P11.5 closed the slice `sendfile` lent over a file's page by sending a copy. The copy cost
+the `sendfile` component its bound (P11.7's first run, 1.291), so on 2026-12-03 the lead made
+an mbuf that refers to pages give them by address (`mbuf::Seg::Pages`, a
+`vm::object::PageBytes`) and lent the page again. A review agent that had written none of it
+read the working tree, and then read the fixes. Nothing was built or run by it.
+
+- BUG kernel/src/fs/ufs.rs, sys/vfs/src/pagecache.rs `room`, sys/vm/src/object.rs
+  `drop_clean_behind`: a writer short of memory frees its file's clean pages behind it,
+  taking the one transfer guard it counts for its own; `room`'s callers held none, so the
+  guard counted was a loan's, and a lent page was freed under the mbuf that referred to it.
+  - Resolution: fixed. A page `lend_page` lends has a hold of its own (`Inner::lent`), which
+    every path that takes a page out of an object asks about; `room` takes the writer's guard
+    and returns it; `drop_clean_behind` is given the guard it relies on.
+- BUG (behaviour) sys/vm/src/object.rs: a lent page counted the whole object as under
+  transfer, so one page unacknowledged stopped the reclaim of all of the file.
+  - Resolution: fixed by the same per-page hold (FreeBSD wires the page alone).
+- BUG sys/vm/src/object.rs `start_sync` (there before): pages were clean from `take_dirty`
+  and lent only after it, with nothing holding them between.
+  - Resolution: fixed (a guard across both).
+- UNSOUND sys/mbuf/src/tests.rs: the test's pages lent a pointer made from a shared borrow as
+  writable memory.
+  - Resolution: fixed (a leaked allocation).
+- COMMENT: `mref` said to live where, for pages, it may not; `Sync` for `Mbuf` and
+  `PageRun`'s `Send` argued from reading only; the loans' entries never removed.
+  - Resolution: corrected; an entry goes with its page.
+
+### sys/mbuf/src/mbuf.rs
+- Changed sites: `Node::seg`, `with_pages`, and the comments on `Sync`, `share`, `writable`
+- Invariants: a `Pages` mbuf's `data .. data + len` lies within the `PageBytes` that
+  `Pages::bytes` gave `with_pages` (cut to it; `share` and the trims only narrow it), which
+  stays mapped, readable and writable while the `Arc<dyn Pages>` in each referring node
+  lives. Such a node is always `M_EXT | M_EXTPG | M_RDONLY`: never writable, no slice of
+  non-zero length is made over it, and `Node::seg` gives only `PageBytes`. Its `mref` is not
+  counted on, may dangle, and is never dereferenced. Every other mbuf's data is inline or
+  cluster storage that nothing writes while it is borrowed.
+- Findings: those above
+
+### sys/mbuf/src/chain.rs
+- Changed sites: `first`, `Segments`
+- Invariants: both follow only live nodes of the borrowed chain; `first` is empty for a head
+  of pages, and `pullup` moves bytes into an mbuf of its own before lending a slice.
+- Findings: none
+
+### sys/mbuf/src/tests.rs
+- Changed sites: the test `Pages`
+- Invariants: it lends a leaked boxed slice by the pointer made from its one exclusive
+  reference, which also makes its `Send` and `Sync` sound.
+- Findings: that above
+
+### sys/vm/src/dma.rs
+- Changed sites: `copy_from_page`
+- Invariants: the range is checked without overflow; the source may change, so it is copied
+  only by `hal::mem::copy_shared`, into the buffer's own memory.
+- Findings: none
+
+### sys/vm/src/object.rs
+- Changed sites: `PageRun::page_bytes`, and the lifetime of a run's pages
+- Invariants: a run's pages are its object's, held by `Arc` (so `truncate` and `collapse`
+  keep them). They stay allocated either because the run counts in `io` (reclaim, swap-out
+  and `free_range` stand off; `drop_clean_behind` discounts the caller's one guard), or, for
+  `lend_page`, because someone besides `Inner::lent` holds that page's `Arc<()>`. A hold
+  begins only under the object's lock, on a page present and not on its way out; every path
+  that takes a page out of an object others hold asks under that lock, or never picks a held
+  page; a count of 1 is followed by an acquire fence matching the last holder's release.
+- Findings: those above

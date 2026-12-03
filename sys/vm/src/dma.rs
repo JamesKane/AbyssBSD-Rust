@@ -703,6 +703,24 @@ impl DmaCoherent<u8> {
         self.for_device(self.va.as_ptr().wrapping_add(off), src.len());
         core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
     }
+
+    /// As [`Self::copy_from_slice`], from bytes that may be changing (a
+    /// page lent to the network).
+    ///
+    /// # Panics
+    ///
+    /// If the range is out of bounds.
+    pub fn copy_from_page(&self, off: usize, src: crate::object::PageBytes<'_>) {
+        let end = off.checked_add(src.len()).expect("DMA range overflows");
+        assert!(end <= self.n, "DMA range out of range");
+        // SAFETY: `src.len()` readable bytes (its type), in bounds here by
+        // the check; this memory is our own, which a page of an object is
+        // not. The device does not own the range until it is handed over,
+        // after the release fence below.
+        unsafe { hal::mem::copy_shared(src.as_ptr(), self.va.as_ptr().add(off), src.len()) };
+        self.for_device(self.va.as_ptr().wrapping_add(off), src.len());
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+    }
 }
 
 impl<T: DeviceShared> Drop for DmaCoherent<T> {
@@ -807,6 +825,7 @@ fn mapped_alias(p: *const u8) -> Option<*mut u8> {
 
 /// How many ranges `len` bytes at `ptr` are in: one, or a page each for
 /// mapped heap pages.
+#[inline]
 fn heap_ranges(ptr: *const u8, len: usize) -> usize {
     if len > 4096 && mapped_alias(ptr).is_some() {
         (ptr.addr() % 4096 + len).div_ceil(4096)
@@ -822,6 +841,7 @@ fn heap_ranges(ptr: *const u8, len: usize) -> usize {
 /// range crosses a page boundary: the ranges are cut at the boundaries,
 /// wherever `ptr` lies in its page (the heap's mapped allocator gives
 /// out whole pages, so the first one is a whole page too).
+#[inline]
 fn heap_range(ptr: *const u8, len: usize, i: usize) -> (*mut u8, usize) {
     if len > 4096
         && let Some(_) = mapped_alias(ptr)
@@ -838,9 +858,11 @@ fn heap_range(ptr: *const u8, len: usize, i: usize) -> (*mut u8, usize) {
 
 // SAFETY: the boxed bytes, owned.
 unsafe impl DmaBuf for alloc::boxed::Box<[u8]> {
+    #[inline]
     fn ranges(&self) -> usize {
         heap_ranges(self.as_ptr(), self.len())
     }
+    #[inline]
     fn range(&self, i: usize) -> (*mut u8, usize) {
         heap_range(self.as_ptr(), self.len(), i)
     }
@@ -848,9 +870,11 @@ unsafe impl DmaBuf for alloc::boxed::Box<[u8]> {
 
 // SAFETY: the vector's bytes, owned.
 unsafe impl DmaBuf for Vec<u8> {
+    #[inline]
     fn ranges(&self) -> usize {
         heap_ranges(self.as_ptr(), self.len())
     }
+    #[inline]
     fn range(&self, i: usize) -> (*mut u8, usize) {
         heap_range(self.as_ptr(), self.len(), i)
     }
@@ -918,10 +942,32 @@ impl DmaTag {
         }
     }
 
+    #[inline]
     fn build<D: Direction, B: DmaBuf>(&self, buf: &B) -> Result<Map, DmaError> {
         if let Some(d) = &self.domain {
             return self.build_iommu::<D, B>(buf, d);
         }
+        // Nearly every buffer is one range: the loops over the ranges are
+        // compiled apart for it.
+        match buf.ranges() {
+            1 => self.build_direct::<D, B>(buf, 1),
+            n => self.build_gather::<D, B>(buf, n),
+        }
+    }
+
+    #[inline(never)]
+    fn build_gather<D: Direction, B: DmaBuf>(&self, buf: &B, n: usize) -> Result<Map, DmaError> {
+        self.build_direct::<D, B>(buf, n)
+    }
+
+    /// [`Self::build`] on an untranslated tag, for a buffer of `ranges`
+    /// ranges.
+    #[inline(always)]
+    fn build_direct<D: Direction, B: DmaBuf>(
+        &self,
+        buf: &B,
+        ranges: usize,
+    ) -> Result<Map, DmaError> {
         let c = &self.constraints;
         let mut segments = Segments::new();
         // Direct when every byte is within reach and the start is aligned
@@ -932,7 +978,7 @@ impl DmaTag {
         let mut direct = true;
         let mut split_err = None;
         let mut range: Option<(u64, u64)> = None;
-        'ranges: for i in 0..buf.ranges() {
+        'ranges: for i in 0..ranges {
             let (ptr, len) = buf.range(i);
             let mut off = 0usize;
             while off < len {
@@ -979,7 +1025,7 @@ impl DmaTag {
         }
         let non_coherent = c.coherency == Coherency::NonCoherent;
         if non_coherent {
-            for i in 0..buf.ranges() {
+            for i in 0..ranges {
                 let (ptr, len) = buf.range(i);
                 if D::READS {
                     self.mem.clean(ptr, len);

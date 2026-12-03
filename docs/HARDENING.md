@@ -169,7 +169,7 @@ Closed in the types since the fifth review:
 | Was open | How it is closed |
 |---|---|
 | `PageOps::access` lent a `&mut [u8]` over a page that a write, or a store through a shared mapping, can change meanwhile | It hands out `vm::object::PageBytes`: an address and a length. Copies to and from it are assembly (`hal::mem::copy_shared`, or the copies to user addresses), so neither the rule for references nor the rule for racing reads applies to them. The same for the kernel's other copies of such pages (copy on write, `ptrace`, core dumps) |
-| `sendfile` lent the network stack a `&[u8]` over the file's page | It sends a copy of the bytes, taken by address. FreeBSD lends the page; the deviation and its cost are in compat-deviations.md, and the `sendfile` benchmarks are run again at the P11 exit |
+| `sendfile` lent the network stack a `&[u8]` over the file's page | An mbuf that refers to pages gives them by address (`mbuf::Seg::Pages`), and the page is lent, as FreeBSD's is, under a hold of its own. For a time it sent a copy, which cost the `sendfile` benchmarks their bound; the eighth review (UNSAFE-REVIEW.md) read the change, and found a lent page freed under memory pressure, fixed |
 
 `tests/user/sendrace.c` still races `sendfile` with `pwrite`, stores through a shared mapping
 and `msync`, and a second file's truncation with reads, writes, mapped touches and `sendfile`

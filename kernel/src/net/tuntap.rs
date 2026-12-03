@@ -203,7 +203,7 @@ impl CharDevice for TunOpen {
                 break;
             }
             let n = seg.len().min(uio.resid());
-            done += uio.copy_out(&seg[..n])?;
+            done += crate::fs::socket::copy_seg(uio, seg.sub(0, n))?;
         }
         Ok(done)
     }

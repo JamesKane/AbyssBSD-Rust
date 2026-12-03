@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 abi = { path = "../../lib/base/abi" }
 hal = { path = "../../arch/hal" }
+vm = { path = "../vm" }
 
 [lints]
 workspace = true

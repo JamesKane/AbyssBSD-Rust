@@ -1909,8 +1909,13 @@ impl Node for UfsNode {
     }
 }
 
-/// A page of `object` to overwrite whole, waiting for memory as a write does.
-fn overwrite(s: &Sleepable, object: &Arc<Object>, page: u64) -> Result<vm::Pfn, Errno> {
+/// A page of `object` to overwrite whole, waiting for memory as a write
+/// does, with the guard that keeps it (see [`vfs::pagecache::room`]).
+fn overwrite<'a>(
+    s: &Sleepable,
+    object: &'a Arc<Object>,
+    page: u64,
+) -> Result<(vm::Pfn, vm::object::IoGuard<'a>), Errno> {
     vfs::pagecache::room(s, object, page, || object.page_for_overwrite(page).ok())
         .ok_or(Errno::ENOMEM)
 }
@@ -1930,12 +1935,15 @@ fn carry_moved(
     // The old contents, read once if a page needs them.
     let mut old: Option<Vec<u8>> = None;
     for page in m.at / PAGE..(m.at + m.len).div_ceil(PAGE) {
+        // Held in place from the look for it until it is dirty.
+        let io = object.io();
         if object.page_here(page).is_some() {
             object.mark_dirty(page);
             continue;
         }
+        drop(io);
         let start = page * PAGE;
-        let pfn = overwrite(s, object, page)?;
+        let (pfn, _io) = overwrite(s, object, page)?;
         if start < old_end {
             if old.is_none() {
                 let mut buf = alloc::vec![0u8; usize::try_from(m.old_len).map_err(|_| Errno::EIO)?];
@@ -1986,11 +1994,15 @@ fn apply_new_space(
             let (lo, hi) = (at.max(page * PAGE), end.min((page + 1) * PAGE));
             let part = usize::try_from(lo - page * PAGE).map_err(|_| Errno::EIO)?
                 ..usize::try_from(hi - page * PAGE).map_err(|_| Errno::EIO)?;
-            let pfn = match object.page_here(page) {
-                Some(pfn) => pfn,
+            // Held in place from the look for it until it is dirty.
+            let io = object.io();
+            let (pfn, _io) = match object.page_here(page) {
+                Some(pfn) => (pfn, io),
                 // A new block's pages start from zeros, whole.
-                None if fresh => overwrite(s, object, page)?,
-                None if part.len() == PAGE_LEN => overwrite(s, object, page)?,
+                None if fresh || part.len() == PAGE_LEN => {
+                    drop(io);
+                    overwrite(s, object, page)?
+                }
                 None => {
                     // The rest of the page is what the disk has.
                     let lbn = lo / bsize;

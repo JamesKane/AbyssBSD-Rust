@@ -550,7 +550,7 @@ impl Shared {
         let chunk = &tx.slots[d / SLOTS_PER_CHUNK];
         let mut at = (d % SLOTS_PER_CHUNK) * SLOT;
         for seg in m.data.segments() {
-            chunk.copy_from_slice(at, seg);
+            seg.copy_to_dma(chunk, at);
             at += seg.len();
         }
         let seg = (

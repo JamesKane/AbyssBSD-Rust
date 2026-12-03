@@ -979,6 +979,7 @@ version = "0.0.0"
 dependencies = [
  "abi",
  "hal",
+ "vm",
 ]
 
 [[package]]

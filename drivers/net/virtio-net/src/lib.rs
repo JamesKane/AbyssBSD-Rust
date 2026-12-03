@@ -487,7 +487,7 @@ impl Shared {
         // The frame gathered into one buffer, not zeroed first.
         let mut buf = Vec::with_capacity(len);
         for seg in m.data.segments() {
-            buf.extend_from_slice(seg);
+            seg.append_to(&mut buf);
         }
         let mcast = m.hdr.flags & (flags::BCAST | flags::MCAST) != 0;
         self.port.tap.mtap(&m, net::bpf::Way::Out);

@@ -776,7 +776,7 @@ impl Shared {
             chunk.copy_from_slice(at, &b);
         } else {
             for seg in m.data.segments() {
-                chunk.copy_from_slice(at, seg);
+                seg.copy_to_dma(chunk, at);
                 at += seg.len();
             }
         }
@@ -835,7 +835,7 @@ impl Shared {
     fn send_mapped(&self, m: Packet, ext: u32, frame_cmd: u32) -> Result<(), NoBufs> {
         let mut buf = Vec::with_capacity(m.len());
         for seg in m.data.segments() {
-            buf.extend_from_slice(seg);
+            seg.append_to(&mut buf);
         }
         drop(m);
         let data = self.tag.map::<dir::ToDevice, _>(buf).map_err(|_| NoBufs)?;

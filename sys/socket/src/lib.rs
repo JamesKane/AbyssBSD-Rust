@@ -942,7 +942,10 @@ impl Socket {
     ) -> Result<Received, Errno> {
         let mut out = self.recv_stream_parts(max, peek, skip, cont, want_control)?;
         if !out.chain.is_empty() {
-            out.data = out.chain.segments().flatten().copied().collect();
+            out.data = Vec::with_capacity(out.chain.len());
+            for s in out.chain.segments() {
+                s.append_to(&mut out.data);
+            }
             out.chain = Chain::new();
         }
         Ok(out)

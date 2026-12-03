@@ -13,7 +13,9 @@ fn bytes(n: usize) -> Vec<u8> {
 }
 
 fn flat(c: &Chain) -> Vec<u8> {
-    c.segments().flatten().copied().collect()
+    let mut out = Vec::new();
+    c.segments().for_each(|s| s.append_to(&mut out));
+    out
 }
 
 #[test]
@@ -105,7 +107,7 @@ fn copies_by_reference_are_read_only_until_alone() {
     let mut first = c.pop_front().unwrap();
     assert!(first.writable());
     let copy = first.share(10, 100).unwrap();
-    assert_eq!(copy.bytes(), &data[10..110]);
+    assert_eq!(copy.bytes().unwrap(), &data[10..110]);
     assert!(!first.writable() && !copy.writable());
     assert!(first.bytes_mut().is_none());
     assert_eq!(first.trailing_space(), 0);
@@ -117,8 +119,8 @@ fn copies_by_reference_are_read_only_until_alone() {
     let copy = first.share(0, 50).unwrap();
     let more = copy.share(1, 10).unwrap();
     drop(first);
-    assert_eq!(copy.bytes()[0], 9);
-    assert_eq!(more.bytes(), &data[1..11]);
+    assert_eq!(copy.bytes().unwrap()[0], 9);
+    assert_eq!(more.bytes().unwrap(), &data[1..11]);
     drop(copy);
     assert!(more.writable());
     drop(more);
@@ -129,19 +131,44 @@ fn copies_by_reference_are_read_only_until_alone() {
     assert_eq!(flat(&part), flat(&c)[5..15]);
 }
 
-struct Bytes(Vec<u8>);
+/// Memory of its own to lend as pages, reached by the pointer it was
+/// allocated as (never freed).
+struct Bytes(core::ptr::NonNull<u8>, usize);
+
+impl Bytes {
+    fn new(v: Vec<u8>) -> Self {
+        let b = alloc::boxed::Box::leak(v.into_boxed_slice());
+        let len = b.len();
+        Self(core::ptr::NonNull::from(b).cast(), len)
+    }
+}
+
+// SAFETY: leaked memory, reached by address alone.
+unsafe impl Send for Bytes {}
+// SAFETY: as above.
+unsafe impl Sync for Bytes {}
 
 impl Pages for Bytes {
-    fn bytes(&self) -> &[u8] {
-        &self.0
+    fn bytes(&self) -> vm::object::PageBytes<'_> {
+        // SAFETY: leaked memory, so readable and writable for good, from
+        // the pointer its one exclusive reference became.
+        unsafe { vm::object::PageBytes::new(self.0, self.1) }
     }
+}
+
+fn flat_one(m: &Mbuf) -> Vec<u8> {
+    let mut out = Vec::new();
+    m.data().append_to(&mut out);
+    out
 }
 
 #[test]
 fn pages_are_shared_and_released() {
-    let p = Arc::new(Bytes(bytes(8192)));
+    let p = Arc::new(Bytes::new(bytes(8192)));
     let m = Mbuf::with_pages(p.clone(), 100, 5000, 8192).unwrap();
-    assert_eq!(m.bytes(), &bytes(8192)[100..5100]);
+    assert_eq!(flat_one(&m), bytes(8192)[100..5100]);
+    // Never as a slice: the pages may change.
+    assert!(m.bytes().is_none());
     assert!(!m.writable());
     assert_eq!(m.cost(), 256 + 8192);
     let s = m.share(4000, 2000).unwrap();
@@ -151,6 +178,27 @@ fn pages_are_shared_and_released() {
     assert_eq!(Arc::strong_count(&p), 1);
     let past = Mbuf::with_pages(p.clone(), 9000, 10, 0).unwrap();
     assert!(past.is_empty());
+}
+
+#[test]
+fn a_head_of_pages_is_copied_out_of() {
+    let data = bytes(8192);
+    let p = Arc::new(Bytes::new(data.clone()));
+    let mut c = Chain::from(Mbuf::with_pages(p.clone(), 50, 300, 4096).unwrap());
+    assert_eq!(c.first(), Some(&[][..]));
+    let mut mid = [0; 20];
+    assert_eq!(c.copy_out(10, &mut mid), 20);
+    assert_eq!(mid, data[60..80]);
+    // Enough already in the head, but it must become the mbuf's own.
+    assert_eq!(c.pullup(40).unwrap(), &data[50..90]);
+    assert_eq!(c.len(), 300);
+    assert_eq!(flat(&c), data[50..350]);
+    drop(c);
+    // All of it.
+    let mut c = Chain::from(Mbuf::with_pages(p.clone(), 0, 100, 4096).unwrap());
+    assert_eq!(c.pullup(100).unwrap(), &data[..100]);
+    assert_eq!((c.len(), c.mbufs()), (100, 1));
+    assert_eq!(Arc::strong_count(&p), 1);
 }
 
 #[test]

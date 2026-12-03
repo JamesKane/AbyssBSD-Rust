@@ -649,3 +649,29 @@ fn page_bytes_do_not_reach_past_their_end() {
     let mut page = [0u8; 64];
     let _ = crate::object::PageBytes::over(&mut page).sub(60, 5);
 }
+
+#[test]
+fn a_lent_page_alone_is_held() {
+    let pager = Recorder::new(8, 1, None);
+    let o = Object::with_pager(Frames::leak(true), pager as Arc<dyn Pager>);
+    for i in 0..8 {
+        o.page_for_overwrite(i).unwrap();
+    }
+    let run = o.lend_page(3).unwrap().expect("pages with fixed places");
+    let part = run.slice(100, 200);
+    // The page daemon takes every other clean page of it.
+    assert_eq!(o.drop_clean(100), 7);
+    assert!(o.page_here(3).is_some() && o.page_here(2).is_none());
+    drop(run);
+    assert_eq!(o.drop_clean(100), 0, "a part of the loan still holds it");
+    // A writer short of memory leaves it too, and so does freeing a range.
+    o.page_for_overwrite(1).unwrap();
+    let io = o.io();
+    assert_eq!(o.drop_clean_behind(&io, 8, 100), 1);
+    drop(io);
+    o.free_range(0, 8);
+    assert!(o.page_here(3).is_some());
+    drop(part);
+    assert_eq!(o.drop_clean(100), 1);
+    assert!(o.page_here(3).is_none());
+}

@@ -413,6 +413,14 @@ fn send_stream(
     }
 }
 
+/// Copies out one mbuf's data, as far as `uio` has room.
+pub(crate) fn copy_seg(uio: &mut dyn Uio, seg: mbuf::Seg<'_>) -> Result<usize, Errno> {
+    match seg {
+        mbuf::Seg::Own(b) => uio.copy_out(b),
+        mbuf::Seg::Pages(p) => uio.copy_out_page(p),
+    }
+}
+
 /// Copies out each mbuf's data, as far as `uio` has room.
 fn copy_chain(uio: &mut dyn Uio, c: &socket::Chain) -> Result<usize, Errno> {
     let mut n = 0;
@@ -420,7 +428,7 @@ fn copy_chain(uio: &mut dyn Uio, c: &socket::Chain) -> Result<usize, Errno> {
         if uio.resid() == 0 {
             break;
         }
-        n += uio.copy_out(seg)?;
+        n += copy_seg(uio, seg)?;
     }
     Ok(n)
 }

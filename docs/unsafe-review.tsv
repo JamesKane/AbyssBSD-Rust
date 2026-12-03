@@ -177,9 +177,9 @@ sys/inet/src/pcbhash.rs	6b14c2a5bee489ec	3	46646038+	review agents (Claude Fable
 sys/inet/src/state.rs	014b27d971f70e5a	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/iommu/src/domain.rs	6dca674c66143778	3	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/irq/src/lib.rs	494e8f1f4c548045	26	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-sys/mbuf/src/chain.rs	9c824092346bab28	19	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-sys/mbuf/src/mbuf.rs	900fdac2460c5081	25	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-sys/mbuf/src/tests.rs	405f302c922f19ee	4	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+sys/mbuf/src/chain.rs	13c52f2c16ada0c0	19	adb9dc3f+	eighth review agent (Claude Sonnet 5.5), two rounds; the second's two points by the lead, tested
+sys/mbuf/src/mbuf.rs	c37313755d46ed9b	26	adb9dc3f+	eighth review agent (Claude Sonnet 5.5), two rounds; the second's two points by the lead, tested
+sys/mbuf/src/tests.rs	02a6cad75cb421e5	7	adb9dc3f+	eighth review agent (Claude Sonnet 5.5), two rounds; the second's two points by the lead, tested
 sys/mbuf/src/zone.rs	9399d034fba059a6	3	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/net/src/link_tests.rs	cac51bde3707952d	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/net/src/rtmsg.rs	6770ab23b0df0d83	8	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
@@ -209,9 +209,9 @@ sys/vfs/src/namei.rs	a4ca46e6704b569f	2	46646038+	review agents (Claude Fable 5.
 sys/vfs/src/tests.rs	d820c4a7fb9141ee	2	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
 sys/vfs/src/vnode.rs	040e30066756814d	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/virtio/src/tests.rs	3cb351880d8403c4	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-sys/vm/src/dma.rs	10bc17a4a2d291f0	25	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+sys/vm/src/dma.rs	633355e6630d3658	26	adb9dc3f+	eighth review agent (Claude Sonnet 5.5), two rounds; the second's two points by the lead, tested
 sys/vm/src/dma/tests.rs	3d30f50be5a814fa	9	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/vm/src/map/tests.rs	eae5013e05d719c1	3	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
-sys/vm/src/object.rs	da012be6d998b132	23	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
+sys/vm/src/object.rs	fa372aeb3c55c6fb	24	adb9dc3f+	eighth review agent (Claude Sonnet 5.5), two rounds; the second's two points by the lead, tested
 sys/vm/src/object/tests.rs	32738c5480bb6402	2	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
 sys/vm/src/slab.rs	89609c53c334c021	46	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead

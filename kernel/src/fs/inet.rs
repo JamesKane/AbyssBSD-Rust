@@ -399,7 +399,7 @@ fn receive_dgram(
         wait_until_lazy(s, &so.rd, || so.timeouts().1, once)
     }?;
     for seg in r.chain.segments() {
-        got.count += uio.copy_out(seg)?;
+        got.count += crate::fs::socket::copy_seg(uio, seg)?;
     }
     got.from = r.from;
     got.flags = r.flags;
@@ -458,7 +458,7 @@ fn receive_stream(
         let n = r.data.len() + r.chain.len();
         got.count += uio.copy_out(&r.data)?;
         for seg in r.chain.segments() {
-            got.count += uio.copy_out(seg)?;
+            got.count += crate::fs::socket::copy_seg(uio, seg)?;
         }
         got.flags |= r.flags;
         got.tls = got.tls.or(r.tls);

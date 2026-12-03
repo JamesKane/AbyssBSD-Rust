@@ -6,7 +6,7 @@
 //! Behavior reference: sys/netinet/in_cksum.c (`in_cksum_skip`,
 //! `in_pseudo`), sys/netinet/ip_output.c (`in_delayed_cksum`).
 
-use mbuf::Chain;
+use mbuf::{Chain, Seg};
 
 /// The one's-complement sum of `b`'s big-endian words, folded to 16 bits;
 /// an odd last byte is the high half of a word.
@@ -63,6 +63,27 @@ pub fn of(b: &[u8]) -> u16 {
     !fold(sum(b))
 }
 
+/// The unfolded sum of one mbuf's data. Bytes of lent pages are summed
+/// from copies of them (a page that changes meanwhile may then go out with
+/// a sum that does not match, and is sent again, as under FreeBSD).
+fn sum_seg(seg: Seg<'_>) -> u64 {
+    match seg {
+        Seg::Own(b) => sum(b),
+        Seg::Pages(p) => {
+            // An even size, so that each piece starts on a word.
+            let mut buf = [0u8; 512];
+            let (mut s, mut at) = (0u64, 0);
+            while at < p.len() {
+                let n = (p.len() - at).min(buf.len());
+                p.sub(at, n).read(&mut buf[..n]);
+                s += u64::from(fold(sum(&buf[..n])));
+                at += n;
+            }
+            s
+        }
+    }
+}
+
 /// The unfolded sum of `len` bytes of `c` from `off`; a segment that
 /// starts on an odd byte has its sum's bytes swapped, as the words it
 /// holds straddle the segments.
@@ -79,8 +100,7 @@ pub fn sum_chain(c: &Chain, mut off: usize, mut len: usize) -> u64 {
             continue;
         }
         let n = (seg.len() - off).min(len);
-        let part = &seg[off..off + n];
-        let p = fold(sum(part));
+        let p = fold(sum_seg(seg.sub(off, n)));
         s += u64::from(if odd { p.swap_bytes() } else { p });
         odd ^= n % 2 == 1;
         len -= n;

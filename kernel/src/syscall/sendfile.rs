@@ -2,12 +2,10 @@
 //! `sendfile(2)` (`vn_sendfile`): a regular file's or a shared memory
 //! object's pages queued on a stream socket.
 //!
-//! On a TCP socket each mbuf refers to a copy of the bytes it sends,
-//! taken from the page the file's object lends for the copy and kept
-//! until the data is acknowledged. FreeBSD's mbufs refer to the wired
-//! pages themselves (unmapped `M_EXTPG` mbufs), so that a page written
-//! meanwhile goes out as it then is; here what is sent is what the file
-//! held when `sendfile` queued it (see [`FilePage`]). Pages not in
+//! On a TCP socket the pages go without a copy: each mbuf refers to a page
+//! the file's VM object lends (FreeBSD's unmapped `M_EXTPG` mbufs over
+//! wired pages), which stays until the data is acknowledged. A page
+//! written meanwhile goes out as it then is, as in FreeBSD. Pages not in
 //! memory are read in first; FreeBSD 15.1's `SF_NODISKIO` only spares a
 //! wait on busy pages, which these never are, so it changes nothing here,
 //! nor do readahead hints (the pager reads ahead on its own) or
@@ -26,7 +24,7 @@ use abi::socket::SfHdtr;
 use mbuf::{Chain, Mbuf};
 use sched::Sleepable;
 use vfs::{Uio, Vnode};
-use vm::object::{LookupError, Object};
+use vm::object::{LookupError, Object, PageBytes, PageRun};
 
 use super::{SysResult, process};
 use crate::capsicum::rights as R;
@@ -43,20 +41,18 @@ const PAGE_COST: u32 = 4096;
 /// The most a UNIX-domain socket is handed at once.
 const PIECE: u64 = 64 * 1024;
 
-/// Bytes of a file's page for an mbuf: a copy, taken as they are queued.
-///
-/// FreeBSD's `sendfile` lends the page itself, and a write to the file
-/// (or a store through a shared mapping) while the network stack still
-/// holds it changes what is sent or sent again. An mbuf's bytes are a
-/// `&[u8]` to all of the network stack here, which memory that others
-/// write cannot be; so the bytes are copied once, through their address
-/// (`PageRun::try_to_vec`), and the copy is what the mbuf refers to. Lending
-/// the page again needs every reader of an mbuf's bytes to go by address.
-struct FilePage(alloc::boxed::Box<[u8]>);
+/// A page of a file lent to an mbuf, held in place (see [`PageRun`]) until
+/// the last reference to it goes. The network reaches it by address: a
+/// write to the file meanwhile changes what is sent or sent again, as with
+/// FreeBSD's `sendfile`.
+struct FilePage(PageRun);
 
 impl mbuf::Pages for FilePage {
-    fn bytes(&self) -> &[u8] {
-        &self.0
+    fn bytes(&self) -> PageBytes<'_> {
+        // `lend_page`'s run is one page.
+        self.0
+            .page_bytes()
+            .unwrap_or_else(|| PageBytes::over(&mut []))
     }
 }
 
@@ -318,11 +314,7 @@ fn send(
                     let within = usize::try_from(at % PAGE).unwrap_or(0);
                     let m = match src.object.lend_page(at / PAGE).map_err(errno)? {
                         Some(run) => {
-                            // The bytes to send, and no more of the page.
-                            let bytes = run.slice(within, len).try_to_vec();
-                            drop(run);
-                            let page = FilePage(bytes.ok_or(Errno::ENOBUFS)?.into_boxed_slice());
-                            Mbuf::with_pages(Arc::new(page), 0, len, PAGE_COST)
+                            Mbuf::with_pages(Arc::new(FilePage(run)), within, len, PAGE_COST)
                                 .map_err(|_| Errno::ENOBUFS)?
                         }
                         None => {

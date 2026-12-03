@@ -31,7 +31,7 @@ mod tests;
 pub mod zone;
 
 pub use chain::{Chain, Segments, carve_cost, carve_next};
-pub use mbuf::{Cluster, Mbuf, Pages};
+pub use mbuf::{Cluster, Mbuf, Pages, Seg};
 pub use packet::{Header, Packet, PktHdr, Pullup, csum, flags, hash};
 
 /// An mbuf's size, and the header before its inline data (`MHSIZE`).
