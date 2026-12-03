@@ -410,6 +410,30 @@ comparison now counts a case FreeBSD passes that has no result here as a failure
 
 ### P11.7 Performance
 After P11.3-P11.5, which all change what is measured.
+**Status (2026-12-03): under way, not met.**
+
+- Bhyve, first runs (`adb9dc3f`, three runs each): every component of `p2` to `p7` within the
+  bound except `sendfile` (1.291, from P11.5's copy) and `dma` (1.194, from P11.5's heap buffers
+  of several ranges).
+- `dma.map`: fixed (`171f7120`), 10.4 ns against stock's about 10.6. `p3` as a whole is not yet
+  run again.
+- `sendfile`: file pages are lent again, reached by address and each under a hold of its own
+  (`171f7120`; [UNSAFE-REVIEW.md](UNSAFE-REVIEW.md), the eighth review). Kernel TLS stayed at
+  1.47: each record's two heap blocks of over 16 KiB were mapped and unmapped, which they have
+  been since `67480980`. `kmem` now keeps freed blocks of up to 64 KiB (`0f8dfeb8`; the ninth
+  review).
+- `sendfile.ktls` has a wide range on both systems. AbyssBSD at `0f8dfeb8`: 1,609 to 2,321 ns over
+  nine boots (before the change, 2,284 to 2,448 over six); stock, 1,609 to 1,838. The component
+  was 1.097 in one three-run measurement and 0.947 in the next, on one binary. The 1,614 ns of
+  `0f8dfeb8`'s commit message is the low end, not the usual value. With hits and misses counted,
+  runs at 1,612 and 1,866 ns both served all but some 80 of over 130,000 such blocks from the
+  kept ones; the 2,300 ns runs were not counted, and their cause is not known.
+- At `0f8dfeb8`: `tcp` 0.848, `udp` 0.924, `fs.ufs` 0.750, `fs.tmpfs` 0.879. `fs.tmpfs.create`
+  takes about 1,200 or 1,670 ns depending on the build, including builds that differ only in code
+  that never ran; not chased, as the component passes either way.
+- kyua for `sys/kern/ktls_test`, `sys/kern/sendfile_test`, `sys/vm` and `sys/fs/tmpfs`: no
+  unlisted failure.
+
 - **The P11 suite** (PERFORMANCE.md §5): the AbyssBSD build, clean and incremental, on both
   systems; `make buildkernel`; SU+J metadata workloads; swap in and out under pressure. Idle power
   and wake latency are recorded where measurable, and do not gate.
