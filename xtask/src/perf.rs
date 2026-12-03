@@ -305,6 +305,10 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
     }
     fs::write(out.join("samples.tsv"), raw)?;
     fs::write(out.join("environment.txt"), environment(&rev))?;
+    if selfhost {
+        // Gigabytes each, and made again by the next run.
+        fs::remove_file(&abyss)?;
+    }
 
     if abyss_only {
         for (name, sides) in &samples {
