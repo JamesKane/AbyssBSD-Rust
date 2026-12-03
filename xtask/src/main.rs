@@ -74,6 +74,7 @@ commands:
   kyua-baseline [--resume] [--only DIR,...]              record FreeBSD's kyua results per test case in bhyve (server only)
   kyua        [--resume] [--only DIR,...]                kyua's suite on AbyssBSD in bhyve, against FreeBSD's results (server only)
   kyua-board  --dir DIR --name NAME [--freebsd] [--out FILE]  a board run's results (tests/kyua/board), against the board's baseline
+  kyua-compare --results FILE [--board]  a results file held to its baseline again (triage: the lists change, not the results)
   fetch-base  [--arch <a|all>]                           FreeBSD base.txz: /rescue image, sysroot (server only)
   deploy      --machine x870e|opi6p [--kernel FILE] [--host H] [--reboot] [--dry-run]
                                                          install a kernel on a reference machine's AbyssBSD disk
@@ -148,6 +149,7 @@ fn run() -> Result<()> {
         "kyua-baseline" => kyua::cmd_kyua_baseline(args),
         "kyua" => kyua::cmd_kyua(args),
         "kyua-board" => kyua::cmd_kyua_board(args),
+        "kyua-compare" => kyua::cmd_kyua_compare(args),
         "acpidump" => acpidump::cmd(args),
         "deploy" => deploy::cmd(args),
         "check" => test::cmd_check(args),

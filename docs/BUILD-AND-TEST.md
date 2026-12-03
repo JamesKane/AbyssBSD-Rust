@@ -115,6 +115,7 @@ cargo xtask --remote freebsd-usertests             # tests/user on FreeBSD 15.1 
 cargo xtask --remote kyua-baseline [--resume] [--only DIR,...]  # FreeBSD's kyua results, per test case, in bhyve
 cargo xtask --remote kyua [--resume] [--only DIR,...]  # AbyssBSD's, compared with them
 cargo xtask kyua-board --dir DIR --name NAME [--freebsd] [--out FILE]  # a board run's results
+cargo xtask kyua-compare --results FILE [--board]  # a results file held to its baseline again (triage)
 ```
 
 `--freebsd-only` records FreeBSD's numbers alone, for a suite AbyssBSD cannot run yet (`p4`
@@ -413,7 +414,11 @@ passes, and the command fails if an area is below 95%, or if a case FreeBSD pass
 them fails on AbyssBSD without a line in `tests/kyua/known-failures.txt` (`<program>:<case>`, a
 tab, and the reason; a reason starting `timing:` leaves the case out of the comparison altogether,
 as its result depends on timing and says nothing). Such failures outside the four areas are reported but don't fail it, and
-lines for cases that now pass are reported as stale. Test programs whose subject comes in a later
+lines for cases that now pass are reported as stale. The parts of the suite whose subject AbyssBSD does not have (`tests/kyua/unsupported.txt`: a
+directory, program or case each, with the document that excludes it; COMPATIBILITY.md §5) are
+counted on a line of their own, and every other case goes into one more rate, "supported", which
+must be 90% (VISION's criterion). `cargo xtask kyua-compare --results FILE` holds a results
+file to the baseline again after the lists change, without a run. Test programs whose subject comes in a later
 phase (`DEFERRED` in `xtask/src/kyua.rs`, empty now) are counted on a line of their own and left out
 of the target.
 

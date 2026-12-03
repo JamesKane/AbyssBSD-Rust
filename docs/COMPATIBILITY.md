@@ -132,3 +132,25 @@ libc, rtld, and the base utilities read sysctls heavily. These are required earl
   A stub that falsely reports success requires a tracking issue.
 - **Additive extensions** go under `kern.abyss.*` sysctls or new syscall numbers in a reserved
   range above FreeBSD's table. They never repurpose FreeBSD numbers.
+
+## 5. Supported subsystems
+
+VISION's criterion for FreeBSD's kyua suite ("at least 90% passes for supported subsystems, and
+every failure is triaged") needs the word defined. The ruling:
+
+- **A subsystem is unsupported only if a document already excludes it**: VISION.md's "out of scope"
+  table or its definition of the modern 64-bit subsystems, an ADR, or a row of
+  `compat-deviations.md`. A failing test is never a reason to call its subject unsupported; a
+  subject that is merely not written yet is supported, and its failures are worked or listed
+  with a reason and a date.
+- The unsupported parts of the suite are written down, by directory, test program or case, in
+  `tests/kyua/unsupported.txt`, each with what excludes it. Today: security event auditing, the
+  GEOM classes outside the mesh (and writing BSD disklabels), netgraph, ZFS, UFS1, and tests that
+  load a module file.
+- **Everything else is supported**, and one rate covers it: the cases FreeBSD passes outside
+  that list, and how many of them pass here. `cargo xtask kyua` prints it and fails below 90%.
+  ADR-0016's four areas keep their own, stricter target (95% each, no unlisted failure).
+- **Triaged** means each case FreeBSD passes that does not pass here is one of: in an unsupported
+  part; in `tests/kyua/known-failures.txt` with its reason; or fixed. At a phase exit no failure
+  is left outside those, in the four areas or elsewhere.
+

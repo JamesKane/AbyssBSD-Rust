@@ -1,0 +1,67 @@
+# The parts of FreeBSD's test suite whose subject AbyssBSD does not have
+# (COMPATIBILITY.md §5 has the ruling: a subsystem is unsupported only if
+# VISION.md or compat-deviations.md already excludes it). One per line: a
+# directory, a test program or a case, with what excludes it. `cargo xtask
+# kyua` counts their cases on a line of their own, outside the rate for
+# supported subsystems; a failure in them needs no line in
+# known-failures.txt. Each group was confirmed against a full run's
+# reasons (13c78306, 2026-12-03) before it was listed.
+
+# Security event auditing (compat-deviations, "Audit"): every case needs
+# /dev/auditpipe, or the audit system calls.
+sys/audit                                   # no security event auditing (compat-deviations: Audit)
+sys/auditpipe                               # no security event auditing (compat-deviations: Audit)
+
+# GEOM classes the mesh does not have (VISION: "a much smaller storage
+# stack (disks, GPT partitions)"; compat-deviations: GEOM). Each skips
+# with "could not load module for geom ...".
+sys/geom/class/concat                       # no GEOM CONCAT class (VISION, compat-deviations: GEOM)
+sys/geom/class/eli                          # no GEOM ELI class (VISION, compat-deviations: GEOM)
+sys/geom/class/gate                         # no GEOM GATE class (VISION, compat-deviations: GEOM)
+sys/geom/class/mirror                       # no GEOM MIRROR class (VISION, compat-deviations: GEOM)
+sys/geom/class/multipath                    # no GEOM MULTIPATH class (VISION, compat-deviations: GEOM)
+sys/geom/class/nop                          # no GEOM NOP class (VISION, compat-deviations: GEOM)
+sys/geom/class/raid3                        # no GEOM RAID3 class (VISION, compat-deviations: GEOM)
+sys/geom/class/shsec                        # no GEOM SHSEC class (VISION, compat-deviations: GEOM)
+sys/geom/class/stripe                       # no GEOM STRIPE class (VISION, compat-deviations: GEOM)
+sys/geom/class/union                        # no GEOM UNION class (VISION, compat-deviations: GEOM)
+sys/geom/class/uzip                         # no GEOM UZIP class (VISION, compat-deviations: GEOM)
+sys/geom/class/virstor                      # no GEOM VIRSTOR class (VISION, compat-deviations: GEOM)
+# PART's own cases that put the table on a NOP provider.
+sys/geom/class/part/misc:blank_physpath     # needs the GEOM NOP class
+sys/geom/class/part/misc:bsd_physpath       # needs the GEOM NOP class
+sys/geom/class/part/misc:gpt_physpath       # needs the GEOM NOP class
+sys/geom/class/part/misc:mbr_bsd_physpath   # needs the GEOM NOP class
+sys/geom/class/part/misc:mbr_physpath       # needs the GEOM NOP class
+# BSD disklabels are read, not written (compat-deviations: GEOM; VISION:
+# GPT only): the test makes one with `gpart create -s BSD`.
+sbin/growfs/legacy_test                     # writes a BSD disklabel (compat-deviations: GEOM)
+
+# Netgraph (VISION: "can come later").
+sys/netgraph                                # no netgraph (VISION)
+
+# ZFS (VISION: ROADMAP M-Z).
+lib/libbe                                   # boot environments are ZFS (VISION)
+sbin/bectl                                  # boot environments are ZFS (VISION)
+sys/acl/01                                  # NFSv4 access control lists on ZFS (VISION)
+sys/acl/03                                  # access control lists on ZFS (VISION)
+sys/acl/04                                  # access control lists on ZFS (VISION)
+usr.sbin/makefs/makefs_zfs_tests            # checks the image with zdb and imports the pool (VISION)
+
+# UFS1 (VISION: "ffs/ufs (UFS2 only)"): `makefs -t ffs` makes UFS1 unless
+# told otherwise, and these mount what it made.
+usr.sbin/makefs/makefs_ffs_tests:F_flag                     # mounts a UFS1 image (VISION: UFS2 only)
+usr.sbin/makefs/makefs_ffs_tests:T_flag_F_flag              # mounts a UFS1 image (VISION: UFS2 only)
+usr.sbin/makefs/makefs_ffs_tests:T_flag_dir                 # mounts a UFS1 image (VISION: UFS2 only)
+usr.sbin/makefs/makefs_ffs_tests:T_flag_mtree               # mounts a UFS1 image (VISION: UFS2 only)
+usr.sbin/makefs/makefs_ffs_tests:autocalculate_image_size   # mounts a UFS1 image (VISION: UFS2 only)
+usr.sbin/makefs/makefs_ffs_tests:from_mtree_spec_file       # mounts a UFS1 image (VISION: UFS2 only)
+usr.sbin/makefs/makefs_ffs_tests:from_multiple_dirs         # mounts a UFS1 image (VISION: UFS2 only)
+usr.sbin/makefs/makefs_ffs_tests:from_single_dir            # mounts a UFS1 image (VISION: UFS2 only)
+usr.sbin/makefs/makefs_ffs_tests:o_flag_version_1           # mounts a UFS1 image (VISION: UFS2 only)
+usr.sbin/quot/quot_test:ufs1                                # newfs -O1 and mount (VISION: UFS2 only)
+
+# Loadable kernel modules (ADR-0005, compat-deviations: kldload): the
+# test driver is a module file that is not built in.
+sys/sound/sndstat:sndstat_nv                # loads snd_dummy.ko (ADR-0005: no loadable modules)
+sys/sound/sndstat:sndstat_udev              # loads snd_dummy.ko (ADR-0005: no loadable modules)

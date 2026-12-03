@@ -55,6 +55,15 @@ const DONE: &str = "kyua-run: done";
 /// with why (in the tree).
 pub(crate) const BASELINE: &str = "tests/kyua/freebsd/freebsd-15.1-RELEASE-x86_64-bhyve.txt";
 pub(crate) const KNOWN_FAILURES: &str = "tests/kyua/known-failures.txt";
+/// The subsystems AbyssBSD does not have, by the directories, programs or
+/// cases of the suite that test them: each a line `<prefix> # why, and
+/// where the exclusion is written` (COMPATIBILITY.md §5 is the ruling).
+/// Their cases are counted on a line of their own and are no part of the
+/// rate for supported subsystems.
+pub(crate) const UNSUPPORTED: &str = "tests/kyua/unsupported.txt";
+/// VISION's criterion: the share of FreeBSD's passes, over everything
+/// supported, that must pass here.
+const SUPPORTED_TARGET: f64 = 0.90;
 
 /// How a reason in [`KNOWN_FAILURES`] starts for a case whose result depends
 /// on timing, which the comparison leaves out.
@@ -325,12 +334,37 @@ pub(crate) fn cmd_kyua(mut args: Args) -> Result<()> {
         &fs::read_to_string(root.join(BASELINE))?,
         &fs::read_to_string(&out)?,
         &fs::read_to_string(root.join(KNOWN_FAILURES))?,
+        &fs::read_to_string(root.join(UNSUPPORTED))?,
     );
     let text = report.text();
     let compared = out.with_file_name(format!("abyss-{MACHINE}-compare.txt"));
     fs::write(&compared, &text)?;
     print!("{}", report.summary());
     println!("kyua: comparison in {}", compared.display());
+    report.verdict()
+}
+
+/// `cargo xtask kyua-compare --results FILE [--board]`: a results file
+/// that a run left (`cargo xtask kyua`'s, or with `--board` the Orange
+/// Pi's) held to its baseline again, with the lists as they are now: for
+/// triage, which changes the lists and not the results. Prints the whole
+/// comparison.
+pub(crate) fn cmd_kyua_compare(mut args: Args) -> Result<()> {
+    let board = args.take_flag("--board");
+    let results = PathBuf::from(
+        args.take_value("--results")?
+            .ok_or("--results FILE is needed")?,
+    );
+    args.finish()?;
+    let root = crate::util::root();
+    let baseline = if board { BOARD_BASELINE } else { BASELINE };
+    let report = compare(
+        &fs::read_to_string(root.join(baseline))?,
+        &fs::read_to_string(&results)?,
+        &fs::read_to_string(root.join(KNOWN_FAILURES))?,
+        &fs::read_to_string(root.join(UNSUPPORTED))?,
+    );
+    print!("{}", report.text());
     report.verdict()
 }
 
@@ -380,6 +414,7 @@ pub(crate) fn cmd_kyua_board(mut args: Args) -> Result<()> {
         &fs::read_to_string(root.join(BOARD_BASELINE))?,
         &fs::read_to_string(&out)?,
         &fs::read_to_string(root.join(KNOWN_FAILURES))?,
+        &fs::read_to_string(root.join(UNSUPPORTED))?,
     );
     let compared = out.with_extension("compare.txt");
     fs::write(&compared, report.text())?;
@@ -807,6 +842,10 @@ struct Comparison {
     rest: Tally,
     /// The [`DEFERRED`] programs' cases.
     deferred: Tally,
+    /// The cases of [`UNSUPPORTED`] subsystems.
+    unsupported: Tally,
+    /// Every other case: the areas and the rest together.
+    supported: Tally,
     /// Cases FreeBSD passes that do not pass here and are not listed, in
     /// an area of the target (these fail the run) or not.
     unlisted: Vec<String>,
@@ -820,10 +859,11 @@ struct Comparison {
     counts: BTreeMap<String, usize>,
 }
 
-fn compare(freebsd: &str, abyss: &str, known: &str) -> Comparison {
+fn compare(freebsd: &str, abyss: &str, known: &str, unsupported: &str) -> Comparison {
     let freebsd = parse_results(freebsd);
     let abyss = parse_results(abyss);
     let known = parse_known(known);
+    let unsupported = parse_known(unsupported);
     let mut c = Comparison::default();
     for a in AREAS {
         c.areas.insert(a, Tally::default());
@@ -848,6 +888,13 @@ fn compare(freebsd: &str, abyss: &str, known: &str) -> Comparison {
             }
             continue;
         }
+        if unsupported.keys().any(|p| in_chunk(case, p)) {
+            if want == "passed" {
+                c.unsupported.freebsd += 1;
+                c.unsupported.abyss += usize::from(result == "passed");
+            }
+            continue;
+        }
         // Its result depends on timing: neither a pass nor a failure.
         if known.get(case).is_some_and(|w| w.starts_with(TIMING)) {
             continue;
@@ -869,6 +916,8 @@ fn compare(freebsd: &str, abyss: &str, known: &str) -> Comparison {
             let t = area(case).map_or(&mut c.rest, |a| c.areas.entry(a).or_default());
             t.freebsd += 1;
             t.abyss += usize::from(result == "passed");
+            c.supported.freebsd += 1;
+            c.supported.abyss += usize::from(result == "passed");
         }
     }
     c
@@ -883,10 +932,10 @@ impl Comparison {
             .map(|(r, n)| format!("{r} {n}"))
             .collect();
         let _ = writeln!(s, "kyua: {}", counts.join(", "));
-        let mut row = |name: &str, t: Tally, gated: bool| {
-            let mark = if !gated {
+        let mut row = |name: &str, t: Tally, target: Option<f64>| {
+            let mark = if target.is_none() {
                 ""
-            } else if t.rate() >= TARGET {
+            } else if target.is_some_and(|x| t.rate() >= x) {
                 "  ok"
             } else {
                 "  below the target"
@@ -900,10 +949,12 @@ impl Comparison {
             );
         };
         for (a, t) in &self.areas {
-            row(a, *t, true);
+            row(a, *t, Some(TARGET));
         }
-        row("the rest", self.rest, false);
-        row("deferred", self.deferred, false);
+        row("the rest", self.rest, None);
+        row("supported", self.supported, Some(SUPPORTED_TARGET));
+        row("unsupported", self.unsupported, None);
+        row("deferred", self.deferred, None);
         for (p, until) in DEFERRED {
             let _ = writeln!(s, "kyua:   {p}, until {until}");
         }
@@ -949,6 +1000,14 @@ impl Comparison {
             .filter(|(_, t)| t.rate() < TARGET)
             .map(|(a, _)| *a)
             .collect();
+        if self.supported.rate() < SUPPORTED_TARGET {
+            return Err(format!(
+                "kyua: {:.1}% of FreeBSD's passes in supported subsystems, below {:.0}%",
+                self.supported.rate() * 100.0,
+                SUPPORTED_TARGET * 100.0
+            )
+            .into());
+        }
         if below.is_empty() && self.unlisted.is_empty() {
             return Ok(());
         }
@@ -1000,7 +1059,7 @@ mod tests {
         let freebsd = "sys/kern/x:a\tpassed\nsys/kern/x:b\tpassed\nsys/kern/x:c\tpassed\n";
         let abyss = "sys/kern/x:a\tfailed\nsys/kern/x:b\tpassed\nsys/kern/x:c\tpassed\n";
         let known = "sys/kern/x:a # timing: a race\nsys/kern/x:b # timing: a race\n";
-        let c = compare(freebsd, abyss, known);
+        let c = compare(freebsd, abyss, known, "");
         assert!(c.unlisted.is_empty() && c.stale.is_empty());
         assert_eq!(
             c.areas["sys/kern"],
@@ -1009,6 +1068,36 @@ mod tests {
                 abyss: 1
             }
         );
+    }
+
+    #[test]
+    fn unsupported_subsystems_are_counted_apart() {
+        let freebsd = "sys/audit/x:a\tpassed\nsys/audit/x:b\tpassed\n\
+                       sys/geom/class/part/misc:p\tpassed\nsys/geom/class/part/misc:q\tpassed\n\
+                       sys/net/z:w\tpassed\n";
+        let abyss = "sys/audit/x:a\tskipped\tno\nsys/audit/x:b\tpassed\n\
+                     sys/geom/class/part/misc:p\tskipped\tno\nsys/geom/class/part/misc:q\tfailed\n\
+                     sys/net/z:w\tpassed\n";
+        let unsupported = "# why\nsys/audit  # no audit\nsys/geom/class/part/misc:p # NOP\n";
+        let c = compare(freebsd, abyss, "", unsupported);
+        assert_eq!(
+            c.unsupported,
+            Tally {
+                freebsd: 3,
+                abyss: 1
+            }
+        );
+        assert_eq!(
+            c.supported,
+            Tally {
+                freebsd: 2,
+                abyss: 1
+            }
+        );
+        // The case beside the unsupported one is still a failure to list.
+        assert_eq!(c.unlisted_elsewhere.len(), 1);
+        assert!(c.unlisted_elsewhere[0].starts_with("sys/geom/class/part/misc:q"));
+        assert!(c.verdict().is_err());
     }
 
     #[test]
@@ -1028,7 +1117,7 @@ mod tests {
                      sys/kern/x:y\tpassed\n\
                      sys/net/z:w\tskipped\n";
         let known = "# why\nbin/cat/t:c   # P7\nsys/kern/x:y # was broken\n";
-        let c = compare(freebsd, abyss, known);
+        let c = compare(freebsd, abyss, known, "");
         assert_eq!(
             c.areas["bin"],
             Tally {
