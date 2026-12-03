@@ -83,10 +83,10 @@ unsafe impl PageOps for Pages {
         );
     }
 
-    fn access(&self, pfn: Pfn, f: &mut dyn FnMut(&mut [u8])) {
+    fn access(&self, pfn: Pfn, f: &mut dyn FnMut(crate::object::PageBytes<'_>)) {
         let mut page = std::vec![0u8; 4096];
         page[..8].copy_from_slice(&self.get(pfn).to_le_bytes());
-        f(&mut page);
+        f(crate::object::PageBytes::over(&mut page));
         self.set(pfn, u64::from_le_bytes(page[..8].try_into().unwrap()));
     }
 }
@@ -875,8 +875,10 @@ unsafe impl PageOps for HeldPages {
         );
     }
 
-    fn access(&self, pfn: Pfn, f: &mut dyn FnMut(&mut [u8])) {
-        f(&mut self.state.lock().unwrap().1.get_mut(&pfn.0).unwrap()[..]);
+    fn access(&self, pfn: Pfn, f: &mut dyn FnMut(crate::object::PageBytes<'_>)) {
+        f(crate::object::PageBytes::over(
+            &mut self.state.lock().unwrap().1.get_mut(&pfn.0).unwrap()[..],
+        ));
     }
 
     fn page_ptr(&self, pfn: Pfn) -> Option<core::ptr::NonNull<u8>> {
@@ -1046,7 +1048,7 @@ unsafe impl PageOps for Blocks {
     fn free(&self, pfn: Pfn) {
         assert!(self.live.lock().unwrap().remove(&pfn.0), "double free");
     }
-    fn access(&self, _: Pfn, _: &mut dyn FnMut(&mut [u8])) {}
+    fn access(&self, _: Pfn, _: &mut dyn FnMut(crate::object::PageBytes<'_>)) {}
     fn alloc_block(&self, order: u32) -> Option<Pfn> {
         let n = 1u64 << order;
         let mut next = self.next.lock().unwrap();

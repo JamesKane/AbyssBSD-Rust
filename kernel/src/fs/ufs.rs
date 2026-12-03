@@ -485,6 +485,19 @@ impl UfsFs {
         read_only: bool,
         force: bool,
     ) -> Result<Self, Errno> {
+        let fs = Self::open(s, disk, on)?;
+        if !read_only {
+            fs.shared.make_writable(s, force)?;
+        }
+        Ok(fs)
+    }
+
+    /// The file system on `disk`, read-only. Apart from [`Self::mount`],
+    /// and not inlined into it: what is built here by value (the
+    /// superblock among it) is a quarter of a kernel stack, which the
+    /// read-write mount's own depth then does not stand on.
+    #[inline(never)]
+    fn open(s: &Sleepable, disk: Arc<storage::Disk>, on: &[u8]) -> Result<Self, Errno> {
         let sector = disk.sector_size();
         let io = DiskIo::new(disk)?;
         let mut ufs = ufs::Ufs::open(s, io, sector).map_err(errno)?;
@@ -528,9 +541,6 @@ impl UfsFs {
                 sh.fsfail();
             }
         });
-        if !read_only {
-            fs.shared.make_writable(s, force)?;
-        }
         Ok(fs)
     }
 
@@ -624,7 +634,9 @@ impl Shared {
         let ufs = &self.ufs;
         let reloaded = self.reloaded.lock().clone();
         // As written from here on: with where it is mounted, and when.
-        let mut sb = reloaded.as_deref().unwrap_or(ufs.superblock()).clone();
+        // On the heap, as the summary below is read by a function of its
+        // own: the journal's start, deep below this, has the stack.
+        let mut sb = Box::new(reloaded.as_deref().unwrap_or(ufs.superblock()).clone());
         // Never the time of the mount before: the journal's segments are
         // told apart by it.
         let mounted = wall_seconds().max(sb.mtime().saturating_add(1));
@@ -669,13 +681,26 @@ impl Shared {
                 }
             }
         }
-        let sb = &sb;
+        self.take_summary(s, &sb, soft)?;
+        self.writable.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Reads the summary of the file system as `sb` describes it, writes
+    /// it as dirty (until unmounted cleanly), and keeps it.
+    #[inline(never)]
+    fn take_summary(
+        &self,
+        s: &Sleepable,
+        sb: &ufs::sb::Superblock,
+        soft: bool,
+    ) -> Result<(), Errno> {
+        let ufs = &self.ufs;
         let mut sum = if soft {
             ufs.summary_from_groups_as(s, sb).map_err(errno)?
         } else {
             ufs.load_summary_as(s, sb).map_err(errno)?
         };
-        // Dirty until unmounted cleanly.
         ufs.write_summary(s, &mut sum, false, wall_seconds())
             .map_err(errno)?;
         match self.sum.get() {
@@ -684,7 +709,6 @@ impl Shared {
                 let _ = self.sum.set(Mutex::new(&SUMMARY, sum));
             }
         }
-        self.writable.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -1899,9 +1923,7 @@ fn carry_moved(
             // of the old contents is its start.
             let from = usize::try_from(start - m.at).map_err(|_| Errno::EIO)?;
             let to = usize::try_from((start + PAGE).min(old_end) - m.at).map_err(|_| Errno::EIO)?;
-            object.access(pfn, &mut |p| {
-                p[..to - from].copy_from_slice(&bytes[from..to]);
-            });
+            object.access(pfn, &mut |p| p.write(&bytes[from..to]));
         }
         object.mark_dirty(page);
     }
@@ -1962,7 +1984,7 @@ fn apply_new_space(
                 }
             };
             object.forget_synced(page);
-            object.access(pfn, &mut |p| p[part.clone()].fill(0));
+            object.access(pfn, &mut |p| p.sub(part.start, part.len()).fill(0));
             object.mark_dirty(page);
         }
     }
@@ -2175,6 +2197,19 @@ impl Uio for Capped<'_> {
     fn copy_in(&mut self, buf: &mut [u8]) -> Result<usize, Errno> {
         let n = buf.len().min(self.left);
         let done = self.uio.copy_in(&mut buf[..n])?;
+        self.left -= done;
+        Ok(done)
+    }
+    fn copy_out_page(&mut self, page: vm::object::PageBytes<'_>) -> Result<usize, Errno> {
+        let n = page.len().min(self.left);
+        let done = self.uio.copy_out_page(page.sub(0, n))?;
+        self.left -= done;
+        Ok(done)
+    }
+
+    fn copy_in_page(&mut self, page: vm::object::PageBytes<'_>) -> Result<usize, Errno> {
+        let n = page.len().min(self.left);
+        let done = self.uio.copy_in_page(page.sub(0, n))?;
         self.left -= done;
         Ok(done)
     }

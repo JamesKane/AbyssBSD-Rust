@@ -15,7 +15,7 @@ arch/aarch64/src/smp.rs	0bb736439dc0daa3	6	46646038+	review agents (Claude Fable
 arch/aarch64/src/timer.rs	93a9aa4d9a882db2	4	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/aarch64/src/trap.rs	626559eee95d441d	10	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/aarch64/src/user.rs	9250682e35ead3fa	32	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-arch/hal/src/lib.rs	472f7e551aa341c9	52	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+arch/hal/src/lib.rs	1f02a8a833e5120f	54	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
 arch/x86_64/mem/src/lib.rs	721ff427e70e3261	16	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/x86_64/src/apic.rs	0e24233e141e6ac0	19	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/x86_64/src/backtrace.rs	053198a8e742344b	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
@@ -50,7 +50,7 @@ boot/loader-efi/src/tracked.rs	cf2a933d181c9dd7	1	46646038+	review agents (Claud
 boot/loader-efi/src/ufs.rs	c44cf8d682eddcdb	3	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 drivers/bus/i2c/cdnc-i2c/src/tests.rs	7341f8cfa54b979f	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 drivers/gpio/cdns-gpio/src/tests.rs	0835c5fc5e522ac9	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-drivers/gpu/arm/linlondp/src/card_tests.rs	9c64aeb0404b65b9	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+drivers/gpu/arm/linlondp/src/card_tests.rs	b0064b5dedcd1f15	2	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
 drivers/gpu/cix/sky1-usbdp-phy/src/tests.rs	7341f8cfa54b979f	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 drivers/iommu/smmu/src/tests_dma.rs	fce53988cb20490d	4	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 drivers/time/rx8803/src/tests.rs	7341f8cfa54b979f	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
@@ -95,7 +95,7 @@ kernel/src/mm/heap.rs	f59879a1ab2c63b3	1	46646038+	review agents (Claude Fable 5
 kernel/src/mm/kmem.rs	4632f71938936ccd	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/mm/mod.rs	80b85cb0d593ce1e	9	9b8e6f4f+	fourth and fifth review agents (Claude Fable 5.2); the fifth's fixes by the lead, tested
 kernel/src/mm/pageout.rs	8ea0f5e0c1442d5c	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-kernel/src/mm/space.rs	45630540045d9437	14	9b8e6f4f+	fourth and fifth review agents (Claude Fable 5.2); the fifth's fixes by the lead, tested
+kernel/src/mm/space.rs	07d17e272d0794f7	14	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
 kernel/src/net/bpf.rs	941067786e6261cf	3	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/net/bridge.rs	d4172b7355e57a35	8	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/net/mod.rs	db1256bb21df4411	3	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
@@ -131,20 +131,20 @@ kernel/src/syscall/mod.rs	a8c7a8eee7d57f9f	5	46646038+	review agents (Claude Fab
 kernel/src/syscall/path.rs	90383cdd0043c352	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/syscall/proc.rs	1ea45cadae033b93	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/syscall/procctl.rs	a9b2e08811d7c096	4	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-kernel/src/syscall/sendfile.rs	a08a86c8df681322	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+kernel/src/syscall/sendfile.rs	4d9220b07be0d27d	1	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
 kernel/src/syscall/sig.rs	192b4c48f7f916e1	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/syscall/socket.rs	3e52f774f6b2e133	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/syscall/thr.rs	36366ff12b190a2a	3	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/syscall/time.rs	f41a319cdece141f	3	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/syscall/timers.rs	b8fc3210d104fa11	5	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-kernel/src/tests.rs	7202d00ef5279d9f	46	9b8e6f4f+	fourth and fifth review agents (Claude Fable 5.2); the fifth's fixes by the lead, tested
+kernel/src/tests.rs	c4ad47db7c8d2ea0	51	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
 kernel/src/threads.rs	cf5b8e31f2d18c1b	4	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/time.rs	39106e985aa2de00	19	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/timers.rs	17f74f90381a0cf5	6	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/tty/info.rs	f8373b2e28c6e0c5	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/tty/mod.rs	be33ef47c06982db	4	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/tty/pts.rs	7341f8cfa54b979f	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-kernel/src/uaccess.rs	bc36bc534ff79a70	38	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+kernel/src/uaccess.rs	4683aa7bfe38b453	40	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
 kernel/src/uthread.rs	97c7b99dbc75b6b7	15	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/vmmeter.rs	c59492be7f1032bd	3	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/vtcons.rs	acb2cb69a26c0911	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
@@ -165,7 +165,7 @@ sys/bus/src/provider.rs	5ce563474f2b27ad	4	46646038+	review agents (Claude Fable
 sys/bus/src/sysctl.rs	0835c5fc5e522ac9	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/cpufreq/src/lib.rs	7341f8cfa54b979f	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/crypto/src/lib.rs	0033c0ad27565786	5	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-sys/drm/src/tests.rs	758874ae4cec705b	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+sys/drm/src/tests.rs	e1d0b1320a76e7b7	2	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
 sys/epoch/src/tests.rs	d56c2190a91cc873	4	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/event/src/kqueue.rs	d0a58614ccd3a53a	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/gpio/src/acpi_space/tests.rs	7341f8cfa54b979f	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
@@ -206,12 +206,12 @@ sys/usb/src/ugen/fs/tests.rs	7341f8cfa54b979f	1	46646038+	review agents (Claude 
 sys/vfs/src/cache.rs	32943b13e1006f6d	7	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/vfs/src/lockf.rs	7341f8cfa54b979f	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/vfs/src/namei.rs	a4ca46e6704b569f	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-sys/vfs/src/tests.rs	3535b0d9c4277922	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+sys/vfs/src/tests.rs	d820c4a7fb9141ee	2	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
 sys/vfs/src/vnode.rs	040e30066756814d	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/virtio/src/tests.rs	3cb351880d8403c4	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/vm/src/dma.rs	10bc17a4a2d291f0	25	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/vm/src/dma/tests.rs	3d30f50be5a814fa	9	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-sys/vm/src/map/tests.rs	02c97dd739716ac0	3	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-sys/vm/src/object.rs	d766e838d91b5cd5	14	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-sys/vm/src/object/tests.rs	ce6ae1786efb6158	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+sys/vm/src/map/tests.rs	eae5013e05d719c1	3	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
+sys/vm/src/object.rs	da012be6d998b132	23	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
+sys/vm/src/object/tests.rs	32738c5480bb6402	2	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
 sys/vm/src/slab.rs	89609c53c334c021	46	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead

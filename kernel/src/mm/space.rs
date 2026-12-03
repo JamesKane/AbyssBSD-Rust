@@ -175,7 +175,7 @@ unsafe impl PageOps for KernelPages {
         // the copy is then of bytes a program was changing, as a program
         // that writes memory while it is copied may expect.
         unsafe {
-            core::ptr::copy_nonoverlapping(Self::page(from), Self::page(pfn), PAGE_BYTES);
+            hal::mem::copy_shared(Self::page(from), Self::page(pfn), PAGE_BYTES);
         }
         Some(pfn)
     }
@@ -195,16 +195,17 @@ unsafe impl PageOps for KernelPages {
         free_pages(pfn.addr(), Order::ZERO);
     }
 
-    fn access(&self, pfn: Pfn, f: &mut dyn FnMut(&mut [u8])) {
-        // SAFETY: a page an object holds, reached through the DMAP; the
-        // object's owner serializes the kernel's writers (the vnode lock,
-        // the map). User mappings of the page are not serialized: user
-        // mode on another CPU may write it while `f` runs, so the slice
-        // is the kernel's only reference to the page, not the only way to
-        // it. `f` only copies bytes of user-visible data in or out, and a
-        // program that writes a page during such a copy gets a mix of old
-        // and new bytes, nothing worse.
-        f(unsafe { core::slice::from_raw_parts_mut(Self::page(pfn), PAGE_BYTES) });
+    fn access(&self, pfn: Pfn, f: &mut dyn FnMut(vm::object::PageBytes<'_>)) {
+        // SAFETY: a page an object holds, in the direct map (never
+        // null), for as long as `f` runs. User mode on another CPU may
+        // write it meanwhile through a mapping, which is why it goes as
+        // `PageBytes` (by address) and never as a slice.
+        f(unsafe {
+            vm::object::PageBytes::new(
+                core::ptr::NonNull::new_unchecked(Self::page(pfn)),
+                PAGE_BYTES,
+            )
+        });
     }
 
     fn page_ptr(&self, pfn: Pfn) -> Option<core::ptr::NonNull<u8>> {
@@ -699,7 +700,7 @@ impl AddressSpace {
             // under the map lock) and an object's own page of memory (no
             // device's, checked above), so the direct map reaches it.
             unsafe {
-                core::ptr::copy_nonoverlapping(
+                hal::mem::copy_shared(
                     KernelPages::page(r.pfn).add(in_page),
                     buf[done..].as_mut_ptr(),
                     n,
@@ -1177,7 +1178,7 @@ impl AddressSpace {
             // SAFETY: the page is this space's (just resolved for writing,
             // under the map lock), reached through the DMAP.
             unsafe {
-                core::ptr::copy_nonoverlapping(
+                hal::mem::copy_shared(
                     bytes[done..].as_ptr(),
                     KernelPages::page(r.pfn).add(in_page),
                     n,
@@ -1564,9 +1565,9 @@ impl AddressSpace {
             unsafe {
                 let page = KernelPages::page(r.pfn).add(in_page);
                 if write {
-                    core::ptr::copy_nonoverlapping(buf[done..].as_ptr(), page, n);
+                    hal::mem::copy_shared(buf[done..].as_ptr(), page, n);
                 } else {
-                    core::ptr::copy_nonoverlapping(page, buf[done..].as_mut_ptr(), n);
+                    hal::mem::copy_shared(page, buf[done..].as_mut_ptr(), n);
                 }
             }
             if write {

@@ -88,16 +88,19 @@ fn make_frame(f: &Arc<drm::Open>, n: u32) -> (u32, u32) {
     for k in 0..pages {
         let pfn = object.page_for_write(first + k).expect("a page");
         object.access(pfn, &mut |page| {
-            for (i, px) in page.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            for i in 0..PAGE / 4 {
                 let g = usize::try_from(k).unwrap() * PAGE / 4 + i;
-                px.copy_from_slice(&pixel(n, g % W, g / W).to_le_bytes());
+                page.sub(i * 4, 4)
+                    .write(&pixel(n, g % W, g / W).to_le_bytes());
             }
         });
     }
     // The same pages through the handle.
     let gem = f.gem(dumb.handle).expect("the handle's buffer");
     gem.with_page(0, &mut |p| {
-        assert_eq!(&p[..4], &pixel(n, 0, 0).to_le_bytes())
+        let mut px = [0; 4];
+        p.sub(0, 4).read(&mut px);
+        assert_eq!(px, pixel(n, 0, 0).to_le_bytes())
     })
     .unwrap();
     let mut a = DrmModeFbCmd2 {

@@ -114,6 +114,19 @@ impl Uio for Tee<'_> {
         }
         Ok(n)
     }
+
+    fn copy_out_page(&mut self, page: vm::object::PageBytes<'_>) -> Result<usize, Errno> {
+        self.uio.copy_out_page(page)
+    }
+
+    fn copy_in_page(&mut self, page: vm::object::PageBytes<'_>) -> Result<usize, Errno> {
+        let n = self.uio.copy_in_page(page)?;
+        if CONSOLE_OUTPUT.load(Ordering::Relaxed) != 0 {
+            self.seen.reserve(n);
+            page.sub(0, n).append_to(&mut self.seen);
+        }
+        Ok(n)
+    }
 }
 
 /// The wakeup period, at least once a second (`logopen` and `logtimeout`

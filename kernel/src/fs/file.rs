@@ -976,6 +976,19 @@ impl Uio for Limited<'_> {
         self.left -= n;
         Ok(n)
     }
+    fn copy_out_page(&mut self, page: vm::object::PageBytes<'_>) -> Result<usize, Errno> {
+        let n = page.len().min(self.left);
+        let n = self.uio.copy_out_page(page.sub(0, n))?;
+        self.left -= n;
+        Ok(n)
+    }
+
+    fn copy_in_page(&mut self, page: vm::object::PageBytes<'_>) -> Result<usize, Errno> {
+        let n = page.len().min(self.left);
+        let n = self.uio.copy_in_page(page.sub(0, n))?;
+        self.left -= n;
+        Ok(n)
+    }
 }
 
 /// Writes `uio` into file `v` at `at`, held to `RLIMIT_FSIZE`: a write

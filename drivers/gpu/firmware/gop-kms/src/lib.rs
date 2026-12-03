@@ -156,9 +156,10 @@ impl ConnectorHw for Connector {
 
 /// Source pixels, a page's worth at a time.
 pub trait Pixels {
-    /// Calls `f` with the bytes from `offset` to the end of the page it
+    /// Calls `f`, once or more, with consecutive bytes from `offset`: at
+    /// most `want` of them, and none past the end of the page `offset`
     /// is in; `false` if there is no such page.
-    fn chunk(&self, offset: u64, f: &mut dyn FnMut(&[u8])) -> bool;
+    fn chunk(&self, offset: u64, want: usize, f: &mut dyn FnMut(&[u8])) -> bool;
 }
 
 /// A buffer object's pixels, for [`copy_region`].
@@ -166,10 +167,24 @@ pub trait Pixels {
 pub struct GemPixels<'a>(pub &'a drm::gem::Gem);
 
 impl Pixels for GemPixels<'_> {
-    fn chunk(&self, offset: u64, f: &mut dyn FnMut(&[u8])) -> bool {
-        const PAGE: u64 = 4096;
-        let (page, within) = (offset / PAGE, usize::try_from(offset % PAGE).unwrap_or(0));
-        self.0.with_page(page, &mut |p| f(&p[within..])).is_ok()
+    fn chunk(&self, offset: u64, want: usize, f: &mut dyn FnMut(&[u8])) -> bool {
+        const PAGE: usize = 4096;
+        let within = usize::try_from(offset % 4096).unwrap_or(0);
+        let n = want.min(PAGE - within);
+        // Copies, a piece at a time: the buffer's pages may be mapped
+        // and written meanwhile, and a frame's lines are many.
+        let mut piece = [0u8; 512];
+        self.0
+            .with_page(offset / 4096, &mut |p| {
+                let mut at = 0;
+                while at < n {
+                    let k = (n - at).min(piece.len());
+                    p.sub(within + at, k).read(&mut piece[..k]);
+                    f(&piece[..k]);
+                    at += k;
+                }
+            })
+            .is_ok()
     }
 }
 
@@ -203,10 +218,10 @@ pub fn copy_region(
         let mut left = px(from.w) * 4;
         while left > 0 {
             let mut took = 0;
-            let got = src.chunk(at, &mut |c| {
-                let n = c.len().min(left);
-                mem.write(dst, &c[..n]);
-                took = n;
+            let got = src.chunk(at, left, &mut |c| {
+                let n = c.len().min(left - took);
+                mem.write(dst + took, &c[..n]);
+                took += n;
             });
             if !got || took == 0 {
                 ok = false;

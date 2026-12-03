@@ -373,13 +373,16 @@ mitigations read from stock (only the return stack buffer flush applies on the r
 machines, and is implemented), the finding on canaries and pointer authentication (not in stable
 1.99), and the known defects. [UNSAFE-REVIEW.md](UNSAFE-REVIEW.md) is the review's record;
 `cargo xtask unsafe-review` is the check. Stock's mitigations were read on all three machines
-(the build server and the X870E directly, the Orange Pi from its 2026-11-09 capture). Five
-review passes, each by an agent that had not written what it read; the rules the types do not
-carry are checked by tests (the count of user mappings per frame in test kernels, the race test
-for the pages `sendfile` lends, the policy rule for `sched::Current`). Left for the P11 exit, by
-the user's decision of 2026-12-02 (the Orange Pi is lent and not to be touched now): the phase's
-long suites; on the Orange Pi, the `panthor` fix for a detach with a DRM file open, and a new
-reading of the board's `sysctl`s to set beside the capture.
+(the build server and the X870E directly, the Orange Pi from its 2026-11-09 capture). Seven
+review passes, each by an agent that had not written what it read. The two interfaces that
+lent a slice over a page others can change are closed in the types (2026-12-03: pages are
+reached by address, and `sendfile` sends a copy); the two rules the types do not carry are
+checked (the count of user mappings per frame in test kernels, the policy rule for
+`sched::Current`). The `panthor` fix for a detach with a file of its render node open has a test on a test
+bus. Left for the P11 exit, by the user's decision of 2026-12-02 (the Orange Pi is lent and not
+to be touched now): the phase's long suites, among them the `sendfile` benchmarks with the
+copy; on the Orange Pi, the same detach on the real GPU, and a new reading of the board's
+`sysctl`s to set beside the capture.
 
 ### P11.6 kyua
 - Run the suite again first. Until the `md(4)` fix (P11.1), a file read from disk on a UFS on a

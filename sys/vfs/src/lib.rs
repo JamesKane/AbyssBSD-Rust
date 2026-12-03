@@ -109,6 +109,11 @@ pub trait Uio {
     /// Fills the start of `buf` from the caller (a write); returns how
     /// much came, at most [`resid`](Self::resid).
     fn copy_in(&mut self, buf: &mut [u8]) -> Result<usize, Errno>;
+    /// [`copy_out`](Self::copy_out) of a page's bytes, which may be
+    /// changing meanwhile and so are not a slice.
+    fn copy_out_page(&mut self, page: vm::object::PageBytes<'_>) -> Result<usize, Errno>;
+    /// [`copy_in`](Self::copy_in) to a page's bytes.
+    fn copy_in_page(&mut self, page: vm::object::PageBytes<'_>) -> Result<usize, Errno>;
 }
 
 /// A [`Uio`] over a kernel buffer, for reads (`copy_out` fills it).
@@ -146,6 +151,17 @@ impl Uio for ReadBuf<'_> {
     fn copy_in(&mut self, _: &mut [u8]) -> Result<usize, Errno> {
         Err(Errno::EINVAL)
     }
+
+    fn copy_out_page(&mut self, page: vm::object::PageBytes<'_>) -> Result<usize, Errno> {
+        let n = page.len().min(self.resid());
+        page.sub(0, n).read(&mut self.buf[self.done..self.done + n]);
+        self.done += n;
+        Ok(n)
+    }
+
+    fn copy_in_page(&mut self, _: vm::object::PageBytes<'_>) -> Result<usize, Errno> {
+        Err(Errno::EINVAL)
+    }
 }
 
 /// A [`Uio`] over a kernel buffer, for writes (`copy_in` drains it).
@@ -174,6 +190,17 @@ impl Uio for WriteBuf<'_> {
     fn copy_in(&mut self, buf: &mut [u8]) -> Result<usize, Errno> {
         let n = buf.len().min(self.resid());
         buf[..n].copy_from_slice(&self.buf[self.done..self.done + n]);
+        self.done += n;
+        Ok(n)
+    }
+
+    fn copy_out_page(&mut self, _: vm::object::PageBytes<'_>) -> Result<usize, Errno> {
+        Err(Errno::EINVAL)
+    }
+
+    fn copy_in_page(&mut self, page: vm::object::PageBytes<'_>) -> Result<usize, Errno> {
+        let n = page.len().min(self.resid());
+        page.write(&self.buf[self.done..self.done + n]);
         self.done += n;
         Ok(n)
     }

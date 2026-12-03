@@ -156,28 +156,55 @@ the contract. A fifth review read what those fixes changed: three more faults in
 test-kernel check (false alarms, each closed) and two in the NMI report (it could still drop
 a last reference in two narrow cases; closed).
 
-What stays open is where an interface is unsound by Rust's rules for references. Each has a
-test that would fail if a memory error followed:
+A sixth review (2026-12-03) read the change that closed two of the three interfaces then
+open, and the new test of `panthor`'s detach: 2 defects in the change (write-back with no
+memory had come to allocate; a page-sized array on the kernel stack in the firmware
+framebuffer's copy) and 1 in the test, fixed; and it found no reference left over page memory
+that others can change. A seventh read those fixes: no memory-safety defect, and one
+regression (write-back with no memory failed where it should wait for the spare page), fixed.
+
+Closed in the types since the fifth review:
+
+| Was open | How it is closed |
+|---|---|
+| `PageOps::access` lent a `&mut [u8]` over a page that a write, or a store through a shared mapping, can change meanwhile | It hands out `vm::object::PageBytes`: an address and a length. Copies to and from it are assembly (`hal::mem::copy_shared`, or the copies to user addresses), so neither the rule for references nor the rule for racing reads applies to them. The same for the kernel's other copies of such pages (copy on write, `ptrace`, core dumps) |
+| `sendfile` lent the network stack a `&[u8]` over the file's page | It sends a copy of the bytes, taken by address. FreeBSD lends the page; the deviation and its cost are in compat-deviations.md, and the `sendfile` benchmarks are run again at the P11 exit |
+
+`tests/user/sendrace.c` still races `sendfile` with `pwrite`, stores through a shared mapping
+and `msync`, and a second file's truncation with reads, writes, mapped touches and `sendfile`
+(48 MiB sent, every byte one the file held, on both architectures and on stock FreeBSD 15.1).
+
+What stays open is a rule that the types do not carry. Each has a check:
 
 | Open | What shows it is not a memory error |
 |---|---|
-| `sendfile` and the page cache's `PageOps::access` lend a slice over a page that a write, or a store through a shared mapping, can change meanwhile | The page is held, so the slice is always mapped memory of the right size; a changed byte is a byte the file held. FreeBSD lends the page the same way. `tests/user/sendrace.c` races `sendfile` with `pwrite`, stores through a shared mapping and `msync`, and a second file's truncation with reads, writes, mapped touches and `sendfile`: 48 MiB sent, every byte one the file held, on both architectures and on stock FreeBSD 15.1 |
 | `Object::free_range`, `Evicted::free` and every other way an object frees a page rest on the rule that no page table maps it | Checked in every test kernel (`mm::mapped`): each frame has a count of the user page-table entries that map it, kept where an entry is written, replaced or removed and where an address space ends, and an object's page freed with a count is a panic. All kernel tests and user test programs pass under it on both architectures; with the unmap's clearing of the tables taken out it stops at once (`frame 0x83aa000 is freed while 1 user page-table entries map it`) |
 | A leaked `sched::Current` lends a `&'static Thread` | A policy rule (`cargo xtask check`): outside the scheduler no line names the type or hands `sched::current()` to something that keeps or leaks it. A check of the idioms, not a proof |
 
-Not done, because the Orange Pi is not to be touched: `panthor`'s detach on the board (the
-fix was read by two reviews and has no test off the board), and a new reading of the board's
+Neither is a defect: no code breaks either rule, and the list below has no open memory-safety
+item.
+
+`panthor`'s detach with a file of its render node open has a test off the board
+(`panthor_detaches_under_an_open_file`, arm64): a test bus gives the driver RAM for its two
+register windows, a cascaded interrupt domain, a clock and a power domain; the driver attaches,
+a file is opened, the device is detached, and the test checks that the ranges granted are back,
+that late requests fail, and that no byte of the window changes for them or for the close.
+With the fix taken out it fails with `panthor0 leaked grants`.
+
+Not done, because the Orange Pi is not to be touched (left for the P11 exit by the user's
+decision): the same detach on the board's real GPU, and a new reading of the board's
 `sysctl`s (the capture of 2026-11-09 is what §3 has).
 
 ### Seen before P11.5
 
 | Defect | Memory-safety bug? |
 |---|---|
-| `panthor` and `sky1_gpt0` leave a grant outstanding at shutdown; a debug kernel panics on it | No, and fixed. A grant is an owned handle (`MmioGrant`, `IoGrant`, `IrqLine`, `sys/bus/src/driver.rs`): the mapping and the claim are taken down only in the handle's own drop, so one that outlives detach keeps its mapping valid and its range claimed; detach frees only the driver's instance, to which nothing but the removed interrupt handlers pointed. Both drivers forbid `unsafe`. The cause in both was a sysctl of the device whose closure held the registers and was removed after the count: fixed in `ccb63af8` (the bus removes a device's sysctls before it counts). `panthor` had a second way: a DRM file still open at detach kept the registers through the card. Fixed in P11.5 as `sky1-dp` did it: the driver gives the register window back when it stops, and a late request gets `ENODEV`. Not yet confirmed on the board (it is lent) |
+| `panthor` and `sky1_gpt0` leave a grant outstanding at shutdown; a debug kernel panics on it | No, and fixed. A grant is an owned handle (`MmioGrant`, `IoGrant`, `IrqLine`, `sys/bus/src/driver.rs`): the mapping and the claim are taken down only in the handle's own drop, so one that outlives detach keeps its mapping valid and its range claimed; detach frees only the driver's instance, to which nothing but the removed interrupt handlers pointed. Both drivers forbid `unsafe`. The cause in both was a sysctl of the device whose closure held the registers and was removed after the count: fixed in `ccb63af8` (the bus removes a device's sysctls before it counts). `panthor` had a second way: a DRM file still open at detach kept the registers through the card. Fixed in P11.5 as `sky1-dp` did it: the driver gives the register window back when it stops, and a late request gets `ENODEV`. Tested off the board (`panthor_detaches_under_an_open_file`, which fails without the fix); not yet run on the board (it is lent) |
 | arm64 in QEMU: an external abort during a `virtio` device's reset, once | No: QEMU's. QEMU 10.1 and 10.2 can send a guest's device access to the wrong device (BUILD-AND-TEST.md §6, with the cause read from QEMU's source and a dump of one case). Looked for again on QEMU 11: none in 20 forced runs on 11.1.2 and 10 on 11.1.3 (2026-11-30, 2026-12-02), two full arm64 boot tiers, and 45 more boots on 11.1.3 for this list (2026-12-02: every device attached, no abort, no panic) |
 | arm64 in QEMU: `nvme0: attach failed: controller fatal status`, three times on one day | The failure itself: not reproduced, and seen only under QEMU 10.2 as the controller was being set up beside another PCI function, which is what that QEMU's defect produces. In the 45 boots on 11.1.3 above `nvme0` attached 45 times. What the failure did in the driver was read for this list, and that was a memory-safety defect, now fixed: an attach that failed after enabling the controller (this exit, a failed identify, no memory) returned with the controller still enabled, or disabled but not waited for, and freed the queues it had been given. Every such exit now disables the controller, waits, and turns bus mastering off before the memory goes back (`give_up`, as FreeBSD's failed attach does). The failing exits have no test: nothing here makes QEMU's controller fail its start |
 | The Orange Pi 6 Plus does not come back from a reboot, four times in about 140 | No. Also from stock FreeBSD, after the system has shut down and called the firmware (PSCI `SYSTEM_RESET`): compat-deviations, "Defects seen once and not reproduced" |
 | The X870E stayed dark after one reboot at the end of a benchmark run, once | Unknown cause, no log, not seen in the reboots since; the same record applies. Nothing shows a memory-safety bug, and nothing can: a next sighting needs the persistent log |
+| arm64: the kernel stack ran out in a read-write mount of a journaled UFS, once (2026-12-03, `ufs_disk_has_one_mount`, an interrupt taken at the mount's deepest point) | No: the guard page below every kernel stack took it as a fatal trap, and frames larger than a page probe each page on both architectures (read in the disassembly), so no frame steps over the guard. Fixed: `UfsFs::mount` and `make_writable` kept the file system and a copy of the superblock by value above the journal's start (3,456 and 3,712 bytes of a 16 KiB stack); the mount's parts are now functions of their own and the copy is on the heap (80 and 1,088 bytes) |
 | `panthor` takes two locks in an order the lock-order checker reports | No: a possible deadlock, not a memory error. Open as a driver defect |
 | The first `swaymsg output enable` after a disable fails (amd and komeda) | No: an error return |
 

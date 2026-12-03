@@ -302,7 +302,11 @@ impl Gem {
     /// # Errors
     ///
     /// `EINVAL` past the end; `ENOMEM` when no page is free.
-    pub fn with_page(&self, index: u64, f: &mut dyn FnMut(&mut [u8])) -> Result<(), Errno> {
+    pub fn with_page(
+        &self,
+        index: u64,
+        f: &mut dyn FnMut(vm::object::PageBytes<'_>),
+    ) -> Result<(), Errno> {
         if index >= self.pages() {
             return Err(Errno::EINVAL);
         }
@@ -310,6 +314,8 @@ impl Gem {
         if self.is_device() {
             return Err(Errno::EOPNOTSUPP);
         }
+        // The frame stays the page's while it is used.
+        let _io = self.object.io();
         let pfn = self
             .object
             .page_for_write(self.offset + index)

@@ -65,9 +65,9 @@ unsafe impl PageOps for Frames {
 
     fn free(&self, _pfn: Pfn) {}
 
-    fn access(&self, _pfn: Pfn, f: &mut dyn FnMut(&mut [u8])) {
+    fn access(&self, _pfn: Pfn, f: &mut dyn FnMut(crate::object::PageBytes<'_>)) {
         self.accesses.fetch_add(1, Ordering::Relaxed);
-        f(&mut [0; 4096]);
+        f(crate::object::PageBytes::over(&mut [0; 4096]));
     }
 
     fn page_ptr(&self, _pfn: Pfn) -> Option<core::ptr::NonNull<u8>> {
@@ -479,8 +479,10 @@ unsafe impl PageOps for Memory {
         assert!(self.pages.lock().unwrap().remove(&pfn.0).is_some());
     }
 
-    fn access(&self, pfn: Pfn, f: &mut dyn FnMut(&mut [u8])) {
-        f(&mut **self.pages.lock().unwrap().get_mut(&pfn.0).unwrap());
+    fn access(&self, pfn: Pfn, f: &mut dyn FnMut(crate::object::PageBytes<'_>)) {
+        f(crate::object::PageBytes::over(
+            &mut self.pages.lock().unwrap().get_mut(&pfn.0).unwrap()[..],
+        ));
     }
 
     fn page_ptr(&self, _pfn: Pfn) -> Option<core::ptr::NonNull<u8>> {
@@ -573,13 +575,15 @@ fn anonymous_pages_swap_out_and_come_back() {
     assert!(matches!(found, super::Found::Fill(..)));
     drop(found);
     let pfn = o.fill(2).unwrap();
-    o.access(pfn, &mut |p| assert!(p.iter().all(|&b| b == 0x12)));
+    o.access(pfn, &mut |p| {
+        assert!((0..p.len()).all(|i| p.byte(i) == 0x12))
+    });
     assert_eq!(mem.swap.lock().unwrap().0.len(), 3, "its slot is back");
     // A write to a swapped page reads it first, so the rest is kept.
     let pfn = o.page_for_write(1).unwrap();
     o.access(pfn, &mut |p| {
-        assert_eq!(p[100], 0x11);
-        p[0] = 7;
+        assert_eq!(p.byte(100), 0x11);
+        p.write(&[7]);
     });
     // Cutting the object gives the slots of what went past back.
     o.truncate(1);
@@ -599,7 +603,7 @@ fn a_swapped_copy_hides_the_page_below() {
     below.page_for_write(0).unwrap();
     let shadow = Object::shadow(Arc::clone(&below), 0);
     let copy = shadow.page_for_write(0).unwrap();
-    shadow.access(copy, &mut |p| p[5] = 9);
+    shadow.access(copy, &mut |p| p.sub(5, 1).write(&[9]));
     assert!(shadow.resident_page(0).is_some());
     assert_eq!(swap_out(mem, &shadow), 1);
     assert_eq!(shadow.resident(), 0);
@@ -611,5 +615,37 @@ fn a_swapped_copy_hides_the_page_below() {
     assert!(shadow.code_page(0).is_none());
     // And the copy reads back with what was written to it.
     let pfn = shadow.fill(0).unwrap();
-    shadow.access(pfn, &mut |p| assert_eq!(p[5], 9));
+    shadow.access(pfn, &mut |p| assert_eq!(p.byte(5), 9));
+}
+
+#[test]
+fn page_bytes_copy_by_address() {
+    use crate::object::PageBytes;
+    let mut page = [0u8; 64];
+    let p = PageBytes::over(&mut page);
+    assert_eq!((p.len(), p.is_empty()), (64, false));
+    p.fill(0x11);
+    p.sub(8, 4).write(b"abcd");
+    p.from(60).fill(0);
+    let mut out = [0u8; 6];
+    p.sub(7, 6).read(&mut out);
+    assert_eq!(&out, b"\x11abcd\x11");
+    assert_eq!((p.byte(8), p.byte(59), p.byte(63)), (b'a', 0x11, 0));
+    // Past the end: nothing, not a panic.
+    assert!(p.from(100).is_empty());
+    let mut v = std::vec![9u8];
+    v.reserve(4);
+    p.sub(8, 4).append_to(&mut v);
+    assert_eq!(v, b"\x09abcd");
+    let mut other = [0u8; 8];
+    crate::object::PageBytes::over(&mut other).write_from(p.sub(8, 4));
+    assert_eq!(&other, b"abcd\0\0\0\0");
+    assert_eq!(&page[8..12], b"abcd");
+}
+
+#[test]
+#[should_panic(expected = "of 64")]
+fn page_bytes_do_not_reach_past_their_end() {
+    let mut page = [0u8; 64];
+    let _ = crate::object::PageBytes::over(&mut page).sub(60, 5);
 }

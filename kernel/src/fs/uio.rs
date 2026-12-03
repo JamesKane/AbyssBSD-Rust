@@ -180,4 +180,16 @@ impl vfs::Uio for UserIo {
             uaccess::copy_in(&mut buf[from..from + n], user).map_err(|_| Errno::EFAULT)
         })
     }
+
+    fn copy_out_page(&mut self, page: vm::object::PageBytes<'_>) -> Result<usize, Errno> {
+        self.each(page.len(), |user, from, n| {
+            uaccess::copy_out_page(user, page.sub(from, n)).map_err(|_| Errno::EFAULT)
+        })
+    }
+
+    fn copy_in_page(&mut self, page: vm::object::PageBytes<'_>) -> Result<usize, Errno> {
+        self.each(page.len(), |user, from, n| {
+            uaccess::copy_in_page(page.sub(from, n), user).map_err(|_| Errno::EFAULT)
+        })
+    }
 }

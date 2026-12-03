@@ -37,7 +37,7 @@ mod tests;
 mod vblank;
 
 pub use build::{KmsBuilder, in_formats_blob};
-pub use card::{Card, Open, panic_restore, register, retire_firmware_cards};
+pub use card::{Card, Open, cards, panic_restore, register, retire_firmware_cards};
 pub use dmabuf::DmaBuf;
 pub use driver::{DriverInfo, DrmDriver, DumbLimits, IoctlCx};
 pub use sync_file::SyncFile;
@@ -140,8 +140,6 @@ pub fn page_object(
     let object = vm::object::Object::anonymous(env.pages);
     object.set_shared();
     let pfn = object.page_for_write(0).map_err(|_| Errno::ENOMEM)?;
-    object.access(pfn, &mut |page: &mut [u8]| {
-        page[..bytes.len()].copy_from_slice(bytes)
-    });
+    object.access(pfn, &mut |page| page.write(bytes));
     Ok(object)
 }

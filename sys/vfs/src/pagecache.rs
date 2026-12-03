@@ -220,7 +220,7 @@ pub fn read(
         let moved = match page {
             Some(pfn) => {
                 let mut r = Ok(0);
-                object.access(pfn, &mut |p| r = uio.copy_out(&p[within..within + n]));
+                object.access(pfn, &mut |p| r = uio.copy_out_page(p.sub(within, n)));
                 r?
             }
             None => uio.copy_out(&ZEROS[within..within + n])?,
@@ -343,7 +343,7 @@ pub fn write_fresh(
             for (k, held) in (0u64..).zip(&held[..run]) {
                 let mut r = Ok(0);
                 let moved = if let Some(pfn) = *held {
-                    object.access(pfn, &mut |p| r = uio.copy_in(p));
+                    object.access(pfn, &mut |p| r = uio.copy_in_page(p));
                     r?
                 } else {
                     // A new page takes the bytes straight, with no zeroing
@@ -397,7 +397,7 @@ pub fn write_fresh(
             (_, Some(e)) => return Err(errno(e)),
             (None, None) => return Err(Errno::ENOMEM),
         };
-        object.access(pfn, &mut |p| r = uio.copy_in(&mut p[within..within + n]));
+        object.access(pfn, &mut |p| r = uio.copy_in_page(p.sub(within, n)));
         let moved = r?;
         dirty.add(index);
         done += moved;
@@ -437,6 +437,6 @@ pub fn resize(object: &Arc<Object>, old: u64, new: u64) {
         && let Ok(Some(pfn)) = object.page_here_or_swapped(new.min(old) / PAGE)
     {
         object.forget_synced(new.min(old) / PAGE);
-        object.access(pfn, &mut |p| p[within..].fill(0));
+        object.access(pfn, &mut |p| p.from(within).fill(0));
     }
 }

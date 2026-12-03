@@ -22,14 +22,19 @@ what its `unsafe` code relies on and what the review found.
   (in `epoch.rs`, `ptrace.rs`, `thread.rs`, `console.rs`, `fixup.rs`, `time.rs`, `lock/mod.rs`)
   were then read by a third review: 5 more BUG, 3 UNSOUND, 8 COMMENT; and its fixes by a
   fourth: 4 BUG (all in test code), 3 UNSOUND, 14 COMMENT; and those by a fifth (the last
-  section): 1 BUG and 2 UNSOUND in the test-kernel check, 2 UNSOUND in the NMI report. The
-  fifth review's fixes, a few lines each, are tested and were read by the lead alone.
-- **Open after all five** (each with its reason at the finding, and the test that covers it
-  in HARDENING.md §5; none is a memory error that today's code can reach): `sendfile` and the
-  page cache's `PageOps::access` lend slices over pages that user programs or a file write can
-  change meanwhile (the race test); the rule that an object frees no page a page table maps
-  (counted and checked in test kernels); a leaked `sched::Current` (a policy rule). Each needs
-  a change of an interface across crates to close in the types.
+  section but one): 1 BUG and 2 UNSOUND in the test-kernel check, 2 UNSOUND in the NMI report.
+  The fifth review's fixes, a few lines each, are tested and were read by the lead alone.
+- **The sixth review** (the last section) read the change that closed the two interfaces left
+  open below (pages reached by address, `sendfile` sending a copy) and the test of `panthor`'s
+  detach: no reference over a page that others can change is left in the tree; 2 defects in
+  the change and 1 in the new test, fixed. A seventh read those fixes: no memory-safety
+  defect; one regression (a write-back that failed where it should wait) and a test double
+  that would deadlock, fixed.
+- **Open after all six** (none is a memory error that today's code can reach; the test that
+  covers each is in HARDENING.md §5): the rule that an object frees no page a page table maps
+  (counted and checked in test kernels); a leaked `sched::Current` (a policy rule). Closed in
+  the types since the fifth review: `PageOps::access` hands out a page's address
+  (`vm::object::PageBytes`), not a slice, and `sendfile` sends a copy of the page.
 - **What a review is not:** the reviewers read; they did not run Miri or a model checker, and
   the largest files with few sites were read around each site, not from top to bottom (each
   group's notes said which; they are kept with the session's working files, not here).
@@ -1452,6 +1457,7 @@ FILES: 48 reviewed of 48
     expected torn read, but the comment should say that user-mode writers exist and why that is
     acceptable; a raw-pointer interface would not claim exclusivity.
     - Resolution: comment corrected. Left so: `PageOps::access` and `alloc_filled` are `sys/vm`'s, and lend the page as `&mut [u8]` to closures in `sys/vm`, `sys/vfs`, `sys/drm` and the file systems (some 35 uses, 8 implementations): a raw-pointer interface is a redesign of the page cache's copy paths across those crates.
+    - Closed 2026-12-03: `PageOps::access` gives the closure a `vm::object::PageBytes` (an address and a length, copied through assembly that the language's rule on racing reads does not reach, `hal::mem::copy_shared`); `alloc_filled` keeps its slice, over a page nothing else has yet. See the sixth review.
   - COMMENT kernel/src/mm/space.rs:478: `with_current` casts `sched::address_space_at()` to
     `AddressSpace`. That is right only while every `sched::set_address_space` call passes this
     type; `set_address_space` is a safe function that takes any `Arc<dyn sched::AddressSpace>`,
@@ -2531,6 +2537,7 @@ wrote sections for the files that had none. A section below adds to the file's s
 - Findings:
   - BUG kernel/src/syscall/sendfile.rs:57: `FilePage::bytes` calls `PageRun::contiguous`, whose contract is that nothing writes the page while the slice lives, and the SAFETY comment itself says "the other half of the contract is not met". Path: a program calls `sendfile` on a file while it (or another process) writes the file (`PageOps::access` writes the same page) or stores through a shared mapping of it; the network stack reads the page through the `&[u8]` (copy to the driver, checksum) while the page changes: a data race on a shared slice, and a TCP checksum computed over bytes that differ from those then sent. The record lists this file as "Findings: none". The fix is the one the comment names: `mbuf::Pages` lends the bytes by address (pointer and length, read with `ptr::copy_nonoverlapping`/volatile reads, as `PageRun::to_vec` and `DmaBuf` do) and the readers of an external mbuf's bytes go by address; until then it should be in the record as an open item, not only in a comment.
     - Resolution: open, and not a memory error: the page is held for as long as the network stack has it, so the slice is always over mapped memory of the right size; what can happen is that a write to the file changes bytes the stack is reading (a packet with a checksum over other bytes than were sent, which TCP sends again). FreeBSD's `sendfile` lends the page the same way. In Rust's terms a shared slice over memory that is written is not allowed; closing it means `mbuf::Pages` lending by address and every reader of an mbuf's bytes copying through pointers.
+    - Closed 2026-12-03, the other way: `sendfile` gives the mbuf a copy of the bytes it sends (taken by address, `PageRun::try_to_vec`), and `PageRun::contiguous` is gone. A deviation from FreeBSD's lending, recorded in compat-deviations.md; the `sendfile` benchmarks are measured again at the P11 exit.
 
 ### kernel/src/tests.rs
 - Changed sites: 13
@@ -3305,3 +3312,113 @@ that is not a defect of the kernel.
     main part is not vacuous: `sent == got == ROUNDS * SIZE`, every byte checked against the
     stream offset, the file checked after. `in_touch` is `volatile sig_atomic_t` and the
     jump restores the mask.
+
+## The sixth review: pages by address, `sendfile`'s copy, and the test of `panthor`'s detach
+
+After the fifth review two interfaces were still unsound by the rules for references, and
+`panthor`'s fix for a detach under an open file had no test. The lead changed all three on
+2026-12-03 (`vm::object::PageBytes` in place of `&mut [u8]` in `PageOps::access`,
+`Object::access`, `vfs::Uio` and the buffer objects' `with_page`; `sendfile` sending a copy;
+`panthor_detaches_under_an_open_file` on a test bus), and a sixth review agent, which had
+written none of it, read the working tree (`git diff 25c67a58`). Nothing was built or run by
+it.
+
+Its verdict on the aim: no place is left that forms `&[u8]`, `&mut [u8]` or `&T` over page
+memory that a user mapping, a `write` on another CPU, or truncation can change. The three
+there were (the slice in `KernelPages::access`, the one handed to `Pager::write_back`, and
+`sendfile`'s `PageRun::contiguous`) are gone, and the copies go by address. Its list of every
+other slice over memory that programs can map (the fresh page in `alloc_filled`, the shared
+page before any mapping, `devstat`'s atomics, the early framebuffer, the mbuf's `FilePage`,
+the pagers' buffers, the buffer cache) classes each as exclusive where the slice is made.
+
+- BUG sys/vm/src/object.rs `Object::write_run`: the fallback for no memory (one page at a
+  time) had come to allocate, for the copy it gives the pager, and `Vec::reserve` aborts where
+  it cannot: a `sync` under memory pressure would panic instead of writing the page.
+  - Resolution: fixed. One page is kept back (`SparePage`, as FreeBSD keeps buffers for its
+    pageout); with no memory the run goes through it a page at a time, after whoever has it
+    (the seventh review's finding: at first a second writer got an error instead). `PageBytes::append_to` no longer
+    allocates (its caller reserves), and the two page-to-page copies after a lost race go
+    through a 256-byte buffer, one `access` at a time (`copy_page`).
+- BUG drivers/gpu/firmware/gop-kms/src/lib.rs `GemPixels::chunk`: a 4,096-byte array on a
+  16 KiB kernel stack, filled with a whole page for every piece of every line copied.
+  - Resolution: fixed. `Pixels::chunk` is told how many bytes are wanted and copies only
+    those, 512 at a time.
+- UNSOUND kernel/src/syscall/sendfile.rs: the copy of the page was a whole page whatever was
+  sent, and its allocation could not fail (a panic where the code around it gives `ENOBUFS`).
+  - Resolution: fixed. Only the bytes sent are copied, and no memory is `ENOBUFS`.
+- UNSOUND every plain `ptr::copy` over a page that a program may be writing
+  (`PageBytes`, `PageRun::to_vec`, `KernelPages::alloc_copy`, `peek`, `poke`, `debug_rw`):
+  with no reference there is no aliasing violation left, but the language also calls a plain
+  read that races a write undefined, whatever the machine does.
+  - Resolution: fixed. Those copies and fills are `hal::mem::copy_shared` and `fill_shared`:
+    assembly (`REP MOVSB` and `REP STOSB`; on arm64 a call, from assembly, of the kernel's
+    own `memcpy` and `memset`, whose loads and stores are assembly), whose reads and writes
+    of memory are the machine's, as the copies to and from user addresses already were.
+- UNSOUND sys/drm/src/gem.rs `with_page`, kernel/src/fs/shm.rs `deallocate`: a frame looked up
+  and then used without the object's count of transfers held, so that a page-out between the
+  two could free it (older than this change; needs a preemption of the length of a swap
+  write).
+  - Resolution: fixed: both hold `Object::io()` from before the lookup.
+- BUG kernel/src/tests.rs `panthor_detaches_under_an_open_file`: the bus and its devices
+  stayed in the tree with their RAM freed (and its two test model numbers were another
+  test's: on arm64 that test attached the driver to freed pages, which is how it was seen);
+  two of its three mask assertions could not fail; "no register is touched" looked at one
+  register.
+  - Resolution: fixed. Own model numbers; the bus is deleted from the tree before the RAM is
+    freed; the ranges granted are counted before and after; the whole window is compared
+    after the late requests and the close. That the driver's mapping and the test's are of
+    different kinds, which only an emulator keeps in step, is said in the test.
+- COMMENT sys/vm/src/object.rs `PageBytes::new`: its contract did not ask that no reference
+  to the bytes be live, which `read` relies on. kernel/src/uaccess.rs `copy_in_raw`: its
+  contract was stricter than its new caller keeps. `read_for_swap` took a short buffer
+  silently. The module text of `sendfile.rs` still described lending.
+  - Resolution: corrected, each.
+- Checked and found correct: `sub`'s bounds (no overflow, zero lengths, one past the end);
+  `over` (the buffer stays borrowed); the handle cannot leave the closure (the closure's type
+  is general over its lifetime) and is neither `Send` nor `Sync`; every new `unsafe` block
+  has its comment; the `Uio` implementations move and count what the slice versions did,
+  with the same result on a fault part-way; read and write directions in the page cache, UFS
+  and shared memory.
+
+### The seventh review: the sixth review's fixes
+
+A seventh review agent read what was written after the sixth review (`hal::mem::copy_shared`
+and `fill_shared`, `SparePage` and `write_run`, the page-to-page copies, `sendfile`'s partial
+copy, `Pixels::chunk`, the transfer counts in `with_page` and `deallocate`, the split of
+`UfsFs::mount`, the test), on 2026-12-03, read-only. No memory-safety defect. Its fixes (the
+wait for the spare page, `copy_page`, the call of the kernel's `memcpy` on arm64, the texts)
+are a few lines each, are tested on both architectures, and were read by the lead alone.
+
+- BUG sys/vm/src/object.rs `write_run`: with no memory and the spare page in another
+  writer's hands, the run failed (`fsync` and `msync` gave `EIO` for what is not an I/O
+  error), where before the change nothing in that path could fail for want of memory.
+  - Resolution: fixed. The writer waits for the page (`SparePage::take` sleeps on a wait
+    queue). Only a write that is itself part of a write through the page (a pager whose write
+    comes back to `sync`, on the same thread) fails, with its run left dirty: it cannot wait
+    for itself.
+- BUG sys/vm/src/object.rs `page_filled`, `insert_filled_run`: the lost-race copy called
+  `PageOps::access` inside `PageOps::access`. The kernel's takes no lock; the five test
+  doubles hold a mutex around the closure and would deadlock (no test reaches it today).
+  - Resolution: fixed (`copy_page`: one `access` ends before the next begins).
+- COMMENT arch/hal/src/lib.rs: the contract forbade any live reference to the destination,
+  which callers that copy into a `&mut [u8]` do not keep (soundly); the rule on overlap was
+  not under `# Safety`.
+  - Resolution: corrected: the one reference allowed is the one the pointer was made from,
+    and the ranges do not overlap or the destination is the lower.
+- COMMENT arm64's first `copy_shared` moved 16 bytes a turn where the kernel's `memcpy`
+  moves 64: a cost on every copy-on-write fault.
+  - Resolution: on the kernel's target it calls that `memcpy` (and `memset`) from assembly.
+- COMMENT kernel/src/fs/ufs.rs `make_writable`: `Box::new(x.clone())` need not keep the copy
+  off the stack.
+  - Resolution: measured in the built test kernel: the frame is 1,088 bytes (it was 3,712).
+- COMMENT the test: its count of granted ranges is the whole tree's (a hot-plug during the
+  test would fail it); the late `VM_CREATE` shows something only with the scan of the window
+  after it; the statics kept the freed addresses.
+  - Resolution: the statics are cleared; the rest stands as said in the test.
+- Checked and found correct: the assembly's operands, clobbers, flags and lengths (0, 1 to
+  15, 16, and on) on both architectures; `SparePage` (one holder, its `&mut` tied to the
+  holder); every `append_to` caller reserves; `read_for_swap`'s callers pass one page;
+  argument order in each changed copy; `sendfile`'s slice (bytes, clipped, both holds
+  dropped, the same bytes sent); `copy_region`'s loop; nothing waits for an object's
+  transfer count, so holding it cannot stall; the mount's order of operations and error
+  paths are as before; nothing reaches the test's RAM after it is freed.

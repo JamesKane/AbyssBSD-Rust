@@ -114,9 +114,11 @@ unsafe impl vm::object::PageOps for HeapPages {
         );
     }
 
-    fn access(&self, pfn: vm::Pfn, f: &mut dyn FnMut(&mut [u8])) {
+    fn access(&self, pfn: vm::Pfn, f: &mut dyn FnMut(vm::object::PageBytes<'_>)) {
         let mut pages = self.pages.lock().unwrap();
-        f(&mut pages.get_mut(&pfn.0).expect("freed page")[..]);
+        f(vm::object::PageBytes::over(
+            &mut pages.get_mut(&pfn.0).expect("freed page")[..],
+        ));
     }
 }
 

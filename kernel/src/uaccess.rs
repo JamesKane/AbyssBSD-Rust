@@ -118,8 +118,9 @@ pub(crate) fn copy_in(dst: &mut [u8], src: u64) -> Result<(), Fault> {
 ///
 /// # Safety
 ///
-/// `dst` is writable for `len` bytes, and nothing else uses them
-/// meanwhile.
+/// `dst` is writable for `len` bytes, and no Rust reference to them is
+/// live meanwhile (the copy is assembly: bytes that a program changes
+/// through its own mapping of them are the machine's business).
 #[inline]
 unsafe fn copy_in_raw(dst: *mut u8, len: usize, src: u64) -> Result<(), Fault> {
     if !in_user(src, len) {
@@ -138,6 +139,24 @@ pub(crate) fn copy_out(dst: u64, src: &[u8]) -> Result<(), Fault> {
     // SAFETY: `src` is readable for its length, and the user range was
     // checked above.
     unsafe { arch::user::copy_to_user(dst, src.as_ptr(), src.len()) }.map_err(|_| Fault)
+}
+
+/// Copies a page's bytes (which may be changing: no slice of them is
+/// made) to user address `dst`.
+pub(crate) fn copy_out_page(dst: u64, src: vm::object::PageBytes<'_>) -> Result<(), Fault> {
+    if !in_user(dst, src.len()) {
+        return Err(Fault);
+    }
+    // SAFETY: `src` is readable for its length (its type), and the user
+    // range was checked above.
+    unsafe { arch::user::copy_to_user(dst, src.as_ptr(), src.len()) }.map_err(|_| Fault)
+}
+
+/// Fills a page's bytes from user address `src`.
+pub(crate) fn copy_in_page(dst: vm::object::PageBytes<'_>, src: u64) -> Result<(), Fault> {
+    // SAFETY: `dst` is writable for its length (its type); others may
+    // read or write the page meanwhile, as they may any page of a file.
+    unsafe { copy_in_raw(dst.as_ptr(), dst.len(), src) }
 }
 
 /// Why [`copy_in_str`] failed.

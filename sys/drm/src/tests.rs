@@ -65,13 +65,15 @@ unsafe impl vm::object::PageOps for HeapPages {
     fn uncache(&self, _pfn: vm::Pfn) {
         UNCACHED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     }
-    fn access(&self, pfn: vm::Pfn, f: &mut dyn FnMut(&mut [u8])) {
-        f(&mut self
-            .pages
-            .lock()
-            .unwrap()
-            .get_mut(&pfn.0)
-            .expect("freed page")[..]);
+    fn access(&self, pfn: vm::Pfn, f: &mut dyn FnMut(vm::object::PageBytes<'_>)) {
+        f(vm::object::PageBytes::over(
+            &mut self
+                .pages
+                .lock()
+                .unwrap()
+                .get_mut(&pfn.0)
+                .expect("freed page")[..],
+        ));
     }
 }
 
@@ -510,8 +512,9 @@ fn dumb_buffers_have_handles_offsets_and_mappings() {
 
     // The kernel can fill it through the handle.
     let gem = f.gem(handle).unwrap();
-    gem.with_page(1, &mut |p| p[0] = 0xab).unwrap();
-    gem.with_page(1, &mut |p| assert_eq!(p[0], 0xab)).unwrap();
+    gem.with_page(1, &mut |p| p.write(&[0xab])).unwrap();
+    gem.with_page(1, &mut |p| assert_eq!(first(p, 1), [0xab]))
+        .unwrap();
     assert_eq!(gem.with_page(gem.pages(), &mut |_| {}), Err(Errno::EINVAL));
 
     // A second buffer gets the next handle and a later offset.
@@ -1883,7 +1886,7 @@ fn a_buffer_crosses_to_another_file_through_a_descriptor() {
     let handle = dumb(&a, 64, 64);
     a.gem(handle)
         .unwrap()
-        .with_page(0, &mut |p| p[..4].copy_from_slice(b"abcd"))
+        .with_page(0, &mut |p| p.write(b"abcd"))
         .unwrap();
 
     let got = prime(
@@ -1908,7 +1911,7 @@ fn a_buffer_crosses_to_another_file_through_a_descriptor() {
     assert_ne!(there.handle, 0);
     let g = b.gem(there.handle).unwrap();
     assert!(Arc::ptr_eq(&g, &a.gem(handle).unwrap()));
-    g.with_page(0, &mut |p| assert_eq!(&p[..4], b"abcd"))
+    g.with_page(0, &mut |p| assert_eq!(first(p, 4), b"abcd"))
         .unwrap();
     // Importing twice does not make a second handle.
     assert_eq!(
@@ -1922,7 +1925,7 @@ fn a_buffer_crosses_to_another_file_through_a_descriptor() {
     let mut close = handle.to_ne_bytes().to_vec();
     close.resize(8, 0);
     call(&a, DRM_IOCTL_GEM_CLOSE, &mut close).unwrap();
-    g.with_page(0, &mut |p| assert_eq!(&p[..4], b"abcd"))
+    g.with_page(0, &mut |p| assert_eq!(first(p, 4), b"abcd"))
         .unwrap();
     c.unregister(&s());
 }
@@ -2159,7 +2162,7 @@ fn a_write_combined_buffer_is_mapped_write_combined_and_its_pages_are_uncached_w
     assert_eq!(object.memattr(), vm::object::MemAttr::WriteCombining);
     // The page is made when first reached, and gets the cache treatment.
     let before = UNCACHED.load(core::sync::atomic::Ordering::Relaxed);
-    gem.with_page(0, &mut |p| p[0] = 1).unwrap();
+    gem.with_page(0, &mut |p| p.write(&[1])).unwrap();
     assert!(UNCACHED.load(core::sync::atomic::Ordering::Relaxed) > before);
     c.unregister(&s());
 }
@@ -3429,4 +3432,11 @@ fn a_wait_tells_the_fences_its_deadline_once() {
     assert_eq!(gate.deadline.lock().unwrap().len(), 1);
     assert_eq!(wait(16, 0, 40), Err(Errno::EINVAL));
     assert_eq!(wait(8, 0, 32), Err(Errno::EINVAL));
+}
+
+/// The first `n` bytes of a page.
+fn first(p: vm::object::PageBytes<'_>, n: usize) -> Vec<u8> {
+    let mut v = std::vec![0; n];
+    p.sub(0, n).read(&mut v);
+    v
 }

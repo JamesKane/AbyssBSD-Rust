@@ -1078,4 +1078,153 @@ pub mod mem {
             core::ptr::write_bytes(p, 0, len);
         }
     }
+
+    /// Copies `len` bytes from `src` to `dst`, where either may be memory that something
+    /// else is changing meanwhile: a page that a program has mapped and
+    /// writes from another processor. Each byte arrives as some value the
+    /// source held during the copy.
+    ///
+    /// It is assembly, not `ptr::copy`, because the language calls a
+    /// plain read that races a write undefined, whatever the machine
+    /// does; what a block of assembly reads and writes is the machine's
+    /// business, and the machine defines this.
+    ///
+    /// # Safety
+    ///
+    /// `src` is mapped and readable and `dst` mapped and writable for
+    /// `len` bytes, of ordinary memory (not device registers). The only
+    /// Rust reference to `dst`'s bytes that may be live is one that `dst`
+    /// was made from (a reference to `src`'s may be: they are only
+    /// read). The ranges do not overlap, or `dst` is the lower: the copy
+    /// ascends (otherwise the result is unspecified bytes, though no
+    /// more than that).
+    #[inline]
+    pub unsafe fn copy_shared(src: *const u8, dst: *mut u8, len: usize) {
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: `REP MOVSB` over the caller's ranges, ascending (the
+        // direction flag is clear in Rust code, by the ABI).
+        unsafe {
+            core::arch::asm!(
+                "rep movsb",
+                inout("rcx") len => _,
+                inout("rsi") src => _,
+                inout("rdi") dst => _,
+                options(nostack, preserves_flags)
+            );
+        }
+        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        // SAFETY: the kernel's own `memcpy` (`arch-aarch64-mem`), whose
+        // every load and store is assembly too, 64 bytes at a time and
+        // ascending, called from assembly so that the compiler sees a
+        // call it knows nothing of and not a copy; the caller's ranges.
+        // A C call: the registers it may change are declared.
+        unsafe {
+            core::arch::asm!(
+                "bl memcpy",
+                inout("x0") dst => _,
+                inout("x1") src => _,
+                inout("x2") len => _,
+                clobber_abi("C"),
+            );
+        }
+        #[cfg(all(target_arch = "aarch64", not(target_os = "none")))]
+        // SAFETY: loads from the caller's source range and stores to its
+        // destination range, 16 bytes and then one byte at a time,
+        // ascending; unaligned accesses are allowed in programs and in
+        // the loader.
+        unsafe {
+            core::arch::asm!(
+                "2:",
+                "cmp {n}, #16",
+                "b.lo 3f",
+                "ldp {a}, {b}, [{s}], #16",
+                "stp {a}, {b}, [{d}], #16",
+                "sub {n}, {n}, #16",
+                "b 2b",
+                "3:",
+                "cbz {n}, 4f",
+                "ldrb {a:w}, [{s}], #1",
+                "strb {a:w}, [{d}], #1",
+                "sub {n}, {n}, #1",
+                "b 3b",
+                "4:",
+                n = inout(reg) len => _,
+                s = inout(reg) src => _,
+                d = inout(reg) dst => _,
+                a = out(reg) _,
+                b = out(reg) _,
+                options(nostack)
+            );
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        // SAFETY: the caller's ranges. An architecture without its own
+        // copy here has the language's, and its caveat.
+        unsafe {
+            core::ptr::copy(src, dst, len);
+        }
+    }
+
+    /// Sets the `len` bytes at `dst` to `byte`, where they may be memory
+    /// that something else reads or writes meanwhile (see
+    /// [`copy_shared`]).
+    ///
+    /// # Safety
+    ///
+    /// `dst` is mapped and writable for `len` bytes of ordinary memory,
+    /// and the only Rust reference to them that may be live is one that
+    /// `dst` was made from.
+    #[inline]
+    pub unsafe fn fill_shared(dst: *mut u8, byte: u8, len: usize) {
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: `REP STOSB` over the caller's range, ascending.
+        unsafe {
+            core::arch::asm!(
+                "rep stosb",
+                inout("rcx") len => _,
+                inout("rdi") dst => _,
+                in("al") byte,
+                options(nostack, preserves_flags)
+            );
+        }
+        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        // SAFETY: the kernel's own `memset`, as `copy_shared` calls its
+        // `memcpy`; the caller's range.
+        unsafe {
+            core::arch::asm!(
+                "bl memset",
+                inout("x0") dst => _,
+                inout("x1") u64::from(byte) => _,
+                inout("x2") len => _,
+                clobber_abi("C"),
+            );
+        }
+        #[cfg(all(target_arch = "aarch64", not(target_os = "none")))]
+        // SAFETY: stores to the caller's range, 16 bytes and then one
+        // byte at a time, ascending.
+        unsafe {
+            core::arch::asm!(
+                "2:",
+                "cmp {n}, #16",
+                "b.lo 3f",
+                "stp {v}, {v}, [{d}], #16",
+                "sub {n}, {n}, #16",
+                "b 2b",
+                "3:",
+                "cbz {n}, 4f",
+                "strb {v:w}, [{d}], #1",
+                "sub {n}, {n}, #1",
+                "b 3b",
+                "4:",
+                n = inout(reg) len => _,
+                d = inout(reg) dst => _,
+                v = in(reg) u64::from(byte) * 0x0101_0101_0101_0101,
+                options(nostack)
+            );
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        // SAFETY: the caller's range (see `copy_shared`).
+        unsafe {
+            core::ptr::write_bytes(dst, byte, len);
+        }
+    }
 }

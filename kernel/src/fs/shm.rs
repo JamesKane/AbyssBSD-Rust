@@ -95,6 +95,19 @@ impl Uio for Limited<'_> {
         self.left -= moved;
         Ok(moved)
     }
+    fn copy_out_page(&mut self, page: vm::object::PageBytes<'_>) -> Result<usize, Errno> {
+        let n = page.len().min(self.left);
+        let moved = self.inner.copy_out_page(page.sub(0, n))?;
+        self.left -= moved;
+        Ok(moved)
+    }
+
+    fn copy_in_page(&mut self, page: vm::object::PageBytes<'_>) -> Result<usize, Errno> {
+        let n = page.len().min(self.left);
+        let moved = self.inner.copy_in_page(page.sub(0, n))?;
+        self.left -= moved;
+        Ok(moved)
+    }
 }
 
 /// Whether `cred` may open an object owned by `uid`/`gid` with `mode` for
@@ -349,8 +362,11 @@ impl Shm {
         let end = offset.saturating_add(len).min(st.size);
         // Zeros part of page `index`, `[from, to)` within it.
         let zero = |index: u64, from: usize, to: usize| {
+            // The frame stays the page's while it is zeroed.
+            let _io = self.object.io();
             if let Ok(Some(pfn)) = self.object.page_here_or_swapped(index) {
-                self.object.access(pfn, &mut |p| p[from..to].fill(0));
+                self.object
+                    .access(pfn, &mut |p| p.sub(from, to - from).fill(0));
             }
         };
         let page = PAGE_SIZE;

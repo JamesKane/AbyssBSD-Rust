@@ -41,6 +41,157 @@ use sync::PreemptLock;
 
 use crate::Pfn;
 
+/// The bytes of a page (or part of one) that others may be changing at
+/// the same time: a program through a mapping of the page, a write to
+/// the file. They are reached by address alone. No `&[u8]` or `&mut [u8]`
+/// to them is ever made, since neither would be true; every method copies
+/// through the pointer, and bytes that change during a copy arrive old or
+/// new.
+#[derive(Clone, Copy)]
+pub struct PageBytes<'a> {
+    ptr: core::ptr::NonNull<u8>,
+    len: usize,
+    _page: core::marker::PhantomData<&'a ()>,
+}
+
+impl core::fmt::Debug for PageBytes<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "PageBytes({} bytes)", self.len)
+    }
+}
+
+impl<'a> PageBytes<'a> {
+    /// The `len` bytes at `ptr`.
+    ///
+    /// # Safety
+    ///
+    /// They are mapped, readable and writable memory for `'a` (a page
+    /// that stays allocated), and no Rust reference to them is live in
+    /// `'a`. Nothing else is asked about who reads or writes them: a
+    /// program may, through its mapping, and so may another holder of
+    /// such a value.
+    #[must_use]
+    pub unsafe fn new(ptr: core::ptr::NonNull<u8>, len: usize) -> Self {
+        Self {
+            ptr,
+            len,
+            _page: core::marker::PhantomData,
+        }
+    }
+
+    /// A buffer of the caller's own, as a page's bytes.
+    #[must_use]
+    pub fn over(buf: &'a mut [u8]) -> Self {
+        Self {
+            len: buf.len(),
+            ptr: core::ptr::NonNull::from(buf).cast(),
+            _page: core::marker::PhantomData,
+        }
+    }
+
+    /// How many bytes.
+    #[must_use]
+    pub fn len(self) -> usize {
+        self.len
+    }
+
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+
+    /// Where they are, for a copy to or from user memory.
+    #[must_use]
+    pub fn as_ptr(self) -> *mut u8 {
+        self.ptr.as_ptr()
+    }
+
+    /// The `n` bytes from `off` on. Panics if they are not within these.
+    #[must_use]
+    pub fn sub(self, off: usize, n: usize) -> Self {
+        assert!(
+            off <= self.len && n <= self.len - off,
+            "{off}+{n} of {}",
+            self.len
+        );
+        Self {
+            // SAFETY: within the bytes, by the check.
+            ptr: unsafe { self.ptr.add(off) },
+            len: n,
+            _page: core::marker::PhantomData,
+        }
+    }
+
+    /// The bytes from `off` to the end (none if `off` is past it).
+    #[must_use]
+    pub fn from(self, off: usize) -> Self {
+        let off = off.min(self.len);
+        self.sub(off, self.len - off)
+    }
+
+    /// Fills `dst` from the first `dst.len()` bytes. Panics if there are
+    /// fewer.
+    pub fn read(self, dst: &mut [u8]) {
+        assert!(dst.len() <= self.len, "{} of {}", dst.len(), self.len);
+        // SAFETY: `dst.len()` readable bytes (the type), which may be
+        // changing: hence the copy that allows it. `dst` is an exclusive
+        // slice, which these bytes are never in (`new`'s contract), and
+        // it is written through its own pointer.
+        unsafe { hal::mem::copy_shared(self.ptr.as_ptr(), dst.as_mut_ptr(), dst.len()) };
+    }
+
+    /// Copies `src` over the first `src.len()` bytes. Panics if there are
+    /// fewer.
+    pub fn write(self, src: &[u8]) {
+        assert!(src.len() <= self.len, "{} of {}", src.len(), self.len);
+        // SAFETY: `src.len()` writable bytes (the type), in no reference
+        // (`new`'s contract, so `src` is other memory), which others may
+        // be reading or writing: hence the copy that allows it.
+        unsafe { hal::mem::copy_shared(src.as_ptr(), self.ptr.as_ptr(), src.len()) };
+    }
+
+    /// Copies `src`'s bytes over the first `src.len()` bytes, ascending
+    /// (so `src` may be these bytes or lie above their start; from below,
+    /// overlapping, the result is a smear, not an error). Panics if there
+    /// are fewer.
+    pub fn write_from(self, src: PageBytes<'_>) {
+        assert!(src.len <= self.len, "{} of {}", src.len, self.len);
+        // SAFETY: `src.len` readable bytes there and as many writable
+        // here (the type), none in a reference; if they are the same
+        // page the copy is of it onto itself, ascending.
+        unsafe { hal::mem::copy_shared(src.ptr.as_ptr(), self.ptr.as_ptr(), src.len) };
+    }
+
+    /// The byte at `at`. Panics if there is none.
+    #[must_use]
+    pub fn byte(self, at: usize) -> u8 {
+        let mut b = [0];
+        self.sub(at, 1).read(&mut b);
+        b[0]
+    }
+
+    /// Sets every byte to `byte`.
+    pub fn fill(self, byte: u8) {
+        // SAFETY: `len` writable bytes (the type), in no reference.
+        unsafe { hal::mem::fill_shared(self.ptr.as_ptr(), byte, self.len) };
+    }
+
+    /// Appends a copy of the bytes to `out`, which has room for them
+    /// (its caller reserved it: nothing is allocated here). Panics if it
+    /// has not.
+    pub fn append_to(self, out: &mut Vec<u8>) {
+        assert!(out.capacity() - out.len() >= self.len, "no room reserved");
+        // SAFETY: `len` readable bytes (the type), which may be changing,
+        // into the vector's own spare room, checked above; the length
+        // grows only after the bytes are written.
+        unsafe {
+            hal::mem::copy_shared(self.ptr.as_ptr(), out.as_mut_ptr().add(out.len()), self.len);
+            out.set_len(out.len() + self.len);
+        }
+    }
+}
+
 /// What objects need from the physical allocator.
 ///
 /// # Safety
@@ -73,7 +224,7 @@ pub unsafe trait PageOps: Sync {
     /// writing over it later. Nothing where the caches are not an issue.
     fn uncache(&self, _pfn: Pfn) {}
     /// Calls `f` with page `pfn`'s contents.
-    fn access(&self, pfn: Pfn, f: &mut dyn FnMut(&mut [u8]));
+    fn access(&self, pfn: Pfn, f: &mut dyn FnMut(PageBytes<'_>));
     /// Where page `pfn`'s bytes lie for as long as it is allocated (a
     /// direct map), so a device can take them without a copy; `None` if
     /// pages have no such fixed place. What it returns is under the
@@ -599,9 +750,8 @@ pub fn swap_out_done(page: &Evicted, slot: Option<u64>) -> bool {
 
 /// Reads the bytes of `page` for the swap device.
 pub fn read_for_swap(page: &Evicted, out: &mut [u8]) {
-    page.object
-        .pages_ops
-        .access(page.pfn, &mut |p| out.copy_from_slice(p));
+    assert_eq!(out.len(), PAGE_BYTES, "a page for the swap device");
+    page.object.pages_ops.access(page.pfn, &mut |p| p.read(out));
 }
 
 /// A swap slot for a page, or `None` when swap is full.
@@ -780,6 +930,58 @@ struct Device {
     attr: MemAttr,
 }
 
+/// One page of the kernel's own, for writing a page out when there is no
+/// memory for a copy of it (as FreeBSD keeps buffers back for its
+/// pageout, and a writer sleeps for one): one thread at a time has it,
+/// and the others wait.
+struct SparePage(());
+
+struct Spare(core::cell::UnsafeCell<[u8; PAGE_BYTES]>);
+
+// SAFETY: the array is reached only through a `SparePage`, of which
+// `SPARE_HOLDER` allows one at a time.
+unsafe impl Sync for Spare {}
+
+static SPARE: Spare = Spare(core::cell::UnsafeCell::new([0; PAGE_BYTES]));
+/// The thread that has the page.
+static SPARE_HOLDER: sync::SpinLock<Option<sched::Tid>> = sync::SpinLock::new(None);
+static SPARE_FREE: sched::WaitQueue = sched::WaitQueue::new();
+
+impl SparePage {
+    /// The page, once no other thread has it. `None` only if this thread
+    /// has it already: a pager's write that came back to write pages of
+    /// its own (it cannot wait for itself).
+    fn take(s: &sched::Sleepable) -> Option<Self> {
+        let me = sched::current().tid();
+        let mut mine = false;
+        SPARE_FREE.wait_until(s, || {
+            let mut holder = SPARE_HOLDER.lock();
+            match *holder {
+                None => {
+                    *holder = Some(me);
+                    mine = true;
+                    true
+                }
+                Some(t) => t == me,
+            }
+        });
+        mine.then_some(Self(()))
+    }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        // SAFETY: this value is the one holder of the page (`take`), and
+        // the slice borrows it exclusively.
+        unsafe { &mut *SPARE.0.get() }
+    }
+}
+
+impl Drop for SparePage {
+    fn drop(&mut self) {
+        *SPARE_HOLDER.lock() = None;
+        SPARE_FREE.wake_all();
+    }
+}
+
 /// A transfer through an object's pages: its frames stay put until the
 /// guard goes.
 #[derive(Debug)]
@@ -831,54 +1033,41 @@ impl PageRun {
         }
     }
 
-    /// The bytes, if they lie in one range (a run within one page).
-    ///
-    /// # Safety
-    /// The run does not own the page alone: nothing may write the page
-    /// while the slice lives (no user mapping of it, no `write` through
-    /// the object, no device reading into it). A caller that cannot know
-    /// takes the ranges by address, as [`DmaBuf`] lends them, or a copy
-    /// ([`Self::to_vec`]).
-    ///
-    /// [`DmaBuf`]: crate::dma::DmaBuf
-    #[must_use]
-    pub unsafe fn contiguous(&self) -> Option<&[u8]> {
-        match self.ranges.as_slice() {
-            // SAFETY: `n` bytes of a page the run holds (see the type),
-            // never written through it; nothing else writes the page
-            // while the slice lives, by this function's contract.
-            &[(p, n)] => Some(unsafe { core::slice::from_raw_parts(p.as_ptr(), n) }),
-            _ => None,
-        }
-    }
-
     /// The bytes, copied. A page that is written during the copy (the run
     /// does not own it alone) gives old or new bytes; no reference to the
     /// pages is made.
     #[must_use]
     pub fn to_vec(&self) -> Vec<u8> {
+        self.try_to_vec().expect("memory for a copy of pages")
+    }
+
+    /// [`Self::to_vec`], or `None` with no memory for the copy.
+    #[must_use]
+    pub fn try_to_vec(&self) -> Option<Vec<u8>> {
         copy_ranges(&self.ranges, self.len())
     }
 }
 
 /// The `len` bytes of `ranges`, copied through their addresses, with no
 /// reference to memory that the caller may not own alone.
-fn copy_ranges(ranges: &[(core::ptr::NonNull<u8>, usize)], len: usize) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::with_capacity(len);
+fn copy_ranges(ranges: &[(core::ptr::NonNull<u8>, usize)], len: usize) -> Option<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
+    out.try_reserve_exact(len).ok()?;
     let mut done = 0;
     for &(p, n) in ranges {
         assert!(n <= len - done, "ranges longer than their sum");
         // SAFETY: `n` readable bytes of a page the lender of `ranges`
         // holds (see `PageRun` and `FreshSlice`), copied into the spare
         // capacity of `out`, which has room for `n` more by the check
-        // above and is a different allocation.
-        unsafe { core::ptr::copy_nonoverlapping(p.as_ptr(), out.as_mut_ptr().add(done), n) };
+        // above and is a different allocation. The page may be changing:
+        // hence the copy that allows it.
+        unsafe { hal::mem::copy_shared(p.as_ptr(), out.as_mut_ptr().add(done), n) };
         done += n;
     }
     // SAFETY: the first `done` bytes were written just above, and `done`
     // is at most the capacity.
     unsafe { out.set_len(done) };
-    out
+    Some(out)
 }
 
 impl core::fmt::Debug for PageRun {
@@ -1003,8 +1192,9 @@ impl FreshPages {
     pub fn zero(&self, from: usize, len: usize) {
         for (p, n) in slice_ranges(&self.ranges, from, len) {
             // SAFETY: `n` bytes of a page this value holds (see the type),
-            // which no transfer writes now.
-            unsafe { core::ptr::write_bytes(p.as_ptr(), 0, n) };
+            // which no transfer writes now; a program that has it mapped
+            // may, hence the fill that allows it.
+            unsafe { hal::mem::fill_shared(p.as_ptr(), 0, n) };
         }
     }
 
@@ -1046,7 +1236,7 @@ impl FreshSlice {
     }
 
     fn to_vec(&self) -> Vec<u8> {
-        copy_ranges(&self.ranges, self.len())
+        copy_ranges(&self.ranges, self.len()).expect("memory for a copy of pages")
     }
 }
 
@@ -1133,7 +1323,7 @@ impl IoBuf {
             // SAFETY: a `DmaBuf`'s range is `n` bytes, valid while `self`
             // is, and its to fill: `&mut self` is the one use of it, as a
             // device's write by DMA would be.
-            unsafe { core::ptr::copy_nonoverlapping(src[done..done + n].as_ptr(), p, n) };
+            unsafe { hal::mem::copy_shared(src[done..done + n].as_ptr(), p, n) };
             done += n;
         }
     }
@@ -2557,11 +2747,7 @@ impl Object {
         if let Some(&Page { pfn, .. }) = inner.pages.get(&index) {
             drop(inner);
             // Lost a race (a fill or a fault): the bytes go to the winner.
-            let mut bytes = Vec::new();
-            self.pages_ops
-                .access(new, &mut |p| bytes.extend_from_slice(p));
-            self.pages_ops
-                .access(pfn, &mut |p| p.copy_from_slice(&bytes));
+            self.copy_page(new, pfn);
             self.pages_ops.free(new);
             return Ok(Filled::New(pfn));
         }
@@ -2607,11 +2793,7 @@ impl Object {
         }
         self.release_slots(&old_slots);
         for (new, pfn) in lost {
-            let mut bytes = Vec::new();
-            self.pages_ops
-                .access(new, &mut |p| bytes.extend_from_slice(p));
-            self.pages_ops
-                .access(pfn, &mut |p| p.copy_from_slice(&bytes));
+            self.copy_page(new, pfn);
             self.pages_ops.free(new);
         }
     }
@@ -2717,7 +2899,7 @@ impl Object {
     }
 
     /// Calls `f` with page `pfn`'s contents (a page of this object).
-    pub fn access(&self, pfn: Pfn, f: &mut dyn FnMut(&mut [u8])) {
+    pub fn access(&self, pfn: Pfn, f: &mut dyn FnMut(PageBytes<'_>)) {
         self.pages_ops.access(pfn, f);
     }
 
@@ -3001,26 +3183,55 @@ impl Object {
         result
     }
 
+    /// Copies page `from` over page `to`, a piece at a time through a
+    /// small buffer: one `access` is over before the next begins (page
+    /// operations may lock around each), and nothing is allocated.
+    fn copy_page(&self, from: Pfn, to: Pfn) {
+        let mut piece = [0u8; 256];
+        for at in (0..PAGE_BYTES).step_by(piece.len()) {
+            let n = piece.len();
+            self.pages_ops
+                .access(from, &mut |p| p.sub(at, n).read(&mut piece));
+            self.pages_ops
+                .access(to, &mut |p| p.sub(at, n).write(&piece));
+        }
+    }
+
     /// Writes `run`, consecutive pages of this object, to `pager`: in one
-    /// transfer from a copy of them, or, with no memory for the copy, one
-    /// page at a time.
+    /// transfer from a copy of them, or, with no memory for that, one
+    /// page at a time through the page kept for it ([`SparePage`]). The
+    /// pager is given a copy either way: the pages may change under it.
     fn write_run(&self, pager: &dyn Pager, run: &[(PageIndex, Pfn)]) -> Result<(), PagerError> {
         let mut buf = Vec::new();
-        if run.len() > 1 && buf.try_reserve_exact(run.len() * PAGE_BYTES).is_ok() {
+        if buf.try_reserve_exact(run.len() * PAGE_BYTES).is_ok() {
             for &(_, pfn) in run {
                 self.pages_ops
-                    .access(pfn, &mut |page| buf.extend_from_slice(page));
+                    .access(pfn, &mut |page| page.append_to(&mut buf));
             }
             let first = run.first().map_or(0, |&(i, _)| i);
-            return pager.write_back_run(first, &buf);
+            return if run.len() == 1 {
+                pager.write_back(first, &buf)
+            } else {
+                pager.write_back_run(first, &buf)
+            };
         }
+        // No memory, which writing pages out is the way to get: through
+        // the one page set aside, after whoever has it. (Not now, with
+        // the run left dirty and an error, only for a write that is
+        // itself part of a write through that page.)
+        // SAFETY: a walk runs in thread context with nothing held that
+        // forbids sleeping: the pager's write below sleeps too.
+        let s = unsafe { sched::Sleepable::assume() };
+        let Some(mut spare) = SparePage::take(&s) else {
+            return Err(PagerError);
+        };
         let mut result = Ok(());
         for &(i, pfn) in run {
-            self.pages_ops.access(pfn, &mut |page| {
-                if let Err(e) = pager.write_back(i, page) {
-                    result = Err(e);
-                }
-            });
+            let copy = spare.bytes();
+            self.pages_ops.access(pfn, &mut |page| page.read(copy));
+            if let Err(e) = pager.write_back(i, copy) {
+                result = Err(e);
+            }
         }
         result
     }
@@ -3059,7 +3270,7 @@ impl Object {
                     let mut buf = Vec::with_capacity(run.len() * PAGE_BYTES);
                     for &(_, pfn) in run {
                         self.pages_ops
-                            .access(pfn, &mut |page| buf.extend_from_slice(page));
+                            .access(pfn, &mut |page| page.append_to(&mut buf));
                     }
                     IoBuf::Owned(buf)
                 });
@@ -3087,8 +3298,9 @@ impl Object {
         }))
     }
 
-    /// Page `index` lent for a transfer without a copy (`sendfile`'s
-    /// wired page, `vm_page_grab` with `VM_ALLOC_WIRED`): read from the
+    /// Page `index` held in place and lent by address (what FreeBSD's
+    /// `sendfile` does with `vm_page_grab` and `VM_ALLOC_WIRED`; ours
+    /// copies the bytes it sends out of the page so lent): read from the
     /// pager if need be (may sleep: call with no map lock held), or a hole
     /// with no pager behind it filled with a new zeroed page, as
     /// `sendfile_swapin` does. `Ok(None)` if pages have no fixed place.

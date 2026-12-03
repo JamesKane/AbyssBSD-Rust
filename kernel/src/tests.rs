@@ -2878,6 +2878,151 @@ pub(crate) mod bus_test {
         fn stop(&self, _: &mut StopCx<'_>, _: StopReason) {}
     }
 
+    /// A bus with a device that the Mali driver takes (`CIXH5000`), for
+    /// `panthor_detaches_under_an_open_file`: RAM stands in for its two
+    /// register windows, a cascaded domain for its three interrupts, and a
+    /// test provider for its clock and its power domain.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) mod gpu {
+        use super::*;
+
+        /// The RAM behind the RCSU's window and the GPU's.
+        pub(crate) static WINDOWS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+        /// The GPU window's length.
+        pub(crate) const GPU_LEN: u64 = 1 << 20;
+        static CASCADE: sync::SpinLock<Option<::irq::cascade::CascadeDomain>> =
+            sync::SpinLock::new(None);
+
+        struct Lines;
+
+        impl ::irq::cascade::Cascade for Lines {
+            fn name(&self) -> &'static str {
+                "ktest-gpu"
+            }
+            fn inputs(&self) -> u32 {
+                3
+            }
+            fn configure(
+                &self,
+                _: u32,
+                _: ::irq::Trigger,
+                _: ::irq::Polarity,
+            ) -> Result<(), ::irq::IrqError> {
+                Ok(())
+            }
+            fn release(&self, _: u32) {}
+            fn mask(&self, _: u32) {}
+            fn unmask(&self, _: u32) {}
+        }
+
+        struct Domains;
+
+        impl bus::provider::PowerDomain for Domains {
+            fn levels(&self, _: u32) -> Result<u32, bus::provider::ProviderError> {
+                Ok(2)
+            }
+            fn set_level(
+                &self,
+                _: &sched::Sleepable,
+                _: u32,
+                _: bus::provider::PerfLevel,
+            ) -> Result<(), bus::provider::ProviderError> {
+                Ok(())
+            }
+        }
+
+        /// The clock and the power domain.
+        pub(crate) struct Supply;
+
+        impl Driver for Supply {
+            const NAME: &'static str = "gpusupply";
+            const IDS: Ids = Ids::Test(&[TestId {
+                model: 43,
+                rank: Rank::DEFAULT,
+            }]);
+            fn describe(_: &Ident) -> String {
+                "Test GPU clock and power domain".into()
+            }
+            fn attach(_: &mut AttachCx<'_>) -> Result<Self, AttachError> {
+                Ok(Self)
+            }
+            fn start(&self, cx: &mut StartCx<'_, Self>) -> Result<(), AttachError> {
+                cx.provide_clocks(alloc::sync::Arc::new(Recorder));
+                cx.provide_power_domains(alloc::sync::Arc::new(Domains));
+                Ok(())
+            }
+            fn stop(&self, _: &mut StopCx<'_>, _: StopReason) {}
+        }
+
+        pub(crate) struct Bus;
+
+        impl Driver for Bus {
+            const NAME: &'static str = "gpubus";
+            const IDS: Ids = Ids::Test(&[TestId {
+                model: 42,
+                rank: Rank::DEFAULT,
+            }]);
+            fn describe(_: &Ident) -> String {
+                "Test GPU bus".into()
+            }
+            fn attach(_: &mut AttachCx<'_>) -> Result<Self, AttachError> {
+                let c = ::irq::cascade::CascadeDomain::new(alloc::sync::Arc::new(Lines))
+                    .map_err(|e| AttachError::Resource(bus::ResourceError::Irq(e)))?;
+                *CASCADE.lock() = Some(c);
+                Ok(Self)
+            }
+            fn start(&self, cx: &mut StartCx<'_, Self>) -> Result<(), AttachError> {
+                use bus::{Line, LineKind};
+                use devtree::graph::{EdgeKind::Required, Origin::Platform};
+                let domain = CASCADE.lock().as_ref().map(|c| c.domain());
+                let domain = domain.ok_or(AttachError::Device("no domain"))?;
+                let window = |k: usize, len| Resource::Memory {
+                    base: WINDOWS[k].load(Ordering::Relaxed),
+                    len,
+                    prefetchable: false,
+                };
+                let mut resources = vec![window(0, 4096), window(1, GPU_LEN)];
+                for hw in 0..3 {
+                    resources.push(Resource::Irq {
+                        domain,
+                        hw,
+                        trigger: ::irq::Trigger::Level,
+                        polarity: ::irq::Polarity::High,
+                    });
+                }
+                let dev = cx.add_child(
+                    Ident::Acpi(acpi_ident("CIXH5000"), "\\_SB_.TGPU".into()),
+                    None,
+                    resources,
+                );
+                let supply = cx.add_child(Ident::Test(TestIdent { model: 43 }), None, vec![]);
+                cx.add_dependency(dev, supply, Required, Platform);
+                let line = |kind, name: &str| Line {
+                    kind,
+                    name: Some(name.into()),
+                    supplier: supply,
+                    id: 0,
+                    detail: bus::LineDetail::None,
+                };
+                cx.set_lines(
+                    dev,
+                    vec![
+                        line(LineKind::PowerDomain, "gpu"),
+                        line(LineKind::Clock, "gpu_clk_core"),
+                    ],
+                );
+                Ok(())
+            }
+            fn stop(&self, _: &mut StopCx<'_>, _: StopReason) {
+                let gone = CASCADE.lock().take();
+                drop(gone);
+            }
+        }
+
+        pub(crate) const BUS: DriverDecl = DriverDecl::of::<Bus>();
+        pub(crate) const SUPPLY: DriverDecl = DriverDecl::of::<Supply>();
+    }
+
     pub(crate) const PIN_BUS: DriverDecl = DriverDecl::of::<PinBus>();
     pub(crate) const PIN_CONTROLLER: DriverDecl = DriverDecl::of::<PinController>();
     pub(crate) const PIN_USER: DriverDecl = DriverDecl::of::<PinUser>();
@@ -3209,6 +3354,123 @@ ktest! {
         assert_eq!(calls, [("unhook", 4), ("release", 4), ("release", 1), ("release", 2)]);
         m.shutdown_under(pb, &s);
         let _ = m.take_events();
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+ktest! {
+    /// The Mali driver is detached while a file of its render node is
+    /// open: the driver gives its register window back at once (the bus
+    /// counts what a detached driver still holds, and with debug
+    /// assertions panics on any; the ranges granted are counted here
+    /// too), the file's requests fail from then on,
+    /// and neither they nor closing the file change a byte of the
+    /// window. Its registers are RAM here: enough for the attach, which
+    /// reads what the GPU is and resets it; the firmware is never
+    /// started. (The driver's mapping of that RAM and the test's are of
+    /// different kinds, which only an emulator is sure to keep in step.)
+    fn panthor_detaches_under_an_open_file() {
+        use bus::{DetachReason, Ident, NodeState, TestIdent};
+        use vfs::CharDevice;
+        let s = cx();
+        let m = bus::manager();
+        let rcsu = crate::mm::alloc_pages(vm::Order::ZERO).expect("a page");
+        let order = vm::Order::for_bytes(bus_test::gpu::GPU_LEN).expect("an order");
+        let gpu = crate::mm::alloc_pages(order).expect("the window");
+        let at = |pa: addr::PhysAddr| bootproto::layout::dmap(pa).unwrap().get() as *mut u8;
+        // SAFETY: the pages just allocated, through the direct map.
+        unsafe {
+            at(rcsu).write_bytes(0, 4096);
+            at(gpu).write_bytes(0, usize::try_from(bus_test::gpu::GPU_LEN).unwrap());
+        }
+        let reg = |off: usize, v: u32| {
+            // SAFETY: within the window's RAM, aligned.
+            unsafe { at(gpu).add(off).cast::<u32>().write_volatile(v) }
+        };
+        let read = |off: usize| {
+            // SAFETY: as `reg`.
+            unsafe { at(gpu).add(off).cast::<u32>().read_volatile() }
+        };
+        // What identification wants (`panthor::id::probe`): an architecture
+        // 10 GPU, 48 and 40 address bits, address spaces, one L2 cache,
+        // shader cores and a tiler; and a reset that has completed.
+        reg(0x000, 0xa867_0000); // GPU_ID
+        reg(0x014, 0x2830); // MMU_FEATURES
+        reg(0x018, 0xff); // AS_PRESENT
+        reg(0x020, 1 << 8); // GPU_INT's RAWSTAT: RESET_COMPLETED
+        reg(0x100, 0xf); // SHADER_PRESENT
+        reg(0x110, 1); // TILER_PRESENT
+        reg(0x120, 1); // L2_PRESENT
+        bus_test::gpu::WINDOWS[0].store(rcsu.get(), Ordering::Relaxed);
+        bus_test::gpu::WINDOWS[1].store(gpu.get(), Ordering::Relaxed);
+        let claims = m.claims();
+        let before: alloc::vec::Vec<u32> = drm::cards().iter().map(|c| c.unit()).collect();
+        let gb = m.add_child(&s, m.root(), Ident::Test(TestIdent { model: 42 }), None, alloc::vec![], &[]);
+        m.wait_idle(&s);
+        let dev = m
+            .children(gb, &s)
+            .into_iter()
+            .find(|&c| m.nameunit(c, &s).is_some_and(|n| n.starts_with("panthor")))
+            .expect("the Mali driver took the device");
+        assert_eq!(m.state(dev, &s), Some(NodeState::Attached));
+        // Its start unmasked the GPU block's events.
+        assert_ne!(read(0x020 + 8), 0, "GPU_INT's mask");
+        let card = drm::cards()
+            .into_iter()
+            .find(|c| !before.contains(&c.unit()))
+            .expect("its render node");
+        let f = card.open_render().expect("open");
+        drop(card);
+        // DRM_IOCTL_VERSION, which the core answers for any driver, and
+        // DRM_IOCTL_PANTHOR_VM_CREATE, which is the driver's (and which,
+        // with no firmware in the test's root, fails before the detach
+        // too: only that it touches no register is checked for it).
+        let version = 0xc040_6400u32;
+        let vm_create = 0xc000_0000 | 16 << 16 | u32::from(b'd') << 8 | 0x41;
+        let mut arg = [0u8; 64];
+        assert_eq!(f.ioctl_file(&s, version, &mut arg, 3).map(|_| ()), Ok(()), "a request");
+        // Detached with the file open.
+        m.detach(dev, DetachReason::Requested, &s).expect("detach");
+        assert_eq!(m.state(dev, &s), Some(NodeState::NotPresent));
+        assert_eq!(m.claims(), claims, "register ranges still granted after the detach");
+        // The window went back with the GPU block masked.
+        assert_eq!(read(0x020 + 8), 0, "GPU_INT's mask");
+        // The file is still there; its requests are refused, and no
+        // register is touched for them or for its close: every byte of
+        // the window stays as it is set here.
+        // SAFETY: the window's RAM, which the driver gave back.
+        unsafe { at(gpu).write_bytes(0xa5, usize::try_from(bus_test::gpu::GPU_LEN).unwrap()) };
+        let mut arg = [0u8; 64];
+        assert!(f.ioctl_file(&s, version, &mut arg, 3).is_err(), "a request after detach");
+        let mut arg = [0u8; 16];
+        assert!(f.ioctl_file(&s, vm_create, &mut arg, 3).is_err(), "a VM after detach");
+        drop(f);
+        for off in (0..usize::try_from(bus_test::gpu::GPU_LEN).unwrap()).step_by(4) {
+            assert_eq!(read(off), 0xa5a5_a5a5, "the register at {off:#x}, after the detach");
+        }
+        // And the device attaches again, to the same RAM.
+        // SAFETY: as above.
+        unsafe { at(gpu).write_bytes(0, usize::try_from(bus_test::gpu::GPU_LEN).unwrap()) };
+        reg(0x000, 0xa867_0000);
+        reg(0x014, 0x2830);
+        reg(0x018, 0xff);
+        reg(0x020, 1 << 8);
+        reg(0x100, 0xf);
+        reg(0x110, 1);
+        reg(0x120, 1);
+        m.probe_and_attach(dev, &s).expect("attach");
+        m.wait_idle(&s);
+        assert_eq!(m.state(dev, &s), Some(NodeState::Attached));
+        // The bus and its devices go from the tree before their RAM does.
+        m.shutdown_under(gb, &s);
+        m.delete_child(gb, DetachReason::Gone, &s);
+        assert_eq!(m.state(gb, &s), None);
+        for w in &bus_test::gpu::WINDOWS {
+            w.store(0, Ordering::Relaxed);
+        }
+        let _ = m.take_events();
+        crate::mm::free_pages(rcsu, vm::Order::ZERO);
+        crate::mm::free_pages(gpu, order);
     }
 }
 

@@ -26,13 +26,17 @@ impl FrameMemory for Screen8 {
 struct Buf(Vec<u8>);
 
 impl Pixels for Buf {
-    fn chunk(&self, offset: u64, f: &mut dyn FnMut(&[u8])) -> bool {
+    fn chunk(&self, offset: u64, want: usize, f: &mut dyn FnMut(&[u8])) -> bool {
         let at = usize::try_from(offset).unwrap();
         if at >= self.0.len() {
             return false;
         }
         let end = (at / 4096 + 1) * 4096;
-        f(&self.0[at..end.min(self.0.len())]);
+        // In two pieces, as a source that copies may give them.
+        let end = end.min(self.0.len()).min(at + want);
+        let mid = at + (end - at) / 2;
+        f(&self.0[at..mid]);
+        f(&self.0[mid..end]);
         true
     }
 }

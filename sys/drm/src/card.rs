@@ -36,6 +36,16 @@ static OFFSETS: SpinLock<OffsetSpace> = SpinLock::new(OffsetSpace::new());
 static CARDS: SpinLock<alloc::collections::BTreeMap<u32, alloc::sync::Weak<Card>>> =
     SpinLock::new(alloc::collections::BTreeMap::new());
 
+/// Every registered card.
+#[must_use]
+pub fn cards() -> Vec<Arc<Card>> {
+    CARDS
+        .lock()
+        .values()
+        .filter_map(alloc::sync::Weak::upgrade)
+        .collect()
+}
+
 /// The card with unit `unit`, if it is registered.
 pub(crate) fn card_by_unit(unit: u32) -> Option<Arc<Card>> {
     CARDS.lock().get(&unit)?.upgrade()
