@@ -62,7 +62,8 @@ Read from stock FreeBSD 15.1-RELEASE (`sysctl machdep.mitigations vm.pmap.pti`),
   `taa.state: TSX not present`, `rngds.state` and `zenbleed.state: Not applicable`,
   `vm.pmap.pti: 0`. The same one setting as on the Intel machine, and AbyssBSD applies it.
 - **The Orange Pi 6 Plus (Cortex-A720 and A520)**, read from the board's FreeBSD (16.0-CURRENT,
-  the FreeBSD it has; `tests/corpus/opi6p/freebsd/sysctl-a.txt`, captured 2026-11-09):
+  the FreeBSD it has; `tests/corpus/opi6p/freebsd/sysctl-a.txt`, captured 2026-11-09, and
+  read again on 2026-12-03 with the same values, `sysctl-mitigations.txt` beside it):
   `hw.feat.feat_csv2_missing: 0` (the branch predictor hardening call is not in use),
   `hw.feat.feat_ssbs_missing: 0` (nor the speculative store bypass workaround),
   `hw.feat.errata_multi_tlbi: 0` (nor the repeated TLB invalidation), and no leaf under
@@ -191,15 +192,34 @@ a file is opened, the device is detached, and the test checks that the ranges gr
 that late requests fail, and that no byte of the window changes for them or for the close.
 With the fix taken out it fails with `panthor0 leaked grants`.
 
-Not done, because the Orange Pi is not to be touched (left for the P11 exit by the user's
-decision): the same detach on the board's real GPU, and a new reading of the board's
-`sysctl`s (the capture of 2026-11-09 is what §3 has).
+On the Orange Pi 6 Plus itself (2026-12-03, the kernel of `810eb380` with the fix below): the
+Mali driver attached and started the GPU's firmware (interface 3.13.0), and was detached twice
+with `devctl detach panthor0`. Once with an idle file of its render node held open, and once
+while a program was rendering on it (`gl_frames` with a texture upload each frame, some 12,000
+frames in). Both times the detach returned, the firmware was stopped, the node was gone, no
+`detach left N grant(s) outstanding` line was logged, the program's next request failed with
+`ENODEV`, and the system stayed up through the program's later requests, its end and the
+close; `devctl attach '\_SB_.GPU_'` brought the driver back between the two.
+
+That run found a defect of the review's own making. The first review's fix for the firmware
+call of `sky1_pd` (refuse a shared-memory window that overlaps RAM) refused the board's real
+window, `0x84380000`, which lies in memory the firmware's map gives to the firmware but which
+the direct map covers: `sky1_pd0` did not attach, and with it nothing that needs a power
+domain, the GPU among them. No test off the board has that agent. Fixed: the call is refused
+only for memory that is the kernel's to use (free, the kernel, the loader's data, the log
+ring, reclaimable ACPI tables, persistent memory), a refusal is logged, and
+`the_scmi_window_may_be_the_firmwares_memory_but_not_ours` checks both sides against the
+machine's map.
+
+The board's `sysctl`s were read again under its FreeBSD the same day
+(`tests/corpus/opi6p/freebsd/sysctl-mitigations.txt`): as the capture of 2026-11-09 has them
+(§3).
 
 ### Seen before P11.5
 
 | Defect | Memory-safety bug? |
 |---|---|
-| `panthor` and `sky1_gpt0` leave a grant outstanding at shutdown; a debug kernel panics on it | No, and fixed. A grant is an owned handle (`MmioGrant`, `IoGrant`, `IrqLine`, `sys/bus/src/driver.rs`): the mapping and the claim are taken down only in the handle's own drop, so one that outlives detach keeps its mapping valid and its range claimed; detach frees only the driver's instance, to which nothing but the removed interrupt handlers pointed. Both drivers forbid `unsafe`. The cause in both was a sysctl of the device whose closure held the registers and was removed after the count: fixed in `ccb63af8` (the bus removes a device's sysctls before it counts). `panthor` had a second way: a DRM file still open at detach kept the registers through the card. Fixed in P11.5 as `sky1-dp` did it: the driver gives the register window back when it stops, and a late request gets `ENODEV`. Tested off the board (`panthor_detaches_under_an_open_file`, which fails without the fix); not yet run on the board (it is lent) |
+| `panthor` and `sky1_gpt0` leave a grant outstanding at shutdown; a debug kernel panics on it | No, and fixed. A grant is an owned handle (`MmioGrant`, `IoGrant`, `IrqLine`, `sys/bus/src/driver.rs`): the mapping and the claim are taken down only in the handle's own drop, so one that outlives detach keeps its mapping valid and its range claimed; detach frees only the driver's instance, to which nothing but the removed interrupt handlers pointed. Both drivers forbid `unsafe`. The cause in both was a sysctl of the device whose closure held the registers and was removed after the count: fixed in `ccb63af8` (the bus removes a device's sysctls before it counts). `panthor` had a second way: a DRM file still open at detach kept the registers through the card. Fixed in P11.5 as `sky1-dp` did it: the driver gives the register window back when it stops, and a late request gets `ENODEV`. Tested off the board (`panthor_detaches_under_an_open_file`, which fails without the fix) and on it (2026-12-03: detached with an idle file open and under a rendering program; no grant left) |
 | arm64 in QEMU: an external abort during a `virtio` device's reset, once | No: QEMU's. QEMU 10.1 and 10.2 can send a guest's device access to the wrong device (BUILD-AND-TEST.md §6, with the cause read from QEMU's source and a dump of one case). Looked for again on QEMU 11: none in 20 forced runs on 11.1.2 and 10 on 11.1.3 (2026-11-30, 2026-12-02), two full arm64 boot tiers, and 45 more boots on 11.1.3 for this list (2026-12-02: every device attached, no abort, no panic) |
 | arm64 in QEMU: `nvme0: attach failed: controller fatal status`, three times on one day | The failure itself: not reproduced, and seen only under QEMU 10.2 as the controller was being set up beside another PCI function, which is what that QEMU's defect produces. In the 45 boots on 11.1.3 above `nvme0` attached 45 times. What the failure did in the driver was read for this list, and that was a memory-safety defect, now fixed: an attach that failed after enabling the controller (this exit, a failed identify, no memory) returned with the controller still enabled, or disabled but not waited for, and freed the queues it had been given. Every such exit now disables the controller, waits, and turns bus mastering off before the memory goes back (`give_up`, as FreeBSD's failed attach does). The failing exits have no test: nothing here makes QEMU's controller fail its start |
 | The Orange Pi 6 Plus does not come back from a reboot, four times in about 140 | No. Also from stock FreeBSD, after the system has shut down and called the firmware (PSCI `SYSTEM_RESET`): compat-deviations, "Defects seen once and not reproduced" |

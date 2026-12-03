@@ -1,0 +1,13 @@
+# Orange Pi 6 Plus, stock FreeBSD (uname -rm, date, then the settings HARDENING.md section 3 reads)
+16.0-CURRENT arm64
+2026-12-03T11:17Z
+hw.feat.feat_ssbs_missing: 0
+hw.feat.feat_csv2_missing: 0
+hw.feat.errata_multi_tlbi: 0
+hw.feat.feat_pauth: 1
+hw.feat.feat_pan: 1
+vm.pmap.growkernel_panic: 0
+security.bsd.unprivileged_read_msgbuf: 1
+kern.elf64.aslr.enable: 1
+kern.elf64.allow_wx: 1
+# sysctl machdep.mitigations printed nothing: the node has no leaf

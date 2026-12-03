@@ -379,10 +379,11 @@ lent a slice over a page others can change are closed in the types (2026-12-03: 
 reached by address, and `sendfile` sends a copy); the two rules the types do not carry are
 checked (the count of user mappings per frame in test kernels, the policy rule for
 `sched::Current`). The `panthor` fix for a detach with a file of its render node open has a test on a test
-bus. Left for the P11 exit, by the user's decision of 2026-12-02 (the Orange Pi is lent and not
-to be touched now): the phase's long suites, among them the `sendfile` benchmarks with the
-copy; on the Orange Pi, the same detach on the real GPU, and a new reading of the board's
-`sysctl`s to set beside the capture.
+bus, and was run on the Orange Pi on 2026-12-03, when the board came back (detached with an
+idle file open and under a rendering program: no grant left; the board's `sysctl`s read again,
+unchanged). The board run found that the review's fix to `sky1_pd`'s firmware call refused the
+board's real window; fixed. Left for the P11 exit: the phase's long suites, among them the
+`sendfile` benchmarks with the copy.
 
 ### P11.6 kyua
 - Run the suite again first. Until the `md(4)` fix (P11.1), a file read from disk on a UFS on a

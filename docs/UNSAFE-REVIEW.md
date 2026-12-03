@@ -1219,6 +1219,7 @@ FILES: 48 reviewed of 48
     page makes firmware read and write 128 bytes of any memory. Check `page`/`offset` against
     the resource the bus granted `sky1_pd`, or fix them when the grant is made.
     - Resolution: fixed (the call is refused unless the 128-byte window overlaps no RAM of the memory map).
+    - Corrected 2026-12-03: that refused the Orange Pi 6 Plus's real window (`0x84380000`, firmware memory that the direct map covers), so `sky1_pd` and the GPU behind it did not attach on the board; found by the board test. The call is now refused only for memory that is the kernel's to use, and a kernel test checks both sides against the machine's map.
 
 ### kernel/src/fs/cd9660.rs
 - Sites: 1
