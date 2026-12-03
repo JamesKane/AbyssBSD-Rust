@@ -100,6 +100,7 @@ pub(crate) fn run(cx: &Sleepable, seconds: u64) -> bool {
         );
     }
     settle(cx);
+    crate::mm::kmem::flush();
     let heap0 = crate::mm::heap_stats();
     let free0 = crate::mm::phys_stats().free + crate::mm::kstack::cached_pages();
     let kva0 = crate::mm::kstack::kva_allocated();
@@ -111,6 +112,7 @@ pub(crate) fn run(cx: &Sleepable, seconds: u64) -> bool {
         fpu_errors,
     } = phase(cx, seconds, true);
     settle(cx);
+    crate::mm::kmem::flush();
 
     // The callout that ended the last sleep may still be freeing its
     // closure on another CPU after waking us; a leak never balances.

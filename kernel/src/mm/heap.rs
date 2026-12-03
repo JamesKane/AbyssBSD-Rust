@@ -52,6 +52,7 @@ unsafe impl PageSource for KernelPages {
         let want = usize::try_from(order.pages() * 4)
             .unwrap_or(usize::MAX)
             .max(RECLAIM_BATCH);
+        super::kmem::trim();
         let freed = vm::object::reclaim_clean(want);
         super::drain_page_cache();
         // Nothing the allocating thread could free itself: the daemon
@@ -84,12 +85,14 @@ pub(crate) fn zone_stats() -> alloc::vec::Vec<vm::slab::ZoneStats> {
 
 /// Gives back all the magazines the heap's depots hold: memory is short.
 pub(crate) fn heap_reclaim() {
+    super::kmem::trim();
     HEAP.reclaim();
 }
 
 /// Trims the heap's depots to their working sets (`uma_reclaim`'s
 /// `UMA_RECLAIM_TRIM`).
 pub(crate) fn heap_trim() {
+    super::kmem::trim();
     HEAP.trim();
 }
 

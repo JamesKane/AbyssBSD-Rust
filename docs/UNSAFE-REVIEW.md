@@ -3492,3 +3492,40 @@ read the working tree, and then read the fixes. Nothing was built or run by it.
   that takes a page out of an object others hold asks under that lock, or never picks a held
   page; a count of 1 is followed by an acquire fence matching the last holder's release.
 - Findings: those above
+
+## The ninth review: mapped heap blocks kept for reuse
+
+Since `67480980` every heap request over 8 KiB is mapped page by page, and every free unmaps
+and shoots down; a TLS record, over four pages, paid that twice. On 2026-12-03 the lead made
+`kmem` keep a few freed blocks of each size up to 64 KiB (FreeBSD's `malloc` serves those
+sizes from its zones' buckets). A review agent that had written none of it read the change.
+Nothing was built or run by it. No memory-safety defect.
+
+- BUG (test code) kernel/src/stress.rs, kernel/src/tests.rs: counts of free pages and of
+  kernel addresses did not allow for kept blocks.
+  - Resolution: fixed (`kmem::flush` before each count).
+- BUG kernel/src/mm/heap.rs `heap_reclaim`: the last resort of a fault short of memory did
+  not give the kept blocks up.
+  - Resolution: fixed.
+- COMMENT: `trim` could be refilled for good by concurrent frees; a `SAFETY` comment named
+  `free` for `unmap_later`.
+  - Resolution: fixed. As said: the periodic heap trim leaves the kept blocks (4.2 MiB at
+    most); a use after free of such a block no longer faults.
+
+### kernel/src/mm/kmem.rs
+- Changed sites: `free`, `unmap_later`, `trim`
+- Invariants: a block from `alloc` is mapped read and write, page-aligned, a multiple of
+  4096 long, and holds anything (zeroing is the global allocator's `alloc_zeroed`). Given to
+  `free` with its size, it has one owner: a slot of `KEPT`, in the list of its size, moved in
+  and out only under that leaf lock; or the pending list. A kept block stays mapped as it
+  was. A block queued is at least one mapped page and no one's, so its first bytes hold the
+  list's node; the list is push and take-all only.
+- Findings: those above
+
+### kernel/src/mm/heap.rs
+- Changed sites: `reclaim`, `heap_reclaim`, `heap_trim` (safe calls within)
+- Invariants: `PageSource`: mapped blocks come from and go back to `kmem` with the same
+  page-rounded size, are the caller's alone between, and are not promised zeroed; giving up
+  the kept ones only moves blocks already free.
+- Findings: those above
+

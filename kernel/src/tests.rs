@@ -367,9 +367,7 @@ ktest! {
         // mapped blocks' pages, and those freed that the `kmem` thread has
         // still to unmap (the test before this frees 3 MiB, unmapped
         // 1 MiB at a time: let it finish first).
-        while crate::mm::kmem::pages_in_limbo() != 0 {
-            sched::yield_now();
-        }
+        crate::mm::kmem::flush();
         let free_pages = || {
             let h = crate::mm::heap_stats();
             crate::mm::phys_stats().free
@@ -378,6 +376,7 @@ ktest! {
                 + h.large_pages
                 + h.mapped_pages
                 + crate::mm::kmem::pages_in_limbo()
+                + crate::mm::kmem::pages_kept()
         };
         let kva = crate::mm::kstack::kva_allocated();
         let free = free_pages();
@@ -5768,6 +5767,7 @@ fn detach_stress(node_name: &str, disk: &'static str, cycles: u32) {
     // the work comes to it: the pages outside the heap (free, or the
     // heap's own), and what the heap's callers hold.
     let measure = || {
+        crate::mm::kmem::flush();
         let h = crate::mm::heap_stats();
         (
             crate::mm::phys_stats().free + h.slab_pages + h.magazine_pages + h.large_pages,
@@ -5874,6 +5874,7 @@ mod user_memory {
     /// for the map's nodes) or by cached kernel stacks: a page leaked by
     /// the VM drops this.
     fn free_pages() -> Pages {
+        crate::mm::kmem::flush();
         let h = crate::mm::heap_stats();
         Pages {
             free: crate::mm::phys_stats().free,

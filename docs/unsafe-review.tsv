@@ -91,8 +91,8 @@ kernel/src/main.rs	8a3682f047fae2d8	1	46646038+	review agents (Claude Fable 5.2)
 kernel/src/md.rs	e850ed985553c039	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/memdev.rs	63f958ecb1848239	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/mm/dma.rs	1fbfa8598687ea16	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-kernel/src/mm/heap.rs	f59879a1ab2c63b3	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-kernel/src/mm/kmem.rs	4632f71938936ccd	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+kernel/src/mm/heap.rs	f0113c5a05ed3902	1	171f7120+	ninth review agent (Claude Sonnet 5.5); its fixes by the lead, tested
+kernel/src/mm/kmem.rs	71a58d1bfda5a6fa	4	171f7120+	ninth review agent (Claude Sonnet 5.5); its fixes by the lead, tested
 kernel/src/mm/mod.rs	80b85cb0d593ce1e	9	9b8e6f4f+	fourth and fifth review agents (Claude Fable 5.2); the fifth's fixes by the lead, tested
 kernel/src/mm/pageout.rs	8ea0f5e0c1442d5c	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/mm/space.rs	07d17e272d0794f7	14	25c67a58+	sixth and seventh review agents (Claude Fable 5.2); the seventh's fixes by the lead, tested
