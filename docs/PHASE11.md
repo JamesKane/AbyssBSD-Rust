@@ -618,16 +618,23 @@ After P11.3-P11.5, which all change what is measured.
     | 5 | 1,500 starts through a stand-in with 32 pages of text run through and 20 pages of data and bss written | 0 of 28 | 5 |
     | 5 | 500 files written, `fsync`ed and removed by one process | 0 of 30 | 2 |
 
-    Every slow trial read fast through the copied entry, so it is the same state. The setter is
-    not the file writes, even at ten times the loop's: the loop's 51 starts of dynamic programs
+    Every slow trial read fast through the copied entry, so it is the same state. File writes
+    are not what does it, even at ten times the loop's: the loop's 51 starts of dynamic programs
     are enough, and starts in which only the runtime loader runs are enough for some of it (a
-    full `/usr/bin/true` did more in the same boot). More starts did not give more flips
-    (loader-only: 4 of 21 at 500, 5 of 21 and 8 of 28 at 1,500), so it is not a fixed chance per
-    start. What the loader does that matters is not found: neither its system calls replayed by
-    a static program, nor an interpreter of a similar shape, nor the kernel's start of a program
-    with an interpreter did it. What remains is the loader's own user code, the same binary
-    stock runs, or its pattern of faults, which the stand-in only roughly copies. Whether stock
-    turns slow under the same job is the next thing to test (barrier through `cpuctl`).
+    full `/usr/bin/true` did more in the same boot). So this is a setter; whether it is what
+    leaves cores slow after boot is not tested (in an earlier run, cores other than the job's
+    also turned slow).
+    Counting also the part-way trials that read raised both at once and two seconds later,
+    loader-only starts raised the core in 6 of 21 trials at 500 starts, 14 of 21 and 20 of 28
+    at 1,500 (different boots), and `/usr/bin/true` in 4 of 20 at 50, 14 and 16 of 21 at 500;
+    no other job did more than twice in a boot, bar the whole loop (3 of 21).
+    What the loader does that matters is not found: neither its system calls replayed by a
+    static program (traced on the build server, errors ignored), nor an interpreter of a similar
+    shape making no calls, nor the kernel's start of a program with a one-page interpreter did
+    it. What remains is the loader's own user code (the same binary stock runs), its pattern of
+    faults, which the stand-in only roughly copies, or its calls made from an interpreter, which
+    were not tried. Whether stock turns slow under the same jobs is the next thing to test
+    (barrier on every thread through `cpuctl`, thresholds of its own).
   - Apart from the per-core state, every CPU at once read 64 to 85 ns twice in the four boots,
     for a scan or a few (once straight after the large write, once 46 s after a boot), and about
     62 on a few other scans. Cause unknown; a benchmark run can fall in one.
