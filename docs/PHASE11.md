@@ -673,15 +673,40 @@ After P11.3-P11.5, which all change what is measured.
     starts added almost nothing (9 to 10, and 7 to 9, of 36), so the rate levels off within a
     trial and run time is not shown to be the variable. On stock a full start takes 96 page
     faults and the loader-only one 18, with 2 voluntary context switches each; AbyssBSD
-    reports zeros (`wait4`'s fault and switch counts are not filled in, a gap found here), so
-    per-start counts were not compared. Where each system places the images was not measured
+    reports zeros: its fault counts are never filled in, and it does not count the switch a
+    thread makes in exiting, which FreeBSD's `thread_exit` does (gaps found here). So per-start
+    counts were not compared. Where each system places the images was not measured
     (both randomize position-independent programs).
   - AbyssBSD only: 43 of 249 trials had the lowest of the four readings 1.5 to 4.5 ns above
     fast, and none of stock's 252. In 42 of the 43 all four stayed under the slow threshold,
-    mostly between 62 and 64 ns; the two threads differed by over 1 ns at some time in 12.
-    Whether it is one state is not known, nor whether the copied entry reads fast then (the
-    probe reads it only on full flips). The gate has not been run on the fix. This, and an
-    owner's ruling on a state both systems enter, remain.
+    mostly between 62 and 64 ns; the two threads differed by over 1 ns at some time in 12. The
+    barrier cleared it (the next trial on the core read fast after it, all 43). What it is,
+    below.
+  - **Placement decides it** (one boot each, `w17`/`w18`: address randomization on, or off for
+    the job's processes with `procctl(PROC_ASLR_CTL)`, rotating within the boot; checked: with
+    it on 50 starts put the program, `libc`, the stack and the loader at 50 places, off at one;
+    36 trials a job):
+
+    | Job, 500 starts | AbyssBSD slow, part-way | Stock slow, part-way |
+    |---|---|---|
+    | `/usr/bin/true` | 10 and 7 of 35 | 6 and 0 of 36 |
+    | `/usr/bin/true`, randomization off | 0 and 0 of 35 | 0 and 0 of 36 |
+    | loader only | 8 and 8 of 35 | 6 and 0 of 36 |
+    | loader only, randomization off | 0 and 0 of 36 | 0 and 0 of 36 |
+    | static program | 0 and 0 of 32 | 0 and 0 of 36 |
+
+    So whether a start leaves the state depends on where it puts the user image, which both
+    kernels randomize; at the one fixed placement tried, none did. That fits user-mode branches
+    at some addresses training a predictor entry the `syscall` entry shares; it is not shown,
+    nor which addresses, nor that every fixed placement would be as harmless.
+  - **The part-way level** is the same kind of state at less cost: on AbyssBSD, 13 of the 14
+    part-way trials read fast through the copied entry, as all 18 slow ones did. Per `syscall`,
+    the slow ones cost 15 to 23 cycles more through the usual entry than the copy with two
+    instruction page walks; 13 part-way ones 4 to 11 more with no walk (one 16, with the
+    walks); mispredicts equal.
+  - The gate has not been run on the fix. Randomization is FreeBSD's default and turning it off
+    is no fix. What remains: an owner's ruling on a state that random placement sets on both
+    systems.
   - Apart from the per-core state, every CPU at once read 64 to 85 ns twice in the four boots,
     for a scan or a few (once straight after the large write, once 46 s after a boot), and about
     62 on a few other scans. Cause unknown; a benchmark run can fall in one.
