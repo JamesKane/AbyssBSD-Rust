@@ -513,8 +513,8 @@ After P11.3-P11.5, which all change what is measured.
   `syscall` made in another page, which is libc's stub, is followed by a 4 KiB instruction page
   walk for each user code page used (stock, `hwpmc`). Calls and returns made before the `syscall`
   cost nothing. Jumps in place of the calls cost little, though on AbyssBSD's slow cores they too
-  rose, by about 4 ns. `HLT` returns a core to the fast state; under `MWAIT` idle, which AbyssBSD
-  uses from the start, a core stays slow.
+  rose, by about 4 ns. `HLT` can return a core to the fast state; under `MWAIT` idle, which AbyssBSD
+  uses from the start, a slow core mostly stays slow.
   - **One setter found and removed (`0661658d`).** One pass through the copy routine that opens
     user access (`abyss_user_copy_smap`), even of zero bytes between kernel addresses, made a
     core slow, where the routine shared a 4 KiB page with the entry `LSTAR` named, as link order
@@ -530,16 +530,29 @@ After P11.3-P11.5, which all change what is measured.
     signals, switches between processes, another core's unmapping) made one slow, and the gate's
     `getpid` on CPU 2 took 60.2 to 60.4 ns, against 66.7 to 67.4 unfixed and stock's 63.9 to 64.7.
   - **The gate is not yet passed.** Booted as shipped, into `MWAIT`, the fixed kernel still had
-    CPUs 2 and 6 slow from the first look, 42 s after power on, and `getpid` took 66.6 to
-    67.7 ns. Something else makes cores slow during boot; it is not yet known. It varies by boot,
-    and in these boots the slow cores were always among CPUs 0 to 6.
-  - Moving everything after the entry off its page (a test kernel; the routines that probe,
-    encrypt and switch context otherwise follow it there) does not settle it: three `MWAIT`
-    boots had one, three and no slow cores among the twelve measured, and `getpid` on CPU 2
-    took 62.5 to 67.3 ns in the first two and 58.9 to 60.3 in the third (ten runs).
-  - FreeBSD 15.1 idles with `HLT` early in boot, until the ACPI processor driver installs its
-    `MWAIT` hook (`cpu_machdep.c`, `acpi_cpu.c`). Doing the same might hide the second setter;
-    not tried, and it needs wakeup and context switch numbers.
+    slow cores, mostly among the first four, and `getpid` on CPU 2 took 66.6 to 67.7 ns in one
+    boot. It is not one event that happens only during boot: cores changed state after startup
+    had finished, and some were slow at the first look, 2 s into the startup scripts.
+  - **What is left belongs to a core and an entry address together.** A test kernel could point
+    `LSTAR` at copies of the entry on other pages. On a stuck core (both its threads), the usual
+    entry read 65 to 67 ns and a copy 60.2, in the same second, alternating without fail; once a
+    CPU was the reverse, a copy slow and the usual entry fast. Over four boots, two snapshots of
+    all 24 CPUs each, the usual entry was slow (64 ns or more) on 1 to 7 CPUs and two copies,
+    which carried no other traffic, on none. Several levels show, not two (about 60, 62 to 64,
+    66 to 67, and 73 or more).
+  - Halting one thread does not clear it; halting both threads of the core at once does, as does
+    putting every idle CPU to `HLT` for a moment. (One halt did clear what the copy routine set.)
+    After such a clearing, no work tried (file writes and `fsync`, reads, `/dev/random`,
+    console output) made a core slow again in eight steps on each of two CPUs.
+  - A kernel that takes every `syscall` on a page holding only the entry, from boot, is not a
+    fix: five `MWAIT` boots had one slow core (64 ns or more, of the twelve first threads) in
+    three of them and none in two, and `getpid` on CPU 2 read 59.5 to 66.4 ns (three runs a
+    boot) against stock's 63.9 to 64.7. Not committed.
+  - So no placement of the entry tried keeps every core fast; which core loses is a matter of
+    the boot. The mechanism is not known (no TLB or cache flush clears it; a predictor keyed by
+    address would fit; not measured). Moving the entry further, an idle policy that halts a core
+    with both threads long idle (FreeBSD picks deeper idle states by how long the CPU last slept,
+    `acpi_cpu.c`; wakeup costs would have to be measured), or a ruling on the gate remain.
   - Stock: with `machdep.idle=hlt`, none of 19 system calls made a core slow, and its copy
     routines lie some 150 KiB from `fast_syscall_common`. As booted, stock still had slow cores
     (four of the twelve measured in one boot, CPUs 10 and 12 in another), which `hlt` cleared in
