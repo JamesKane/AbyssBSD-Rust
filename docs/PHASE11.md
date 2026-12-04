@@ -664,17 +664,24 @@ After P11.3-P11.5, which all change what is measured.
     | static program | 0 and 0 of 36 | 0 and 0 of 36 |
     | all the dynamic jobs | **68** and 43 of 249 | **69** and 0 of 252 |
 
-    The two kernels turn a core fully slow equally often. Among the dynamic jobs no step
-    from the loader to a full start stands out: the differences within a system are within what
-    36 trials can tell apart, and the loader run for as long as a full start comes close to it.
-    On stock a full start takes 96 page faults and the loader-only one 18, with 2 voluntary
-    context switches each (AbyssBSD reports zeros: `wait4`'s fault and switch counts are not
-    filled in, a gap found here). Nothing a full start does beyond the loader is shown to
-    matter.
-  - What does differ: on AbyssBSD 43 of 249 trials left the core part-way, 1.5 to 4.5 ns above
-    fast on both threads, and on stock none of 252 did. What that level is is not known. The
-    gate has not been run on the fix. It, the part-way level, and an owner's ruling on a state
-    both systems enter equally often remain.
+    Fully slow is level between the systems (68 and 69), but counting part-way too AbyssBSD
+    left a core off its fast level in 111 of 249 trials against stock's 69 of 252. Counts move
+    between boots (`/usr/bin/true`, 500 starts, fully slow over all boots: AbyssBSD 39 of 113,
+    stock 29 of 114), so no difference in full flips is shown beyond that. A full start did
+    somewhat more than the loader alone, in all four runs on the two systems (45 against 31 of
+    143 fully slow, 500 starts each); no rung accounts for it. Five times the loader-only
+    starts added almost nothing (9 to 10, and 7 to 9, of 36), so the rate levels off within a
+    trial and run time is not shown to be the variable. On stock a full start takes 96 page
+    faults and the loader-only one 18, with 2 voluntary context switches each; AbyssBSD
+    reports zeros (`wait4`'s fault and switch counts are not filled in, a gap found here), so
+    per-start counts were not compared. Where each system places the images was not measured
+    (both randomize position-independent programs).
+  - AbyssBSD only: 43 of 249 trials had the lowest of the four readings 1.5 to 4.5 ns above
+    fast, and none of stock's 252. In 42 of the 43 all four stayed under the slow threshold,
+    mostly between 62 and 64 ns; the two threads differed by over 1 ns at some time in 12.
+    Whether it is one state is not known, nor whether the copied entry reads fast then (the
+    probe reads it only on full flips). The gate has not been run on the fix. This, and an
+    owner's ruling on a state both systems enter, remain.
   - Apart from the per-core state, every CPU at once read 64 to 85 ns twice in the four boots,
     for a scan or a few (once straight after the large write, once 46 s after a boot), and about
     62 on a few other scans. Cause unknown; a benchmark run can fall in one.
