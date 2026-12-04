@@ -472,13 +472,22 @@ fn replay(img: &Path, kept: &[String]) -> std::result::Result<Vec<String>, Strin
     } else {
         kinds.push("journal set aside: full check".to_string());
     }
+    // Each group's count of directories as the replay left it: a wrong
+    // one is among the summary lines let by above.
+    let replayed = directories(img)?;
     // The files reported written are there, as FreeBSD's kernel sees them.
-    let (_, listing) = on_freebsd(
+    let (mounted, listing) = on_freebsd(
         img,
         "mkdir -p $HOME/abyss/crash-look && doas -n mount -o ro $dev $HOME/abyss/crash-look && \
-         ( ls -l $HOME/abyss/crash-look/w/keep; doas -n umount $HOME/abyss/crash-look )",
+         { ls -l $HOME/abyss/crash-look/w/keep; doas -n umount $HOME/abyss/crash-look; }",
     )
     .map_err(|e| e.to_string())?;
+    if !mounted && listing.contains("mount: ") {
+        return Err(format!(
+            "FreeBSD does not mount the replayed file system (groups' directories \
+             {replayed}):\n{text}\n{listing}"
+        ));
+    }
     for name in kept {
         let size = listing.lines().find_map(|l| {
             let w: Vec<&str> = l.split_whitespace().collect();
@@ -500,10 +509,32 @@ fn replay(img: &Path, kept: &[String]) -> std::result::Result<Vec<String>, Strin
             "fsck_ffs -p -f after the replay failed:\n{text}\n{full}"
         ));
     }
+    let right = directories(img)?;
+    if replayed != right {
+        return Err(format!(
+            "after the replay the groups count {replayed} directories, after a full check \
+             {right}:\n{text}"
+        ));
+    }
     if !cfg!(target_os = "freebsd") {
         remote::scp_from(remote_img, img).map_err(|e| e.to_string())?;
     }
     Ok(kinds)
+}
+
+/// Each cylinder group's count of directories, in order, as `dumpfs`
+/// reads it.
+fn directories(img: &Path) -> std::result::Result<String, String> {
+    let (ok, text) = on_freebsd(
+        img,
+        "doas -n dumpfs $dev | \
+         awk '/^cg /{g=1} g && $1==\"nbfree\"{printf \"%s \", $4; g=0}'",
+    )
+    .map_err(|e| e.to_string())?;
+    if !ok || text.trim().is_empty() {
+        return Err(format!("dumpfs:\n{text}"));
+    }
+    Ok(text.trim().to_string())
 }
 
 /// Runs `script` (with the image's memory disk as `$dev`) where FreeBSD's

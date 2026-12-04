@@ -460,14 +460,18 @@ impl<B: BlockIo> Ufs<B> {
     /// waiting for it come due, and does them (FreeBSD's
     /// `softdep_request_cleanup`). Returns whether any were waiting.
     pub(crate) fn reclaim(&self, cx: &B::Cx, sum: &mut Summary) -> bool {
-        let Some(pending) = self.soft(cx, |d| d.pending_free() != 0 || !d.is_idle()) else {
+        let Some(pending) = self.soft(cx, |d| {
+            d.pending_free() != 0 || !d.is_idle() || d.holds_inodes()
+        }) else {
             return false;
         };
         if !pending {
             return false;
         }
-        let _ = self.io.flush(cx);
         loop {
+            // Each round writes the groups the last one changed: an inode
+            // freed is not given out as the other kind before.
+            let _ = self.io.flush(cx);
             let frees = self.soft(cx, Deps::take_frees).unwrap_or_default();
             if frees.is_empty() {
                 return true;
@@ -923,6 +927,7 @@ impl<B: BlockIo> Ufs<B> {
     ) -> Result<Option<u32>, Error> {
         let sb = &self.sb;
         let is_dir = mode & 0o170_000 == 0o040_000;
+        let journaled = self.journaled();
         loop {
             if sum.cs[idx(cg)].nifree == 0 {
                 return Ok(None);
@@ -934,10 +939,18 @@ impl<B: BlockIo> Ufs<B> {
                 if g.cs().nifree == 0 {
                     return None;
                 }
-                let local = if ipref != 0 && !g.inode_used(ipref % sb.ipg) {
+                // With a journal, not one just freed as the other kind
+                // ([`Deps::may_take_inode`]).
+                let may = |local: u32| {
+                    !journaled
+                        || self
+                            .soft(cx, |d| d.may_take_inode(cg_at, cg * sb.ipg + local, is_dir))
+                            .unwrap_or(true)
+                };
+                let local = if ipref != 0 && !g.inode_used(ipref % sb.ipg) && may(ipref % sb.ipg) {
                     ipref % sb.ipg
                 } else {
-                    g.find_free_inode(g.irotor(), sb.ipg)?
+                    g.find_free_inode(g.irotor(), sb.ipg, may)?
                 };
                 if local + sb.inopb > g.initediblk() && g.initediblk() < g.niblk() {
                     return Some(Err(g.initediblk()));
@@ -1010,6 +1023,7 @@ impl<B: BlockIo> Ufs<B> {
         let cg = ino / sb.ipg;
         let local = ino % sb.ipg;
         let is_dir = mode & 0o170_000 == 0o040_000;
+        let cg_at = sb.cgtod(cg) * u64::from(sb.fsize);
         self.with_cg(cx, cg, |g| {
             if !g.inode_used(local) {
                 return Err(Error::Corrupt("freeing a free inode"));
@@ -1022,6 +1036,7 @@ impl<B: BlockIo> Ufs<B> {
             if is_dir {
                 g.add_ndir(-1);
             }
+            self.soft(cx, |d| d.inode_freed(ino, is_dir, cg_at));
             Ok(())
         })??;
         sum.totals.nifree += 1;

@@ -390,6 +390,10 @@ pub struct Deps {
     entries: BTreeMap<(u64, u32), Vec<Id>>,
     named: IntMap<u32, BTreeSet<Id>>,
     inflight: IntMap<u64, Inflight>,
+    /// With a journal, inodes freed in a group that has not been written
+    /// since, by the group's buffer: the moment of the free, and whether
+    /// each was a directory ([`Self::may_take_inode`]).
+    freed: BTreeMap<u64, BTreeMap<u32, (Stamp, bool)>>,
     /// Indirect blocks written since mounting (their buffers), and those
     /// whose last write held no pointers: a pointer to one of those never
     /// goes out (a file's size past its last block on the disk is cut
@@ -427,6 +431,7 @@ impl Deps {
             entries: BTreeMap::new(),
             named: IntMap::new(),
             inflight: IntMap::new(),
+            freed: BTreeMap::new(),
             indirects: BTreeSet::new(),
             empty: BTreeSet::new(),
             work: VecDeque::new(),
@@ -707,6 +712,43 @@ impl Deps {
         if let Some(old) = d.born.replace(id) {
             self.take_item(&old);
         }
+    }
+
+    /// Inode `ino`, a directory if `dir`, was freed in the group whose
+    /// buffer is at `cg_at`, held as it changed.
+    pub fn inode_freed(&mut self, ino: u32, dir: bool, cg_at: u64) {
+        if self.journal.is_none() {
+            return;
+        }
+        let stamp = self.stamp();
+        self.freed
+            .entry(cg_at)
+            .or_default()
+            .insert(ino, (stamp, dir));
+    }
+
+    /// Whether free inode `ino` of the group at `cg_at` may be taken for
+    /// a directory (`dir`) or anything else. With a journal it may not be
+    /// taken as the other kind until the group has been written with it
+    /// free: the group on the disk may have it allocated still, counted
+    /// among its directories or not, and a replay frees it as what the
+    /// journal's latest records make it, counting accordingly. A count
+    /// gone below nothing keeps the file system from being mounted.
+    /// FreeBSD 15.1 does not hold the number back (`ffs_nodealloccg`).
+    #[must_use]
+    pub fn may_take_inode(&self, cg_at: u64, ino: u32, dir: bool) -> bool {
+        self.journal.is_none()
+            || self
+                .freed
+                .get(&cg_at)
+                .and_then(|g| g.get(&ino))
+                .is_none_or(|&(_, was)| was == dir)
+    }
+
+    /// Whether a group's write would let more free inodes be taken.
+    #[must_use]
+    pub fn holds_inodes(&self) -> bool {
+        self.journal.is_some() && !self.freed.is_empty()
     }
 
     // ---- Pointers ----
@@ -1957,6 +1999,12 @@ impl Deps {
                 self.empty.remove(&at);
             }
             None => {}
+        }
+        if let Some(group) = self.freed.get_mut(&at) {
+            group.retain(|_, (s, _)| s.0 > f.seq);
+            if group.is_empty() {
+                self.freed.remove(&at);
+            }
         }
         if let Some(list) = self.buf_watch.remove(&at) {
             let (hit, keep): (Watchers, Watchers) =

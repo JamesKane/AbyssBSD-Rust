@@ -1119,7 +1119,9 @@ impl Shared {
         };
         // Idle, and nobody doing taken work (which `process_work` below
         // would wait for): nothing will be freed.
-        if deps.with(s, |d| d.is_idle()) && !self.applying.load(Ordering::Acquire) {
+        if deps.with(s, |d| d.is_idle() && !d.holds_inodes())
+            && !self.applying.load(Ordering::Acquire)
+        {
             return false;
         }
         // Called from the writing below: the outer call goes on.

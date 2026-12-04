@@ -881,11 +881,44 @@ pub(crate) fn fsck_replays(path: &std::path::Path, whole: bool) -> Result<(), St
             asked = l;
         }
     }
+    // Each group's count of directories is right already: a wrong one is
+    // among the summary lines let by above, and one gone below nothing
+    // keeps the file system from being mounted.
+    let replayed = directories(path);
     // And none of what is left is more than soft updates leave: the full
     // check, preening, repairs it alone.
     preen_with(path, Some("-f"))
-        .map(|_| ())
-        .map_err(|e| std::format!("after the journal's replay:\n{text}\n{e}"))
+        .map_err(|e| std::format!("after the journal's replay:\n{text}\n{e}"))?;
+    let right = directories(path);
+    if replayed != right {
+        return Err(std::format!(
+            "after the journal's replay the groups count {replayed:?} directories, \
+             after a full check {right:?}\n{text}"
+        ));
+    }
+    Ok(())
+}
+
+/// Each group's count of directories, as `dumpfs` reads it (the library
+/// would refuse a superblock whose total is gone below nothing).
+fn directories(path: &std::path::Path) -> Vec<i64> {
+    let out = Command::new("dumpfs").arg(path).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut group = false;
+    let mut counts = Vec::new();
+    for l in text.lines() {
+        if l.starts_with("cg ") {
+            group = true;
+        }
+        let mut words = l.split_whitespace();
+        if group && words.next() == Some("nbfree") {
+            let n = words.nth(2).and_then(|n| n.parse().ok());
+            counts.push(n.expect("a group's ndir"));
+            group = false;
+        }
+    }
+    assert!(!counts.is_empty(), "dumpfs: {out:?}");
+    counts
 }
 
 /// A file system made with journaled soft updates (`newfs -U -j`), opened
@@ -2892,5 +2925,215 @@ fn a_moved_directory_keeps_its_old_name_until_dotdot_is_out() {
     }
     settled(&fs, &mut sum, "in the end");
     nothing_held(&fs, "in the end");
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// A file's inode freed and taken for a directory (and the other way
+/// about) before its group is written again: the journal then speaks of
+/// the new inode and the group on the disk of the old, and a replay
+/// would count a directory out (or leave one counted) that the group
+/// never did. With a journal the number is not given out as the other
+/// kind until the group on the disk has it free.
+#[test]
+fn an_inode_freed_is_not_taken_as_the_other_kind_before_its_group_is_out() {
+    if !have_makefs() {
+        std::eprintln!("no newfs (not FreeBSD): skipped");
+        return;
+    }
+    for first in [ops::NewKind::Regular, ops::NewKind::Directory] {
+        let is_dir = matches!(first, ops::NewKind::Directory);
+        let work = scratch(if is_dir { "suj-kind-d" } else { "suj-kind-f" });
+        let img = work.join("kind.img");
+        let ok = Command::new("truncate")
+            .args(["-s", "24m"])
+            .arg(&img)
+            .status()
+            .unwrap()
+            .success()
+            && Command::new("newfs")
+                .args(["-j", "-b", "4096", "-f", "512"])
+                .arg(&img)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+        assert!(ok, "newfs");
+        let (fs, mut sum) = journal_fs(&img, None);
+        let who = maker(&mut Rng(1), Reserve::Allowed);
+        let mut root = fs.inode(&(), ROOT_INO).unwrap();
+        // In a directory that is not the root, so that one made in it
+        // stays in its group, as a file made there does.
+        let (p, mut pdir) = fs
+            .create(
+                &(),
+                &mut sum,
+                ROOT_INO,
+                &mut root,
+                b"p",
+                ops::NewKind::Directory,
+                &who,
+            )
+            .unwrap();
+        let (old, _) = fs
+            .create(&(), &mut sum, p, &mut pdir, b"old", first, &who)
+            .unwrap();
+        settle(&fs, &mut sum);
+        // Removed, and all of it written but the group.
+        let sb = fs.superblock();
+        let group = sb.cgtod(old / sb.ipg) * u64::from(sb.fsize);
+        let mut pdir = fs.inode(&(), p).unwrap();
+        let mut ip = fs.inode(&(), old).unwrap();
+        if is_dir {
+            fs.rmdir(&(), &mut sum, p, &mut pdir, b"old", old, &mut ip, NOW)
+                .unwrap();
+        } else {
+            assert!(!remove_from(&fs, &mut sum, p, b"old", old, &mut ip));
+        }
+        let free = |fs: &Ufs<Sim>| fs.inode(&(), old).unwrap().mode == 0;
+        let freed_in_group = |sum: &Summary| sum.totals.nifree;
+        let before = freed_in_group(&sum);
+        for _ in 0..20 {
+            fs.io().write_data_out(usize::MAX);
+            fs.io().land_all();
+            let dirty: Vec<u64> = fs.io().dirty.borrow().iter().copied().collect();
+            for at in dirty {
+                if at != group {
+                    fs.io().write_buf(at);
+                }
+            }
+            do_work(&fs, &mut sum);
+            if free(&fs) && freed_in_group(&sum) > before {
+                break;
+            }
+        }
+        assert!(freed_in_group(&sum) > before, "the inode was never freed");
+        // The other kind is made, and only the journal goes out (before
+        // a buffer that is not the group's).
+        let other = if is_dir {
+            ops::NewKind::Regular
+        } else {
+            ops::NewKind::Directory
+        };
+        let mut pdir = fs.inode(&(), p).unwrap();
+        fs.create(&(), &mut sum, p, &mut pdir, b"new", other, &who)
+            .unwrap();
+        let at = fs
+            .io()
+            .dirty
+            .borrow()
+            .iter()
+            .copied()
+            .find(|&at| at != group)
+            .expect("a buffer besides the group's");
+        fs.io().write_buf(at);
+        let crash = work.join("crash.img");
+        std::fs::write(&crash, &*fs.io().disk.borrow()).unwrap();
+        fsck_replays(&crash, true).unwrap_or_else(|e| panic!("first a {first:?}: {e}"));
+        settled(&fs, &mut sum, "in the end");
+        let _ = std::fs::remove_dir_all(&work);
+    }
+}
+
+/// Removes `name` (inode `ino`) from directory `dir`, as [`remove`] does
+/// from the root.
+fn remove_from(
+    fs: &Ufs<Sim>,
+    sum: &mut Summary,
+    dir: u32,
+    name: &[u8],
+    ino: u32,
+    ip: &mut Inode,
+) -> bool {
+    let mut dip = fs.inode(&(), dir).unwrap();
+    fs.unlink(&(), dir, &mut dip, name, ino, ip, NOW).unwrap();
+    if ip.nlink != 0 {
+        return false;
+    }
+    fs.free_inode(&(), sum, ino, ip, Reserve::Allowed).unwrap();
+    true
+}
+
+/// An inode that was a file, then a directory, then a file again, all
+/// within the journal. `fsck_ffs` keeps its records by the entry they
+/// name, one that names an entry already seen taking the earlier one's
+/// place (`ino_add_ref`, `sbin/fsck_ffs/suj.c`), and frees the inode as
+/// the kind the last one says. The last file here takes the first one's
+/// entry, so only the record of its allocation can say so.
+#[test]
+fn an_inode_taken_a_third_time_is_replayed_as_what_it_became() {
+    if !have_makefs() {
+        std::eprintln!("no newfs (not FreeBSD): skipped");
+        return;
+    }
+    let work = scratch("suj-third");
+    let img = work.join("third.img");
+    let ok = Command::new("truncate")
+        .args(["-s", "24m"])
+        .arg(&img)
+        .status()
+        .unwrap()
+        .success()
+        && Command::new("newfs")
+            .args(["-j", "-b", "4096", "-f", "512"])
+            .arg(&img)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+    assert!(ok, "newfs");
+    let (fs, mut sum) = journal_fs(&img, None);
+    let who = maker(&mut Rng(1), Reserve::Allowed);
+    let make_in = |sum: &mut Summary, dir: u32, name: &[u8], kind| {
+        let mut dip = fs.inode(&(), dir).unwrap();
+        fs.create(&(), sum, dir, &mut dip, name, kind, &who)
+            .unwrap()
+            .0
+    };
+    // Everything written and done, with no checkpoint: the records stay.
+    let write_all = |sum: &mut Summary| {
+        for _ in 0..20 {
+            fs.io().write_data_out(usize::MAX);
+            fs.io().land_all();
+            let dirty: Vec<u64> = fs.io().dirty.borrow().iter().copied().collect();
+            for at in dirty {
+                fs.io().write_buf(at);
+            }
+            do_work(&fs, sum);
+        }
+    };
+    let p = make_in(&mut sum, ROOT_INO, b"p", ops::NewKind::Directory);
+    let x = make_in(&mut sum, p, b"a", ops::NewKind::Regular);
+    // Holds the place after `a`, so that a long name goes past it.
+    make_in(&mut sum, p, b"z", ops::NewKind::Regular);
+    write_all(&mut sum);
+    let mut ip = fs.inode(&(), x).unwrap();
+    remove_from(&fs, &mut sum, p, b"a", x, &mut ip);
+    write_all(&mut sum);
+    let long = [b'd'; 40];
+    assert_eq!(make_in(&mut sum, p, &long, ops::NewKind::Directory), x);
+    write_all(&mut sum);
+    let mut pdir = fs.inode(&(), p).unwrap();
+    let mut ip = fs.inode(&(), x).unwrap();
+    fs.rmdir(&(), &mut sum, p, &mut pdir, &long, x, &mut ip, NOW)
+        .unwrap();
+    write_all(&mut sum);
+    assert_eq!(make_in(&mut sum, p, b"a", ops::NewKind::Regular), x);
+    // The group alone goes out, claiming it (and the journal first).
+    let sb = fs.superblock();
+    fs.io()
+        .write_buf(sb.cgtod(x / sb.ipg) * u64::from(sb.fsize));
+    let group_only = work.join("group.img");
+    std::fs::write(&group_only, &*fs.io().disk.borrow()).unwrap();
+    // And with everything written, the file is there after the replay.
+    write_all(&mut sum);
+    let all = work.join("all.img");
+    std::fs::write(&all, &*fs.io().disk.borrow()).unwrap();
+    fsck_replays(&all, true).unwrap_or_else(|e| panic!("with all written: {e}"));
+    let bytes = std::fs::read(&all).unwrap();
+    let back = Ufs::open(&(), &bytes[..], 512).unwrap();
+    let pdir = back.inode(&(), p).unwrap();
+    assert_eq!(back.lookup(&(), &pdir, b"a").unwrap(), Some(x), "the file");
+    fsck_replays(&group_only, true).unwrap_or_else(|e| panic!("with the group written: {e}"));
+    settled(&fs, &mut sum, "in the end");
     let _ = std::fs::remove_dir_all(&work);
 }

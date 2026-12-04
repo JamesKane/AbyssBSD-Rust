@@ -459,12 +459,24 @@ After P11.3-P11.5, which all change what is measured.
   - Stock `fsck_ffs` can leave the blocks under a freed indirect block allocated: `blk_isfree`
     (`sbin/fsck_ffs/suj.c`) hands `ffs_isblock` a fragment's number where it takes a block's.
     The tests accept that where the replay says it did not follow an indirect block.
-  - **Open:** `crash-test --journal --seed 11` fails, on this change and (differently) without
-    it. One image replayed to a negative directory count, which FreeBSD then refuses to mount:
-    the replay freed 71 directories in a group whose header counted 47. An inode number used for
-    both a file and a directory within the journal is involved; the exact window is not proven.
-    The host test `crashes_with_a_small_journal_are_repaired` with `UFS_SOFT_SEEDS=40
-    UFS_SOFT_CRASHES=15` fails once, at seed 3429, with `LOST 1 DIRECTORIES`.
+  - A replay could leave a group's count of directories wrong, below nothing at worst, which
+    FreeBSD refuses to mount. Two causes, both fixed. A freed inode number was taken as the
+    other kind (directory or not) before its group on the disk had it free: it is now held
+    until then. And every "look at this inode" record named the same offset, so `fsck_ffs`
+    merged a later one into an earlier one's place and judged an inode used three times by the
+    second use: it could free an `fsync`ed file. Each such record now has an offset of its own.
+    The tests and `crash-test` now compare each group's count after the replay with a full
+    check's.
+  - **Open,** all seen with `crash-test --journal` both with and without the fixes above (the
+    round and the symptom differ from run to run):
+    - An unreferenced directory, with another named and of length zero. Neither has a record in
+      the journal, which wraps in some five seconds, so their records were retired while the
+      disk still held them half done. The checkpoint (`checkpoint`, `kernel/src/fs/ufs.rs`) is
+      the first suspect.
+    - A moved directory's `..` naming its old parent (seeds 5 and 11).
+    - A file's size past the end of what is allocated to it (seed 5).
+    - The host test `crashes_with_a_small_journal_are_repaired` with `UFS_SOFT_SEEDS=40
+      UFS_SOFT_CRASHES=15` failed once, at seed 3429, with `LOST 1 DIRECTORIES`.
 - A full run of `p11` takes about 50 minutes a system, so three runs are some five hours.
 
 - **The P11 suite** (PERFORMANCE.md §5): the AbyssBSD build, clean and incremental, on both

@@ -259,15 +259,28 @@ impl<'a> Cg<'a> {
 
     /// The first free inode at or after `from` (a byte's worth at a time,
     /// as FreeBSD's `memcchr` scan), wrapping to the start.
-    pub(crate) fn find_free_inode(&self, from: u32, ipg: u32) -> Option<u32> {
+    pub(crate) fn find_free_inode(
+        &self,
+        from: u32,
+        ipg: u32,
+        mut may: impl FnMut(u32) -> bool,
+    ) -> Option<u32> {
         let map = self.iusedoff();
         let bytes = ipg.div_ceil(8);
         let start = from / 8;
         (start..bytes)
             .chain(0..=start.min(bytes.saturating_sub(1)))
-            .find(|&i| self.b[map + idx(i)] != 0xff)
-            .map(|i| i * 8 + (!self.b[map + idx(i)]).trailing_zeros())
-            .filter(|&i| i < ipg)
+            .find_map(|i| {
+                let mut free = !self.b[map + idx(i)];
+                while free != 0 {
+                    let n = i * 8 + free.trailing_zeros();
+                    if n < ipg && may(n) {
+                        return Some(n);
+                    }
+                    free &= free - 1;
+                }
+                None
+            })
     }
 
     // Whole blocks, by block number in the group (`ffs_isblock` and

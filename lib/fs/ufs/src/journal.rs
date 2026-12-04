@@ -53,8 +53,9 @@
 //!
 //! Two records here have no counterpart in FreeBSD's kernel, though the
 //! reader takes them as any other. Both are references added at
-//! [`NO_OFFSET`], where no entry can be, so they count for nothing and
-//! only make `fsck_ffs` look at the inode:
+//! [`NO_OFFSET`] or past it ([`Journal::look_at`]), where no entry can
+//! be, so they count for nothing and only make `fsck_ffs` look at the
+//! inode:
 //! - A new inode gets one when it is allocated, since its entry's offset
 //!   is not known yet (FreeBSD's kernel holds the record back, and rolls
 //!   the allocation back in the bitmap it writes meanwhile); the record
@@ -258,7 +259,13 @@ impl Journal {
     }
 
     /// Records that inode `ino` (of `mode`) is to be looked at: a
-    /// reference at [`NO_OFFSET`] of `parent`, which counts for nothing.
+    /// reference at [`NO_OFFSET`] or past it of `parent`, which counts
+    /// for nothing. Each takes an offset of its own: `fsck_ffs` puts a
+    /// record that names an offset already seen in the earlier one's
+    /// place (`ino_add_ref`) or drops it, and frees an inode as the kind
+    /// the last record says. One at its own offset is last when made, so
+    /// an inode number used again is freed as what it is now, and the
+    /// group's count of directories stays right.
     pub fn look_at(&mut self, ino: u32, parent: u32, mode: u16) {
         self.reference(RefRec {
             op: JOP_ADDREF,
@@ -266,7 +273,7 @@ impl Journal {
             parent,
             nlink: 0,
             mode,
-            diroff: NO_OFFSET,
+            diroff: NO_OFFSET + (self.made & (NO_OFFSET - 1)),
         });
     }
 
