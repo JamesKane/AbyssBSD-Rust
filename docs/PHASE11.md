@@ -457,6 +457,10 @@ After P11.3-P11.5, which all change what is measured.
   itself 20% faster than in the run before. On AbyssBSD's side create, parallel create and
   parallel rename were 12 to 16% slower, rename, unlink and parallel unlink 6 to 7%: probably
   the cost of the added ordering, unconfirmed on one run.
+- `build` and `kbuild` again after those fixes (`95459240`, 2026-12-04, one run): `build` 1.016,
+  pass (clean 1.009, 503 s against 498; incremental 1.022, 446 s against 436); `kbuild` 0.974,
+  pass (toolchain 0.960, 71 s; kernel 0.990, 239 s). Both systems build the tree about 3% slower
+  than at `5ee19b50` (FreeBSD's clean build 480 s then).
 - Found by the crash tests on the way:
   - A directory moved could lose its old name before its `..` reached the disk, which the replay
     does not repair. Fixed: the old name waits for `..`.
