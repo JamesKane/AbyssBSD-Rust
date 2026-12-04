@@ -560,8 +560,7 @@ After P11.3-P11.5, which all change what is measured.
     FreeBSD it cured each of four slow cores it was written on (`cpuctl`; three boots), and a
     slow core left alone stayed slow until its own turn.
     Every timing there rewrote `LSTAR` and stuck cores stayed stuck, so writing a register is
-    not what cures; stock had no such control. Whether one thread's barrier clears its sibling's
-    state is not tested.
+    not what cures; stock had no such control. One thread's barrier clears both threads (below).
   - Counted per `syscall` through the usual and a copied entry, on the same stuck core, there
     are three shapes: 16 to 19 cycles more with two 4 KiB instruction page walks (the two user
     code pages); 12 cycles more with no walk (one core); and, at the 77 ns level, 47 more with
@@ -569,10 +568,31 @@ After P11.3-P11.5, which all change what is measured.
     predictor structure holds the state, and why it leads to walks, is not known.
   - Stock's gate CPU is not exempt: in one of the barrier boots stock's CPU 2 read 70 ns until
     the barrier.
+  - Measured on AbyssBSD, four boots. **Sibling:** a barrier on either thread cleared both, on
+    nine of nine slow cores: three with the other thread idle, three with it spinning in user
+    mode, three with it making `getpid` calls. Moving between the threads, or the same load
+    without the barrier, cleared none. (One boot's first pass is left out: for about two seconds
+    every CPU read 70 to 84 ns, cause unknown.)
+  - **Cost** (three boots, in core cycles): a system call that issues the barrier and nothing
+    else, repeated, takes 2,127 cycles, against 222 for the same call doing nothing: about
+    1,900 cycles, or 0.64 µs at 3000 MHz, relearning of that test path included. The `getpid`
+    calls that follow lose a further 370 cycles or so, nearly all in the first ten. A floor: real
+    code has more branches to relearn.
+  - **How soon it returns:** with every thread given the barrier, no core stayed slow over two
+    minutes of idle watched every five seconds, or over three minutes unwatched (four boots;
+    single slow readings did occur and were gone at the next). But a loop that writes 50 small
+    files, runs `fsync` on each and removes them, taking well under a second, left the core it
+    was bound to slow, and it stayed so, in four of four boots after the barrier and two of four
+    after clearing by `HLT` instead. A large write, a `/dev/random` read and timer wakeups did
+    not. Which part of the loop does it (it also starts 50 programs) is not known.
+  - `getpid` on the gate's CPU read 60.2 to 61.9 ns when run straight after a barrier on every
+    thread (three runs in each of four boots), against stock's 63.9 to 64.7.
   - FreeBSD's kernel sources (16-CURRENT, which were searched whole; 15.1 was not) define the
-    barrier's register and nowhere write it. What AbyssBSD could do: issue it now and then (on entering a long idle, or on a slow timer),
-    which bounds how long a core stays slow; its cost and how soon the state returns are not yet
-    measured; a barrier policy has no FreeBSD precedent and needs a ruling. Or an idle policy that halts both threads, or a ruling on the gate.
+    barrier's register and nowhere write it. AbyssBSD could issue it now and then (on a long
+    idle, or on a slow timer): at once a second the cost is about one millionth of a core. It
+    bounds how long a core stays slow, not whether work sets it again within the second. Such a
+    policy has no FreeBSD precedent and needs a ruling, as would relying on `HLT` or changing the
+    gate.
   - The gate itself has not been run on the fix: only `ubench`'s `getpid` line.
   - Stock: with `machdep.idle=hlt`, none of 19 system calls made a core slow, and its copy
     routines lie some 150 KiB from `fast_syscall_common`. As booted, stock still had slow cores
