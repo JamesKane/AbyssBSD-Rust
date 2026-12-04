@@ -467,14 +467,15 @@ After P11.3-P11.5, which all change what is measured.
     second use: it could free an `fsync`ed file. Each such record now has an offset of its own.
     The tests and `crash-test` now compare each group's count after the replay with a full
     check's.
-  - **Open,** all seen with `crash-test --journal` both with and without the fixes above (the
-    round and the symptom differ from run to run):
+  - **Open** (the round and the symptom differ from run to run; the first two were also seen
+    without the fixes above):
     - An unreferenced directory, with another named and of length zero. Neither has a record in
       the journal, which wraps in some five seconds, so their records were retired while the
       disk still held them half done. The checkpoint (`checkpoint`, `kernel/src/fs/ufs.rs`) is
       the first suspect.
     - A moved directory's `..` naming its old parent (seeds 5 and 11).
-    - A file's size past the end of what is allocated to it (seed 5).
+    - A file's size past the end of what is allocated to it (seed 5, seen only without those
+      fixes).
     - The host test `crashes_with_a_small_journal_are_repaired` with `UFS_SOFT_SEEDS=40
       UFS_SOFT_CRASHES=15` failed once, at seed 3429, with `LOST 1 DIRECTORIES`.
 - A full run of `p11` takes about 50 minutes a system, so three runs are some five hours.

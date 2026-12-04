@@ -482,7 +482,7 @@ fn replay(img: &Path, kept: &[String]) -> std::result::Result<Vec<String>, Strin
          { ls -l $HOME/abyss/crash-look/w/keep; doas -n umount $HOME/abyss/crash-look; }",
     )
     .map_err(|e| e.to_string())?;
-    if !mounted && listing.contains("mount: ") {
+    if !mounted && listing.lines().any(|l| l.starts_with("mount: ")) {
         return Err(format!(
             "FreeBSD does not mount the replayed file system (groups' directories \
              {replayed}):\n{text}\n{listing}"
