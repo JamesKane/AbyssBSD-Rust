@@ -506,22 +506,38 @@ After P11.3-P11.5, which all change what is measured.
     `crash-test --journal` seeds 3, 5, 7, 11, 13, 21 and 31 pass 8 rounds. Crash seeds depend
     on timing (5, 7 and 11 also passed before the `..` fix): what shows each fix is its host
     test, which failed before it.
-- **X870E `syscall`, under way (2026-12-04, `320936c7`, pinned at 3000 MHz).** ADR-0028's picture
-  of one level per boot is wrong. Neither the loader's slide nor the kernel's physical base moves
+- **X870E `syscall`, under way (2026-12-04, pinned at 3000 MHz).** ADR-0028's picture of one
+  level per boot is wrong. Neither the loader's slide nor the kernel's physical base moves
   `getpid` (12 boots, 12 slides, one base). Both systems have two states, about 6 ns apart, that
   belong to a core (both its threads) and change over time. In the slow one, a user `ret` after a
   `syscall` made in another page, which is libc's stub, is followed by a 4 KiB instruction page
-  walk for each user code page used (stock, `hwpmc`). The same pages joined by jumps, or called
-  and returned from before the `syscall`, cost nothing. Without the walks AbyssBSD is ahead:
-  about 61 ns against stock's usual 64.4. With them, AbyssBSD takes 66.8 and stock 70.5.
-  AbyssBSD's cores are nearly all slow, stock's only some, hence the gate's 1.03 to 1.04.
-  - A slow stock core cleared when `machdep.idle` was set to `hlt`, and stayed clear back under
-    `MWAIT` for the two minutes watched (one core, once).
-  - AbyssBSD booted with `abyss.idle.hlt` (three boots) had every core fast but CPU 0, which was
-    slow in three of six samples; the `MWAIT` boot between them had most cores slow. `HLT` is no
-    fix as it stands: its wake takes ten microseconds and more on this part.
-  - **Not known:** what puts a core into the slow state, and why AbyssBSD's cores get there and
-    stay. The gate times `getpid` on CPU 2.
+  walk for each user code page used (stock, `hwpmc`). Calls and returns made before the `syscall`
+  cost nothing. Jumps in place of the calls cost little, though on AbyssBSD's slow cores they too
+  rose, by about 4 ns. `HLT` returns a core to the fast state; under `MWAIT` idle, which AbyssBSD
+  uses from the start, a core stays slow.
+  - **One setter found and removed (`0661658d`).** One pass through the copy routine that opens
+    user access (`abyss_user_copy_smap`), even of zero bytes between kernel addresses, made a
+    core slow, where the routine shared a 4 KiB page with the entry `LSTAR` named, as link order
+    had it. In test kernels: byte-identical copies of the routine elsewhere did not do it (six
+    places, 330 trials each, the original flipping 330 of 330 in the same kernel); the original
+    with `LSTAR` on a copy of the entry elsewhere did not; and that pair of copies, on a page of
+    their own, did it again (300 of 300). The routine without `stac` and `clac`, and the
+    one-word load that opens user access on the same page, did not. Not separated: sharing the
+    page from lying near (the pair kept the 169 bytes between the entry's end and the routine);
+    nor is the mechanism known. The routines now have pages of their own.
+  - **With it removed,** a test kernel booted under `HLT` idle and then switched to `MWAIT` kept
+    all 12 cores fast, none of 28 kinds of kernel work (system calls, faults, `fork`, `exec`,
+    signals, switches between processes, another core's unmapping) made one slow, and the gate's
+    `getpid` on CPU 2 took 60.2 to 60.4 ns, against 66.7 to 67.4 unfixed and stock's 63.9 to 64.7.
+  - **The gate is not yet passed.** Booted as shipped, into `MWAIT`, the fixed kernel still had
+    CPUs 2 and 6 slow from the first look, 42 s after power on, and `getpid` took 66.6 to
+    67.7 ns. Something else makes cores slow during boot; it is not yet known.
+  - FreeBSD 15.1 idles with `HLT` early in boot, until the ACPI processor driver installs its
+    `MWAIT` hook (`cpu_machdep.c`, `acpi_cpu.c`). Doing the same might hide the second setter;
+    not tried, and it needs wakeup and context switch numbers.
+  - Stock: with `machdep.idle=hlt`, none of 19 system calls made a core slow, and its copy
+    routines lie some 150 KiB from `fast_syscall_common`. As booted, stock still had a few slow
+    cores (3 or 4 of 12 in two boots), which `hlt` cleared: its setter is not known either.
 - Found on the X870E on the way, under the 30 November kernel: two files in `/var/spool/dma` held
   a link count of 2 for one name, on a root marked clean (repaired with `fsck_ffs -y`). It fits
   the lost soft-updates dependencies fixed in P11.1, which that kernel lacked; not proven. After
