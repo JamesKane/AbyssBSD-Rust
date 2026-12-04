@@ -591,10 +591,10 @@ After P11.3-P11.5, which all change what is measured.
     before it ran first on the same CPU each time, an earlier run of the loop alone after `HLT`
     clears turned nothing slow, and it also starts 50 programs. The `HLT` passes always came
     second, so the difference between four and two says nothing about the two ways of clearing.
-  - **What in that loop does it** (four more boots, `w13`: the barrier on every thread, one job
+  - **What in that loop does it** (five more boots, `w13`: the barrier on every thread, one job
     bound to one of three CPUs, both its threads read at once and two seconds later; "slow" is
     64 ns or above at all four readings, "part-way" any other trial with a reading of 61.5 or
-    above; jobs in rotating order, about 21 trials each, jobs compared within a boot):
+    above; jobs in rotating order, 20 to 30 trials each, jobs compared within a boot; five boots):
 
     | Boot | Job (starts per trial) | slow | part-way |
     |---|---|---|---|
@@ -612,11 +612,22 @@ After P11.3-P11.5, which all change what is measured.
     | 4 | 1,500 starts of the loader-only program | 5 of 21 | 10 |
     | 4 | 1,500 starts through a stand-in loader of one page that only exits | 0 of 21 | 1 |
     | 4 | 1,500 starts of static programs each making one of `sigfastblock`, `sysarch`, `mmap` and `mprotect`, or `getdirentries` | 0 of about 21 each | 0, 0, 0, 2 |
+    | 5 | 1,500 starts of the loader-only program | 8 of 28 | 12 |
+    | 5 | 1,500 starts through the one-page stand-in, checked to have run | 0 of 28 | 4 |
+    | 5 | 1,500 starts of a static program making the loader-only start's whole list of system calls, in order | 0 of 29 | 4 |
+    | 5 | 1,500 starts through a stand-in with 32 pages of text run through and 20 pages of data and bss written | 0 of 28 | 5 |
+    | 5 | 500 files written, `fsync`ed and removed by one process | 0 of 30 | 2 |
 
     Every slow trial read fast through the copied entry, so it is the same state. The setter is
-    not the file writes as run (they were not run at a higher count): the loop's 51 program
-    starts of dynamic programs are enough, and the runtime loader's own run is enough for some
-    of it. More starts did not give more flips (loader-only: 4 of 21 at 500, 5 at 1,500).
+    not the file writes, even at ten times the loop's: the loop's 51 starts of dynamic programs
+    are enough, and starts in which only the runtime loader runs are enough for some of it (a
+    full `/usr/bin/true` did more in the same boot). More starts did not give more flips
+    (loader-only: 4 of 21 at 500, 5 of 21 and 8 of 28 at 1,500), so it is not a fixed chance per
+    start. What the loader does that matters is not found: neither its system calls replayed by
+    a static program, nor an interpreter of a similar shape, nor the kernel's start of a program
+    with an interpreter did it. What remains is the loader's own user code, the same binary
+    stock runs, or its pattern of faults, which the stand-in only roughly copies. Whether stock
+    turns slow under the same job is the next thing to test (barrier through `cpuctl`).
   - Apart from the per-core state, every CPU at once read 64 to 85 ns twice in the four boots,
     for a scan or a few (once straight after the large write, once 46 s after a boot), and about
     62 on a few other scans. Cause unknown; a benchmark run can fall in one.
