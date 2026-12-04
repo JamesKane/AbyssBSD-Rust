@@ -671,12 +671,19 @@ After P11.3-P11.5, which all change what is measured.
     somewhat more than the loader alone, in all four runs on the two systems (45 against 31 of
     143 fully slow, 500 starts each); no rung accounts for it. Five times the loader-only
     starts added almost nothing (9 to 10, and 7 to 9, of 36), so the rate levels off within a
-    trial and run time is not shown to be the variable. On stock a full start takes 96 page
-    faults and the loader-only one 18, with 2 voluntary context switches each; AbyssBSD
-    reports zeros: its fault counts are never filled in, and it does not count the switch a
-    thread makes in exiting, which FreeBSD's `thread_exit` does (gaps found here). So per-start
-    counts were not compared. Where each system places the images was not measured
-    (both randomize position-independent programs).
+    trial and run time is not shown to be the variable. Per start (`wait4`, 500 starts), which
+    AbyssBSD reported as zeros until then (fault and signal counts were never filled in, nor
+    was the switch a thread makes in exiting, which FreeBSD's `thread_exit` counts; fixed,
+    `misccalls`):
+
+    | Program | AbyssBSD minor, major faults; voluntary switches | Stock |
+    |---|---|---|
+    | `/usr/bin/true` | 146.5, 0.00; 1.0 | 95.8, 0.00; 2.0 |
+    | loader only | 18.5, 0.00; 1.0 | 18.8, 0.00; 2.0 |
+    | static program | 47.1, 0.09; 1.1 | 45.4, 0.02; 1.0 |
+
+    So loading `libc` takes AbyssBSD about 50 more faults a start than stock; why, and what
+    that costs, has not been looked at. Where each system places the images is below.
   - AbyssBSD only: 43 of 249 trials had the lowest of the four readings 1.5 to 4.5 ns above
     fast, and none of stock's 252. In 42 of the 43 all four stayed under the slow threshold,
     mostly between 62 and 64 ns; the two threads differed by over 1 ns at some time in 12. The
