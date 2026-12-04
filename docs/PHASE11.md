@@ -645,14 +645,23 @@ After P11.3-P11.5, which all change what is measured.
     | `sh -c true` (one start of a dynamic program) | 0 of 21 | 1 of 21 |
     | forks; static program; one-page stand-in; replayed calls; shaped stand-in; files × 10 | 0 in all | 0 in all |
 
-    The barrier returned every one of the 29 slow cores to fast. (AbyssBSD, same trials, slow:
-    `/usr/bin/true` 9 and 8 of 21; loader-only 4 of 21 at 500, 5 of 21 and 8 of 28 at 1,500,
-    with more part-way trials than stock, which showed almost none.) So this setter is the
-    processor's response to the loader's run under either kernel, not a fault of AbyssBSD's.
-    The two systems' states match: AbyssBSD reads about 60.5 ns fast and 66.5 slow, stock 64.5
-    and 70.5. The `syscall` gate fails when AbyssBSD's measuring core is slow and stock's is not
-    (66.5 against 64.5), and in like states AbyssBSD is about 6% faster. What the gate should
-    do about a state the processor enters on both is an owner's decision.
+    The barrier returned 28 of the 29 slow cores to fast (the other read 66.0 on one thread).
+    So this setter exists under both kernels. How often it takes is not the same. Counted alike
+    on both (both threads at both times, slow 4.5 ns or more above the system's fast level,
+    part-way 1.5 ns or more):
+
+    | Job | AbyssBSD slow, part-way | Stock slow, part-way |
+    |---|---|---|
+    | 500 starts of `/usr/bin/true` | 17 and 8 of 42 | 6 and 0 of 42 |
+    | loader-only starts, both counts | 16 and 19 of 70 | 22 and 0 of 102 |
+
+    AbyssBSD turned slow nearly three times as often on full starts, where the full start also
+    did more than the loader alone (on stock it did less, in both boots), and often stopped
+    part-way, which stock did not. Neither difference is explained. The step between fast and
+    slow is about 6 ns on both (this probe: AbyssBSD 60.5 to 66.5, stock 64.5 to 70.5;
+    AbyssBSD has also read 77, which stock did not here). The gate has not been run on the fix,
+    and the two systems' cores are not equally likely to be slow when it is. Finding what a
+    full start adds on AbyssBSD, or an owner's ruling on the gate, remain.
   - Apart from the per-core state, every CPU at once read 64 to 85 ns twice in the four boots,
     for a scan or a few (once straight after the large write, once 46 s after a boot), and about
     62 on a few other scans. Cause unknown; a benchmark run can fall in one.
