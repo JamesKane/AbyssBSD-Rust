@@ -8,6 +8,7 @@
 //! exact as entries come and go. It is never written: it is rebuilt from
 //! the directory after the vnode is reclaimed.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use intmap::IntMap;
@@ -17,14 +18,31 @@ use intmap::IntMap;
 pub const MIN_SIZE: u64 = 2560;
 
 /// A directory's index.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct DirHash {
     /// Each live name's inode, and the byte offset of its entry.
     pub(crate) names: Names,
     /// Each chunk's largest free slot: the most bytes a new entry there
-    /// could take.
+    /// could take now.
     pub(crate) free: Vec<u16>,
+    /// The chunks with an empty slot that is not free yet: a rename's old
+    /// name, held until its new one is on the disk
+    /// ([`crate::softdep::Deps::hold_removal`]). Each with one such slot
+    /// (its buffer's address, and the byte in it), to ask about again.
+    held: BTreeMap<u64, (u64, u32)>,
+    /// The chunk in `held` asked about last.
+    asked: u64,
 }
+
+/// Two indexes are equal if they say the same of the directory; what
+/// each will ask the tracker about next is no part of that.
+impl PartialEq for DirHash {
+    fn eq(&self, other: &Self) -> bool {
+        self.names == other.names && self.free == other.free
+    }
+}
+
+impl Eq for DirHash {}
 
 impl DirHash {
     /// The first chunk with a slot of at least `need` bytes.
@@ -33,6 +51,39 @@ impl DirHash {
             .iter()
             .position(|&f| usize::from(f) >= need)
             .map(crate::len64)
+    }
+
+    /// Chunk `c` has room for `free` bytes now, and a held slot `held`
+    /// if it has any.
+    pub(crate) fn set_chunk(&mut self, c: u64, free: u16, held: Option<(u64, u32)>) {
+        if let Some(f) = self.free.get_mut(crate::idx64(c)) {
+            *f = free;
+        }
+        match held {
+            Some(slot) => {
+                self.held.insert(c, slot);
+            }
+            None => {
+                self.held.remove(&c);
+            }
+        }
+    }
+
+    /// The chunks with held slots.
+    pub(crate) fn held_chunks(&self) -> usize {
+        self.held.len()
+    }
+
+    /// The next chunk with a held slot to ask about, and that slot: each
+    /// in turn.
+    pub(crate) fn next_held(&mut self) -> Option<(u64, u64, u32)> {
+        let (&c, &(at, off)) = self
+            .held
+            .range(self.asked.saturating_add(1)..)
+            .next()
+            .or_else(|| self.held.iter().next())?;
+        self.asked = c;
+        Some((c, at, off))
     }
 
     /// The live names indexed.

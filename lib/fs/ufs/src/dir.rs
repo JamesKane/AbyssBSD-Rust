@@ -103,10 +103,12 @@ pub struct Links {
     pub mode: u16,
 }
 
-/// The largest free slot of the chunk whose bytes are `chunk` (sound: just
-/// changed): the most bytes a new entry there could take.
-fn most_free(chunk: &[u8]) -> usize {
+/// The largest free slot of directory chunk `chunk`, leaving out the
+/// empty slots (at their byte in it) that `held` says are not free yet,
+/// and the first of those.
+fn most_free(chunk: &[u8], mut held: impl FnMut(usize) -> bool) -> (usize, Option<usize>) {
     let mut most = 0;
+    let mut first_held = None;
     let mut at = 0;
     while at + HEADER <= chunk.len() {
         let ino = u32::from_le_bytes([chunk[at], chunk[at + 1], chunk[at + 2], chunk[at + 3]]);
@@ -114,15 +116,19 @@ fn most_free(chunk: &[u8]) -> usize {
         if reclen == 0 {
             break;
         }
-        let used = if ino == 0 {
-            0
+        if ino == 0 && held(at) {
+            first_held.get_or_insert(at);
         } else {
-            dirsiz(usize::from(chunk[at + 7]))
-        };
-        most = most.max(reclen.saturating_sub(used));
+            let used = if ino == 0 {
+                0
+            } else {
+                dirsiz(usize::from(chunk[at + 7]))
+            };
+            most = most.max(reclen.saturating_sub(used));
+        }
         at += reclen;
     }
-    most
+    (most, first_held)
 }
 
 /// Writes an entry at `at` of block bytes `b`.
@@ -299,14 +305,20 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
         let mut h = crate::dirhash::DirHash::default();
         let chunks = dir.size.div_ceil(crate::len64(DIRBLKSIZ));
         h.free = alloc::vec![0; crate::idx64(chunks)];
+        let journaled = self.journaled();
+        let mut held = alloc::vec::Vec::new();
         self.scan(cx, dir, |s, n| {
-            let c = crate::idx64(s.offset / crate::len64(DIRBLKSIZ));
+            let c = s.offset / crate::len64(DIRBLKSIZ);
+            if s.ino == 0 && journaled && self.held_slot(cx, s) {
+                held.push((c, (s.addr * u64::from(self.sb.fsize), count32(s.at))));
+                return false;
+            }
             let free = if s.ino == 0 {
                 s.reclen
             } else {
                 s.reclen - dirsiz(s.namlen)
             };
-            if let Some(f) = h.free.get_mut(c) {
+            if let Some(f) = h.free.get_mut(crate::idx64(c)) {
                 *f = (*f).max(reclen16(free));
             }
             if s.ino != 0 {
@@ -314,7 +326,81 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
             }
             false
         })?;
+        for (c, slot) in held {
+            let free = h.free.get(crate::idx64(c)).copied().unwrap_or(0);
+            h.set_chunk(c, free, Some(slot));
+        }
         dir.dirhash = Some(alloc::boxed::Box::new(h));
+        Ok(())
+    }
+
+    /// Whether empty slot `s` still has its old entry on the disk, held
+    /// there for a rename ([`crate::softdep::Deps::hold_removal`]): it
+    /// is not free yet.
+    fn held_slot(&self, cx: &B::Cx, s: &Slot) -> bool {
+        self.entry_held(cx, s.addr * u64::from(self.sb.fsize), count32(s.at))
+    }
+
+    fn entry_held(&self, cx: &B::Cx, at: u64, off: u32) -> bool {
+        self.soft(cx, |d| d.entry_pending(at, off)).unwrap_or(false)
+    }
+
+    /// [`most_free`] of the chunk that holds byte `within` of the buffer
+    /// at `at` (bytes `b`), and the held slot to ask about, if any.
+    fn chunk_room(
+        &self,
+        cx: &B::Cx,
+        journaled: bool,
+        b: &[u8],
+        at: u64,
+        within: usize,
+    ) -> (u16, Option<(u64, u32)>) {
+        let start = within - within % DIRBLKSIZ;
+        let (most, held) = most_free(&b[start..start + DIRBLKSIZ], |off| {
+            journaled && self.entry_held(cx, at, count32(start + off))
+        });
+        (reclen16(most), held.map(|off| (at, count32(start + off))))
+    }
+
+    /// Reads chunk `c` of indexed directory `dir` again for its room.
+    fn dirhash_chunk(&self, cx: &B::Cx, dir: &mut crate::Inode, c: u64) -> Result<(), Error> {
+        let sb = &self.sb;
+        let offset = c * crate::len64(DIRBLKSIZ);
+        let lbn = offset / u64::from(sb.bsize);
+        let bsz = crate::idx(sb.block_size(dir.size, lbn));
+        let within = crate::idx64(offset % u64::from(sb.bsize));
+        let addr = self.bmap(cx, dir, lbn)?;
+        if addr == 0 || within + DIRBLKSIZ > bsz {
+            return Err(Error::Corrupt("hole in a directory"));
+        }
+        let at = addr * u64::from(sb.fsize);
+        let journaled = self.journaled();
+        let mut room = (0, None);
+        self.io.read(cx, at, bsz, &mut |b| {
+            room = self.chunk_room(cx, journaled, b, at, within);
+        })?;
+        if let Some(h) = dir.dirhash.as_mut() {
+            h.set_chunk(c, room.0, room.1);
+        }
+        Ok(())
+    }
+
+    /// Asks about the held slots of up to `n` chunks of indexed directory
+    /// `dir`, and counts as free again those that no longer are held.
+    pub(crate) fn dirhash_release(
+        &self,
+        cx: &B::Cx,
+        dir: &mut crate::Inode,
+        n: usize,
+    ) -> Result<(), Error> {
+        for _ in 0..n {
+            let Some((c, at, off)) = dir.dirhash.as_mut().and_then(|h| h.next_held()) else {
+                break;
+            };
+            if !self.entry_held(cx, at, off) {
+                self.dirhash_chunk(cx, dir, c)?;
+            }
+        }
         Ok(())
     }
 
@@ -349,42 +435,42 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
             } else {
                 s.reclen - dirsiz(s.namlen)
             };
-            // An empty slot whose entry is still on the disk, held there
-            // for a rename ([`crate::softdep::Deps::hold_removal`]), is
-            // not free yet.
-            free >= need
-                && !(journaled
-                    && s.ino == 0
-                    && self
-                        .soft(cx, |d| {
-                            d.entry_pending(s.addr * u64::from(self.sb.fsize), count32(s.at))
-                        })
-                        .unwrap_or(false))
+            free >= need && !(journaled && s.ino == 0 && self.held_slot(cx, s))
         };
-        let slot = match &dir.dirhash {
+        let slot = if let Some(h) = &dir.dirhash {
             // Indexed: the name is known not to be there, and the free map
             // names a chunk with room.
-            Some(h) => {
-                if h.names.contains_key(name) {
-                    return Err(Error::Exists);
-                }
-                match h.chunk_with(need) {
-                    // The chunk's room may be a slot held for a rename:
-                    // then any other will do.
-                    Some(c) => match self.scan_chunk(cx, dir, c, |s, _| fits(s))? {
-                        None if journaled => self.scan(cx, dir, |s, _| fits(s))?,
-                        found => found,
-                    },
-                    None => None,
-                }
+            if h.names.contains_key(name) {
+                return Err(Error::Exists);
             }
-            None => self.scan(cx, dir, |s, n| {
+            if journaled {
+                // Two a time: as fast as inserts can use what comes free.
+                let n = h.held_chunks().min(2);
+                self.dirhash_release(cx, dir, n)?;
+            }
+            let mut tried = None;
+            loop {
+                let Some(c) = dir.dirhash.as_ref().and_then(|h| h.chunk_with(need)) else {
+                    break None;
+                };
+                if tried.replace(c) == Some(c) {
+                    break None;
+                }
+                if let Some(s) = self.scan_chunk(cx, dir, c, |s, _| fits(s))? {
+                    break Some(s);
+                }
+                // The map counted a slot that is held: put it right, and
+                // go on to the next chunk with room.
+                self.dirhash_chunk(cx, dir, c)?;
+            }
+        } else {
+            self.scan(cx, dir, |s, n| {
                 if s.ino != 0 && n == name {
                     exists = true;
                     return true;
                 }
                 fits(s)
-            })?,
+            })?
         };
         if exists {
             return Err(Error::Exists);
@@ -395,7 +481,8 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
         if let Some(s) = slot {
             let at = s.addr * fsize;
             let lbn = s.offset / bsize;
-            let mut free = 0;
+            let indexed = dir.dirhash.is_some();
+            let mut room = (0, None);
             let offset = if s.ino == 0 {
                 s.offset
             } else {
@@ -413,8 +500,6 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
                         put_entry(b, s.at + used, ino, s.reclen - used, kind, name);
                         s.at + used
                     };
-                    let chunk = s.at - s.at % DIRBLKSIZ;
-                    free = most_free(&b[chunk..chunk + DIRBLKSIZ]);
                     if let Some(id) = entry {
                         self.soft(cx, |d| {
                             d.place_entry(
@@ -429,8 +514,11 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
                             );
                         });
                     }
+                    if indexed {
+                        room = self.chunk_room(cx, journaled, b, at, s.at);
+                    }
                 })?;
-            if dir.dirhash.is_some() {
+            if indexed {
                 let offset = if s.ino == 0 {
                     s.offset
                 } else {
@@ -439,9 +527,7 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
                 let c = s.offset / crate::len64(DIRBLKSIZ);
                 if let Some(h) = dir.dirhash.as_mut() {
                     h.names.insert(name, (ino, offset));
-                    if let Some(f) = h.free.get_mut(crate::idx64(c)) {
-                        *f = reclen16(free);
-                    }
+                    h.set_chunk(c, room.0, room.1);
                 }
             }
             return Ok(());
@@ -569,8 +655,10 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
         let at = s.addr * fsize;
         let lbn = s.offset / u64::from(self.sb.bsize);
         let mut removal = Removal::default();
-        // The slot it leaves free: the chunk's largest, or another is.
-        let mut freed = 0;
+        let indexed = dir.dirhash.is_some();
+        let journaled = self.journaled();
+        // What room the chunk is left with.
+        let mut room = (0, None);
         self.io
             .modify(cx, at, s.bsz, crate::Fill::Read, self.ordered(), &mut |b| {
                 // A rename's old name stays on the disk until the new one
@@ -585,41 +673,33 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
                 });
                 if let Some(r) = held {
                     b[s.at..s.at + 4].fill(0);
-                    freed = s.reclen;
                     removal = r;
-                    return;
-                }
-                match s.prev {
-                    None => {
-                        b[s.at..s.at + 4].fill(0);
-                        freed = s.reclen;
+                } else {
+                    match s.prev {
+                        None => b[s.at..s.at + 4].fill(0),
+                        Some(p) => {
+                            let len =
+                                usize::from(u16::from_le_bytes([b[p + 4], b[p + 5]])) + s.reclen;
+                            b[p + 4..p + 6].copy_from_slice(&reclen16(len).to_le_bytes());
+                        }
                     }
-                    Some(p) => {
-                        let len = usize::from(u16::from_le_bytes([b[p + 4], b[p + 5]])) + s.reclen;
-                        b[p + 4..p + 6].copy_from_slice(&reclen16(len).to_le_bytes());
-                        let used = if b[p..p + 4] == [0; 4] {
-                            0
+                    self.soft(cx, |d| {
+                        let gone = if rmdir {
+                            Gone::Dir(dir_ino)
                         } else {
-                            dirsiz(usize::from(b[p + 7]))
+                            Gone::Link
                         };
-                        freed = len - used;
-                    }
+                        removal = d.remove_entry(dir_ino, lbn, at, count32(s.at), s.ino, gone);
+                    });
                 }
-                self.soft(cx, |d| {
-                    let gone = if rmdir {
-                        Gone::Dir(dir_ino)
-                    } else {
-                        Gone::Link
-                    };
-                    removal = d.remove_entry(dir_ino, lbn, at, count32(s.at), s.ino, gone);
-                });
+                if indexed {
+                    room = self.chunk_room(cx, journaled, b, at, s.at);
+                }
             })?;
         if let Some(h) = dir.dirhash.as_mut() {
             let c = s.offset / crate::len64(DIRBLKSIZ);
             h.names.remove(name);
-            if let Some(f) = h.free.get_mut(crate::idx64(c)) {
-                *f = (*f).max(reclen16(freed));
-            }
+            h.set_chunk(c, room.0, room.1);
         }
         Ok((s.ino, removal))
     }

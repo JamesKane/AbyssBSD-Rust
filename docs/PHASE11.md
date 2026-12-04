@@ -449,6 +449,22 @@ After P11.3-P11.5, which all change what is measured.
   longer walks a whole object for each batch it takes ([SWAP.md](SWAP.md#5-progress)). kyua
   `sys/vm`, `sbin/swapon`, `sys/fs/tmpfs` and `sys/kern`: no unlisted failure but one timing case,
   since listed.
+- `fs.suj` passes, 0.753 (one run): create 1.035 (was 10.8), rename 0.909 (11.2), parallel
+  rename 0.600 (6.9), parallel create 2.72 (32.9). A rename's held slot was counted free by the
+  directory's index, so each insert that met one scanned the whole directory. The index now
+  leaves held slots out.
+- Found by the crash tests on the way:
+  - A directory moved could lose its old name before its `..` reached the disk, which the replay
+    does not repair. Fixed: the old name waits for `..`.
+  - Stock `fsck_ffs` can leave the blocks under a freed indirect block allocated: `blk_isfree`
+    (`sbin/fsck_ffs/suj.c`) hands `ffs_isblock` a fragment's number where it takes a block's.
+    The tests accept that where the replay says it did not follow an indirect block.
+  - **Open:** `crash-test --journal --seed 11` fails, on this change and (differently) without
+    it. One image replayed to a negative directory count, which FreeBSD then refuses to mount:
+    the replay freed 71 directories in a group whose header counted 47. An inode number used for
+    both a file and a directory within the journal is involved; the exact window is not proven.
+    The host test `crashes_with_a_small_journal_are_repaired` with `UFS_SOFT_SEEDS=40
+    UFS_SOFT_CRASHES=15` fails once, at seed 3429, with `LOST 1 DIRECTORIES`.
 - A full run of `p11` takes about 50 minutes a system, so three runs are some five hours.
 
 - **The P11 suite** (PERFORMANCE.md §5): the AbyssBSD build, clean and incremental, on both

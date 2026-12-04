@@ -761,12 +761,12 @@ pub(crate) fn fsck_preens(path: &std::path::Path) -> Result<BTreeSet<String>, St
 /// One `fsck_ffs -p` of image `path`, as a memory disk (preening wants a
 /// disk); returns what it printed.
 fn preen(path: &std::path::Path) -> Result<String, String> {
-    preen_with(path, true)
+    preen_with(path, Some("-f"))
 }
 
 /// As [`preen`]; without `force`, a file system with a journal is
 /// repaired from it (`-f` makes `fsck_ffs` pass the journal over).
-fn preen_with(path: &std::path::Path, force: bool) -> Result<String, String> {
+fn preen_with(path: &std::path::Path, more: Option<&str>) -> Result<String, String> {
     let md = Command::new("doas")
         .args(["-n", "mdconfig", "-a", "-t", "vnode", "-f"])
         .arg(path)
@@ -779,9 +779,7 @@ fn preen_with(path: &std::path::Path, force: bool) -> Result<String, String> {
     );
     let dev = std::format!("/dev/{unit}");
     let mut args = std::vec!["-n", "fsck_ffs", "-p"];
-    if force {
-        args.push("-f");
-    }
+    args.extend(more);
     args.push(&dev);
     let out = Command::new("doas").args(&args).output().unwrap();
     let _ = Command::new("doas")
@@ -801,7 +799,15 @@ fn preen_with(path: &std::path::Path, force: bool) -> Result<String, String> {
 /// want of room: `fsck_ffs` must not look at it, and repairs as without
 /// one.
 pub(crate) fn fsck_replays(path: &std::path::Path, whole: bool) -> Result<(), String> {
-    let text = preen_with(path, false)?;
+    // `-d`: the replay says what it skips.
+    let debug = preen_with(path, Some("-d"))?;
+    let unfollowed = debug.contains(" is not indir.");
+    // Its own report, without the record by record account.
+    let text: String = debug
+        .lines()
+        .filter(|l| l.starts_with("**") || l.contains("SU+J") || l.contains("journal"))
+        .flat_map(|l| [l, "\n"])
+        .collect();
     let skipped = text.contains("Skipping journal") || text.contains("SU+J INCONSISTENCY");
     if whole && skipped {
         return Err(std::format!("the journal was not used:\n{text}"));
@@ -848,6 +854,12 @@ pub(crate) fn fsck_replays(path: &std::path::Path, whole: bool) -> Result<(), St
         asked.starts_with("PARTIALLY TRUNCATED INODE I=")
             || (cut && asked == "BLK(S) MISSING IN BIT MAPS")
     };
+    // Stock `fsck_ffs` may leave the blocks under an indirect block that
+    // a file freed whole: `blk_isfree` (`sbin/fsck_ffs/suj.c`) hands
+    // `ffs_isblock` a fragment's number where it takes a block's, so the
+    // replay can think the indirect block free and not follow it. The
+    // blocks stay allocated, and FreeBSD's own journals leave the same.
+    let leaked = |asked: &str| unfollowed && asked == "BLK(S) MISSING IN BIT MAPS";
     let lag = |asked: &str| {
         asked.contains("IS AN EXTRANEOUS HARD LINK TO DIRECTORY")
             || (two_names && asked.starts_with("CURRENTLY POINTS TO I="))
@@ -856,6 +868,7 @@ pub(crate) fn fsck_replays(path: &std::path::Path, whole: bool) -> Result<(), St
             || asked == "SUMMARY INFORMATION BAD"
             || (asked.starts_with("INODE ") && asked.contains("BEYOND END OF ALLOCATED FILE"))
             || beyond(asked)
+            || leaked(asked)
     };
     let mut asked = "";
     for l in listing.lines() {
@@ -870,7 +883,7 @@ pub(crate) fn fsck_replays(path: &std::path::Path, whole: bool) -> Result<(), St
     }
     // And none of what is left is more than soft updates leave: the full
     // check, preening, repairs it alone.
-    preen_with(path, true)
+    preen_with(path, Some("-f"))
         .map(|_| ())
         .map_err(|e| std::format!("after the journal's replay:\n{text}\n{e}"))
 }
@@ -2709,4 +2722,175 @@ fn entries_waiting_in_a_directory_block_that_moves_go_with_it() {
         0,
         "renamed over, so freed"
     );
+}
+
+/// With a journal a rename holds the old name's slot until the new name
+/// is on the disk. The directory's index leaves such slots out, and
+/// counts them again once the tracker lets go of them: further renames
+/// use them, and the directory grows no more.
+#[test]
+fn a_directory_uses_held_slots_again_once_they_are_let_go() {
+    if !have_makefs() {
+        std::eprintln!("no newfs (not FreeBSD): skipped");
+        return;
+    }
+    let work = scratch("suj-held");
+    let img = work.join("held.img");
+    let ok = Command::new("truncate")
+        .args(["-s", "24m"])
+        .arg(&img)
+        .status()
+        .unwrap()
+        .success()
+        && Command::new("newfs")
+            .args(["-j", "-b", "4096", "-f", "512"])
+            .arg(&img)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+    assert!(ok, "newfs");
+    let (fs, mut sum) = journal_fs(&img, None);
+    const FILES: usize = 300;
+    let name = |g: usize, i: usize| std::format!("name-{g}-{i:04}").into_bytes();
+    let mut root = fs.inode(&(), ROOT_INO).unwrap();
+    let mut files = Vec::new();
+    for i in 0..FILES {
+        let who = maker(&mut Rng(1), Reserve::Allowed);
+        files.push(
+            fs.create(
+                &(),
+                &mut sum,
+                ROOT_INO,
+                &mut root,
+                &name(0, i),
+                ops::NewKind::Regular,
+                &who,
+            )
+            .unwrap(),
+        );
+    }
+    settle(&fs, &mut sum);
+    fs.dirhash_build(&(), &mut root, dirhash::MIN_SIZE).unwrap();
+    assert!(root.dirhash.is_some(), "a large directory gets an index");
+    let mut sizes = Vec::new();
+    for g in 1..=4 {
+        for (i, (ino, ip)) in files.iter_mut().enumerate() {
+            fs.rename(
+                &(),
+                &mut sum,
+                ROOT_INO,
+                &mut root,
+                &name(g - 1, i),
+                *ino,
+                ip,
+                None,
+                &name(g, i),
+                None,
+                NOW,
+                Reserve::Allowed,
+            )
+            .unwrap();
+        }
+        // Nothing has gone out: the old names' slots are all still held,
+        // and a fresh index agrees on what room there is.
+        let mut fresh = root.clone();
+        fresh.dirhash = None;
+        fs.dirhash_build(&(), &mut fresh, 0).unwrap();
+        assert_eq!(root.dirhash, fresh.dirhash, "round {g}");
+        assert!(fresh.dirhash.unwrap().held_chunks() > 0, "round {g}");
+        crash_ok(&fs, "after the renames");
+        settle(&fs, &mut sum);
+        sizes.push(root.size);
+        // The old names' links went with the work.
+        for (ino, ip) in &mut files {
+            *ip = fs.inode(&(), *ino).unwrap();
+        }
+    }
+    assert_eq!(sizes[3], sizes[0], "the directory kept growing: {sizes:?}");
+    for (i, (ino, _)) in files.iter().enumerate() {
+        assert_eq!(fs.lookup(&(), &root, &name(4, i)).unwrap(), Some(*ino));
+    }
+    // And asked about them all, the index holds none.
+    let held = root.dirhash.as_ref().unwrap().held_chunks();
+    fs.dirhash_release(&(), &mut root, held).unwrap();
+    assert_eq!(root.dirhash.as_ref().unwrap().held_chunks(), 0);
+    fs.write_summary(&(), &mut sum, true, 1_760_000_100)
+        .unwrap();
+    std::fs::write(&img, &*fs.io().disk.borrow()).unwrap();
+    fsck_clean(&img);
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// With a journal, a directory moved keeps its old name until its `..`
+/// names the new parent on the disk: a crash with every buffer written
+/// but the moved directory's own block is repaired by the replay.
+#[test]
+fn a_moved_directory_keeps_its_old_name_until_dotdot_is_out() {
+    if !have_makefs() {
+        std::eprintln!("no newfs (not FreeBSD): skipped");
+        return;
+    }
+    let work = scratch("suj-dotdot");
+    let img = work.join("dotdot.img");
+    let ok = Command::new("truncate")
+        .args(["-s", "24m"])
+        .arg(&img)
+        .status()
+        .unwrap()
+        .success()
+        && Command::new("newfs")
+            .args(["-j", "-b", "4096", "-f", "512"])
+            .arg(&img)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+    assert!(ok, "newfs");
+    let (fs, mut sum) = journal_fs(&img, None);
+    let mkdir = |sum: &mut Summary, dino: u32, dir: &mut Inode, name: &[u8]| {
+        let who = maker(&mut Rng(1), Reserve::Allowed);
+        fs.create(&(), sum, dino, dir, name, ops::NewKind::Directory, &who)
+            .unwrap()
+    };
+    let mut root = fs.inode(&(), ROOT_INO).unwrap();
+    let (a, _) = mkdir(&mut sum, ROOT_INO, &mut root, b"a");
+    let (b, _) = mkdir(&mut sum, ROOT_INO, &mut root, b"b");
+    let mut adir = fs.inode(&(), a).unwrap();
+    let (m, _) = mkdir(&mut sum, a, &mut adir, b"m");
+    settle(&fs, &mut sum);
+    let mut adir = fs.inode(&(), a).unwrap();
+    let mut bdir = fs.inode(&(), b).unwrap();
+    let mut mdir = fs.inode(&(), m).unwrap();
+    let own = fs.bmap(&(), &mdir, 0).unwrap() * u64::from(fs.superblock().fsize);
+    fs.rename(
+        &(),
+        &mut sum,
+        a,
+        &mut adir,
+        b"m",
+        m,
+        &mut mdir,
+        Some((b, &mut bdir)),
+        b"m",
+        None,
+        NOW,
+        Reserve::Allowed,
+    )
+    .unwrap();
+    for round in 0..8 {
+        let dirty: Vec<u64> = fs.io().dirty.borrow().iter().copied().collect();
+        for at in dirty {
+            if at != own {
+                fs.io().write_buf(at);
+            }
+        }
+        do_work(&fs, &mut sum);
+        let crash = work.join("crash.img");
+        std::fs::write(&crash, &*fs.io().disk.borrow()).unwrap();
+        fsck_replays(&crash, true).unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    settled(&fs, &mut sum, "in the end");
+    nothing_held(&fs, "in the end");
+    let _ = std::fs::remove_dir_all(&work);
 }

@@ -366,8 +366,9 @@ stages, each validated on the build server.
    - A truncation names, entry by entry, only what a kept indirect block loses; a block freed whole
      is named by the record of what pointed at it, and `fsck_ffs` follows it down.
    - With a journal, a rename keeps the old name on the disk until the new one is there, and a
-     moved directory's `..` waits for its new name; without those, a replay finds a link count
-     the records cannot explain.
+     moved directory's `..` waits for its new name, the old name staying until `..` is out; without those, a replay finds a link count
+     the records cannot explain. The old name's slot is not free until then: the directory's
+     index leaves it out, and asks the tracker about such chunks again, two at each insert.
    - All chunks of a new directory fragment are made valid empty chunks, since the replay reads
      directory blocks that the inode's size does not cover yet.
 

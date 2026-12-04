@@ -852,8 +852,14 @@ impl<B: BlockIo> Ufs<B> {
             mode: ip.mode,
         };
         // With a journal the old name stays on the disk until the new one
-        // is there.
-        let hold = if self.journaled() { entry } else { None };
+        // is there; a directory moved, until its `..` (which waits for
+        // the new name) names the new parent there too: the replay does
+        // not set `..` right.
+        let hold = if self.journaled() {
+            dotdot.or(entry)
+        } else {
+            None
+        };
         let (_, removal) = self.dir_remove(
             cx,
             from_dir_ino,

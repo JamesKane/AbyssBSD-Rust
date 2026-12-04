@@ -1106,9 +1106,9 @@ impl Deps {
     }
 
     /// Entry `id` (the `..` of a directory moved, about to be changed)
-    /// waits for entry `on` (the directory's new name) to be on the disk:
-    /// until then the old name is ([`Self::hold_removal`]), and `..`
-    /// agrees with it.
+    /// waits for entry `on` (the directory's new name) to be on the disk.
+    /// The old name is there until `..` is out too
+    /// ([`Self::hold_removal`]), so `..` always agrees with a name there.
     pub fn wait_entry(&mut self, id: Id, on: Id) {
         self.add_wait(id, Wait::Item(on));
     }

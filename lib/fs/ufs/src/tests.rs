@@ -679,6 +679,9 @@ pub(crate) fn workload<B: BlockIo<Cx = ()>>(
             fresh.dirhash = None;
             fs.dirhash_build(&(), &mut fresh, 0).unwrap();
             if dip.size == fresh.size {
+                // What came free since the directory was last added to.
+                let held = dip.dirhash.as_ref().map_or(0, |h| h.held_chunks());
+                fs.dirhash_release(&(), &mut dip, held).unwrap();
                 assert_eq!(
                     dip.dirhash, fresh.dirhash,
                     "step {step} (op {op}): index of {d}"

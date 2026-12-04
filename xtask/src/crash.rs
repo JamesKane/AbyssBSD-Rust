@@ -405,15 +405,18 @@ fn kept(log: &str) -> Vec<String> {
 /// design (`lib/fs/ufs`'s `fsck_replays` has the reasons; FreeBSD's own
 /// journals leave the same): `asked` is the line before a question,
 /// `two_names` whether the listing has a directory with two names (whose
-/// `..` then disagrees with the name `fsck_ffs` would rather remove), and
+/// `..` then disagrees with the name `fsck_ffs` would rather remove),
 /// `cut` whether it has a file with blocks past its size (which pass 5
-/// then finds in the maps and not in its own). The full preen that
-/// follows refuses anything soft updates should not leave.
-fn replay_leaves(asked: &str, two_names: bool, cut: bool) -> bool {
+/// then finds in the maps and not in its own), and `unfollowed` whether
+/// the replay left an indirect block unfollowed (a fault in stock
+/// `fsck_ffs`'s `blk_isfree` that leaves a freed file's blocks
+/// allocated). The full preen that follows refuses anything soft updates
+/// should not leave.
+fn replay_leaves(asked: &str, two_names: bool, cut: bool, unfollowed: bool) -> bool {
     asked.contains("IS AN EXTRANEOUS HARD LINK TO DIRECTORY")
         || (two_names && asked.starts_with("CURRENTLY POINTS TO I="))
         || asked.starts_with("PARTIALLY TRUNCATED INODE I=")
-        || (cut && asked == "BLK(S) MISSING IN BIT MAPS")
+        || ((cut || unfollowed) && asked == "BLK(S) MISSING IN BIT MAPS")
         || asked.starts_with("INCORRECT BLOCK COUNT I=")
         || asked == "FREE BLK COUNT(S) WRONG IN SUPERBLK"
         || asked == "SUMMARY INFORMATION BAD"
@@ -430,7 +433,15 @@ fn replay(img: &Path, kept: &[String]) -> std::result::Result<Vec<String>, Strin
     if !cfg!(target_os = "freebsd") {
         remote::scp_to(img, remote_img).map_err(|e| e.to_string())?;
     }
-    let (ok, text) = on_freebsd(img, "doas -n fsck_ffs -p $dev").map_err(|e| e.to_string())?;
+    // `-d`: the replay says what it skips.
+    let (ok, debug) = on_freebsd(img, "doas -n fsck_ffs -p -d $dev").map_err(|e| e.to_string())?;
+    let unfollowed = debug.contains(" is not indir.");
+    // Its own report, without the record by record account.
+    let text: String = debug
+        .lines()
+        .filter(|l| l.starts_with("**") || l.contains("SU+J") || l.contains("journal"))
+        .flat_map(|l| [l, "\n"])
+        .collect();
     if !ok {
         return Err(format!("fsck_ffs -p failed:\n{text}"));
     }
@@ -448,7 +459,7 @@ fn replay(img: &Path, kept: &[String]) -> std::result::Result<Vec<String>, Strin
         for l in listing.lines() {
             if l.ends_with("? no")
                 && !l.starts_with("CONTINUE")
-                && !replay_leaves(asked, two_names, cut)
+                && !replay_leaves(asked, two_names, cut, unfollowed)
             {
                 return Err(format!(
                     "after the journal's replay:\n{text}\na full check finds:\n{listing}"
