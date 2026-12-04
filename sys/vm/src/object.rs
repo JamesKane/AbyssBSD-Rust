@@ -3356,6 +3356,23 @@ impl Object {
         self.page_or_fill(index, true)?.ok_or(LookupError::PastEnd)
     }
 
+    /// Whether [`Self::fill_for_fault`] at `index` would read the page
+    /// from the pager or the swap device (a major fault, as `vm_fault`'s
+    /// `hardfault`): not one already held, or on its way in a read-ahead.
+    /// A look only: another thread may bring the page in first.
+    #[must_use]
+    pub fn fill_reads(&self, index: PageIndex) -> bool {
+        let inner = self.inner.lock();
+        if inner.pages.get(&index).is_some() {
+            return false;
+        }
+        let Some(pager) = &self.pager else {
+            return inner.is_swapped(index);
+        };
+        drop(inner);
+        index < pager.size() && !self.ahead.lock().iter().any(|a| a.index == index)
+    }
+
     /// Page `index` of this object, if it holds it.
     #[must_use]
     pub fn page_here(&self, index: PageIndex) -> Option<Pfn> {

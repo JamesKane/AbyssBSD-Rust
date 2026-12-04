@@ -692,7 +692,7 @@ impl AddressSpace {
                 .ok_or(FaultError::Protection)?;
             let in_page = (at % PAGE_SIZE) as usize;
             let n = (PAGE_BYTES - in_page).min(buf.len() - done);
-            let (map, r) = self.resolve(s, VirtAddr::new(at), Access::Read)?;
+            let (map, r, _) = self.resolve(s, VirtAddr::new(at), Access::Read)?;
             if device_backed(&map, VirtAddr::new(at)) {
                 return Err(FaultError::Protection);
             }
@@ -1164,7 +1164,7 @@ impl AddressSpace {
             let at = va.get() + done as u64;
             let in_page = (at % PAGE_SIZE) as usize;
             let n = (PAGE_BYTES - in_page).min(bytes.len() - done);
-            let (map, r) = self.resolve(s, VirtAddr::new(at), Access::Write)?;
+            let (map, r, _) = self.resolve(s, VirtAddr::new(at), Access::Write)?;
             let replaced = set_leaf(
                 &mut self.tables.lock(),
                 r.page,
@@ -1317,16 +1317,18 @@ impl AddressSpace {
         s: &Sleepable,
         va: VirtAddr,
         access: Access,
-    ) -> Result<(sched::lock::MutexGuard<'_, VmMap>, fault::Resolved), FaultError> {
+    ) -> Result<(sched::lock::MutexGuard<'_, VmMap>, fault::Resolved, bool), FaultError> {
         // With no page free, the lookup waits for the page daemon (FreeBSD's
         // `vm_waitpfault`), holding no lock, and tries again; it fails only
         // when the daemon has nothing more to free. For every caller: a
         // fault, the program loader writing a new stack, a debugger.
         let mut idle = 0;
+        // Whether a page was read from its file or the swap device.
+        let mut read = false;
         loop {
             let mut map = self.map.lock(s);
             let wait = match fault::resolve(&mut map, va, access) {
-                Ok(fault::Outcome::Map(r)) => return Ok((map, r)),
+                Ok(fault::Outcome::Map(r)) => return Ok((map, r, read)),
                 // The page went into an object other mappings share: the
                 // older page's mappings through it go, everywhere (ours
                 // too, which the next turn maps anew), with no map locked.
@@ -1338,8 +1340,12 @@ impl AddressSpace {
                 }
                 Ok(fault::Outcome::Fill(object, index)) => {
                     drop(map);
+                    let reads = object.fill_reads(index);
                     match object.fill_for_fault(index) {
-                        Ok(_) => continue,
+                        Ok(_) => {
+                            read |= reads;
+                            continue;
+                        }
                         Err(vm::object::LookupError::OutOfMemory) => true,
                         Err(vm::object::LookupError::PastEnd | vm::object::LookupError::Io) => {
                             return Err(FaultError::PastEnd);
@@ -1394,7 +1400,7 @@ impl AddressSpace {
         access: Access,
         any: bool,
     ) -> Result<Option<(Arc<vm::object::Object>, u64)>, FaultError> {
-        let (map, _) = self.resolve(s, va, access)?;
+        let (map, ..) = self.resolve(s, va, access)?;
         let e = map.entry(va).ok_or(FaultError::NotMapped)?;
         if !any && e.inherit() != vm::map::Inherit::Share {
             return Ok(None);
@@ -1406,7 +1412,8 @@ impl AddressSpace {
         )))
     }
 
-    /// Resolves a fault at `va` and maps the page.
+    /// Resolves a fault at `va` and maps the page, and counts it for the
+    /// thread (`ru_minflt`, `ru_majflt`).
     pub(crate) fn fault(
         &self,
         s: &Sleepable,
@@ -1433,13 +1440,22 @@ impl AddressSpace {
                         }
                     }
                 }
-                r => return r,
+                Ok(tally) => {
+                    sched::current().tally(tally);
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
             }
         }
     }
 
-    fn fault_once(&self, s: &Sleepable, va: VirtAddr, access: Access) -> Result<(), FaultError> {
-        let (map, r) = self.resolve(s, va, access)?;
+    fn fault_once(
+        &self,
+        s: &Sleepable,
+        va: VirtAddr,
+        access: Access,
+    ) -> Result<sched::Tally, FaultError> {
+        let (map, r, read) = self.resolve(s, va, access)?;
         // Not after a write: the neighbors would be mapped read-only, and
         // a process writing a run of copy-on-write pages would then take a
         // protection fault and a flush for each instead of a cheap fault.
@@ -1474,7 +1490,11 @@ impl AddressSpace {
         if replaced.is_some() {
             self.flush(r.page, PAGE_SIZE);
         }
-        Ok(())
+        Ok(if read {
+            sched::Tally::MajorFault
+        } else {
+            sched::Tally::MinorFault
+        })
     }
 
     /// Maps the resident pages of `range`, at most `limit`, read-only where
@@ -1552,7 +1572,7 @@ impl AddressSpace {
             };
             let in_page = (at % PAGE_SIZE) as usize;
             let n = (PAGE_BYTES - in_page).min(buf.len() - done);
-            let Ok((map, r)) = self.resolve(s, VirtAddr::new(at), access) else {
+            let Ok((map, r, _)) = self.resolve(s, VirtAddr::new(at), access) else {
                 break;
             };
             if device_backed(&map, VirtAddr::new(at)) {

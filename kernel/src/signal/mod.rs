@@ -1543,6 +1543,8 @@ fn handle(
         );
         return false;
     }
+    // `postsig_done`'s `ru_nsignals`.
+    sched::current().tally(sched::Tally::Signal);
     let blocked = {
         let mut st = p.signals.lock();
         let mut ts = t.sig.lock();

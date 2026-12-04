@@ -777,6 +777,8 @@ pub(crate) struct Process {
     /// Their voluntary and involuntary context switches (`p_ru`'s
     /// `ru_nvcsw` and `ru_nivcsw`, which `thread_exit` adds to).
     dead_switches: [AtomicU64; 2],
+    /// Their page faults and signals, by [`sched::Tally`].
+    dead_tallies: [AtomicU64; sched::Tally::COUNT],
     /// The user and system time its threads that have left had last been
     /// reported to use, in microseconds (FreeBSD keeps the split in
     /// `p_rux`): what the process reports for them stays at least that.
@@ -1117,6 +1119,7 @@ impl Process {
                 had_threads: AtomicBool::new(false),
                 dead_runtime: AtomicU64::new(0),
                 dead_switches: [AtomicU64::new(0), AtomicU64::new(0)],
+                dead_tallies: [const { AtomicU64::new(0) }; sched::Tally::COUNT],
                 dead_times: [AtomicU64::new(0), AtomicU64::new(0)],
                 nice: AtomicI32::new(parent.map_or(0, |p| p.nice.load(Ordering::Relaxed))),
                 umtx_min_timeout: AtomicU64::new(
@@ -1617,6 +1620,12 @@ impl Process {
         ticks
     }
 
+    /// The page faults and signals of its threads that have left, by
+    /// [`sched::Tally`].
+    pub(crate) fn dead_tallies(&self) -> [u64; sched::Tally::COUNT] {
+        core::array::from_fn(|i| self.dead_tallies[i].load(Ordering::Relaxed))
+    }
+
     /// The context switches of its threads that have left: voluntary,
     /// involuntary.
     pub(crate) fn dead_switches(&self) -> (u64, u64) {
@@ -1626,8 +1635,9 @@ impl Process {
         )
     }
 
-    /// The current thread, leaving, leaves its time and its context
-    /// switches with the process (`thread_exit`'s `ruxagg` and `rucollect`).
+    /// The current thread, leaving, leaves its time and its counts with
+    /// the process (`thread_exit`'s `ruxagg` and `rucollect`). The switch
+    /// away it is about to make counts as voluntary, as there.
     fn bank_current_usage(&self) {
         self.dead_runtime
             .fetch_add(sched::current_runtime(), Ordering::Relaxed);
@@ -1635,8 +1645,11 @@ impl Process {
         self.dead_times[0].fetch_add(user, Ordering::Relaxed);
         self.dead_times[1].fetch_add(sys, Ordering::Relaxed);
         let (v, i) = sched::current().context_switches();
-        self.dead_switches[0].fetch_add(v, Ordering::Relaxed);
+        self.dead_switches[0].fetch_add(v + 1, Ordering::Relaxed);
         self.dead_switches[1].fetch_add(i, Ordering::Relaxed);
+        for (total, n) in self.dead_tallies.iter().zip(sched::current().tallies()) {
+            total.fetch_add(n, Ordering::Relaxed);
+        }
     }
 
     /// The user and system time of its threads that have left, in

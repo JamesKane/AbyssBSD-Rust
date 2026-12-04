@@ -97,6 +97,8 @@ pub(crate) struct Usage {
     pub(crate) maxrss_kb: i64,
     pub(crate) nvcsw: u64,
     pub(crate) nivcsw: u64,
+    /// Page faults and signals taken, by [`sched::Tally`].
+    pub(crate) tallies: [u64; sched::Tally::COUNT],
     /// `ru_inblock`, `ru_oublock`, `ru_msgsnd`, `ru_msgrcv`.
     pub(crate) io: [u64; 4],
 }
@@ -109,13 +111,20 @@ impl Usage {
         self.maxrss_kb = self.maxrss_kb.max(o.maxrss_kb);
         self.nvcsw += o.nvcsw;
         self.nivcsw += o.nivcsw;
+        for (a, b) in self.tallies.iter_mut().zip(o.tallies) {
+            *a += b;
+        }
         for (a, b) in self.io.iter_mut().zip(o.io) {
             *a += b;
         }
     }
 
     pub(crate) fn rusage(&self) -> Rusage {
+        let [minor, major, signals] = self.tallies.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
         Rusage {
+            ru_minflt: minor,
+            ru_majflt: major,
+            ru_nsignals: signals,
             ru_utime: timeval(self.utime_us),
             ru_stime: timeval(self.stime_us),
             ru_maxrss: self.maxrss_kb,
@@ -130,8 +139,6 @@ impl Usage {
     }
 }
 
-/// A thread's usage: its run time divided into user and system time by
-/// its statistics ticks (`calcru`), its context switches.
 /// `t`'s user and system time in microseconds, as reported: never below
 /// what was reported before (`calcru1`).
 pub(crate) fn thread_times(t: &sched::Thread) -> (u64, u64) {
@@ -140,6 +147,9 @@ pub(crate) fn thread_times(t: &sched::Thread) -> (u64, u64) {
     t.monotonic_times(user, sys, us)
 }
 
+/// A thread's usage: its run time divided into user and system time by
+/// its statistics ticks (`calcru`), its context switches, faults and
+/// signals.
 fn thread_usage(t: &sched::Thread) -> Usage {
     let (user, sys) = thread_times(t);
     let (nvcsw, nivcsw) = t.context_switches();
@@ -149,6 +159,7 @@ fn thread_usage(t: &sched::Thread) -> Usage {
         maxrss_kb: 0,
         nvcsw,
         nivcsw,
+        tallies: t.tallies(),
         io: [0; 4],
     }
 }
@@ -169,6 +180,9 @@ pub(crate) fn process_usage(p: &Process) -> Usage {
     let (nvcsw, nivcsw) = p.dead_switches();
     u.nvcsw += nvcsw;
     u.nivcsw += nivcsw;
+    for (a, b) in u.tallies.iter_mut().zip(p.dead_tallies()) {
+        *a += b;
+    }
     for (a, c) in u.io.iter_mut().zip(&p.io_counts) {
         *a += c.load(core::sync::atomic::Ordering::Relaxed);
     }

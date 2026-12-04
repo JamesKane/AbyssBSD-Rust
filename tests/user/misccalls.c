@@ -5,9 +5,10 @@
  * there: getdtablesize, posix_fadvise, mincore, cpuset_getdomain and
  * cpuset_setdomain, sched_rr_get_interval, yield, uuidgen, membarrier,
  * kcmp, getrlimitusage, renameat2, abort2, sbrk (amd64; arm64 has no
- * break), the old mount(2)'s refusals, and wait4's and wait6's rusage of
- * a child whose own child did the work (exit1 adds a process's reaped
- * children's use to its own).
+ * break), the old mount(2)'s refusals, wait4's and wait6's rusage of a
+ * child whose own child did the work (exit1 adds a process's reaped
+ * children's use to its own), and the faults, signals and switches
+ * getrusage, wait4 and wait6 report of a child.
  *
  * With arguments "mount DEVICE DIR", mounts the UFS file system on
  * DEVICE read-only at DIR through the old mount(2) and ufs_args, checks
@@ -451,6 +452,89 @@ child_usage(void)
 }
 
 static void
+counted(int sig __unused)
+{
+}
+
+/*
+ * A child that takes a signal, writes 64 fresh pages and sleeps once: its
+ * own counts, and what wait4, wait6 and RUSAGE_CHILDREN get of them, the
+ * switch it makes in exiting included.
+ */
+#define	FAULT_PAGES	64
+
+static pid_t
+spawn_faulter(void)
+{
+	pid_t pid = fork();
+
+	if (pid == 0) {
+		struct rusage before, after, thread;
+		size_t page = getpagesize();
+		char *m;
+
+		signal(SIGUSR1, counted);
+		getrusage(RUSAGE_SELF, &before);
+		m = mmap(NULL, FAULT_PAGES * page, PROT_READ | PROT_WRITE,
+		    MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (m == MAP_FAILED)
+			_exit(1);
+		for (int i = 0; i < FAULT_PAGES; i++)
+			m[i * page] = 1;
+		raise(SIGUSR1);
+		usleep(10000);
+		getrusage(RUSAGE_SELF, &after);
+		getrusage(RUSAGE_THREAD, &thread);
+		CHECK(after.ru_minflt - before.ru_minflt >= FAULT_PAGES,
+		    "%ld minor faults for %d pages",
+		    after.ru_minflt - before.ru_minflt, FAULT_PAGES);
+		CHECK(after.ru_nsignals - before.ru_nsignals == 1,
+		    "%ld signals", after.ru_nsignals - before.ru_nsignals);
+		CHECK(after.ru_nvcsw > before.ru_nvcsw, "no switch to sleep");
+		CHECK(thread.ru_minflt >= FAULT_PAGES, "the thread's %ld",
+		    thread.ru_minflt);
+		fflush(stdout);
+		_exit(failed);
+	}
+	return (pid);
+}
+
+static void
+check_counts(const char *how, const struct rusage *r)
+{
+	CHECK(r->ru_minflt >= FAULT_PAGES, "%s: %ld minor faults", how,
+	    r->ru_minflt);
+	CHECK(r->ru_nsignals >= 1, "%s: %ld signals", how, r->ru_nsignals);
+	/* The sleep, and the exit. */
+	CHECK(r->ru_nvcsw >= 2, "%s: %ld voluntary switches", how,
+	    r->ru_nvcsw);
+}
+
+static void
+child_counts(void)
+{
+	struct __wrusage wru;
+	struct rusage before, r;
+	int status;
+	pid_t pid;
+
+	pid = spawn_faulter();
+	CHECK(wait4(pid, &status, 0, &r) == pid && status == 0,
+	    "wait4: status %d", status);
+	check_counts("wait4", &r);
+	getrusage(RUSAGE_CHILDREN, &before);
+	pid = spawn_faulter();
+	CHECK(wait6(P_PID, pid, &status, WEXITED, &wru, NULL) == pid &&
+	    status == 0, "wait6: status %d", status);
+	check_counts("wru_self", &wru.wru_self);
+	CHECK(getrusage(RUSAGE_CHILDREN, &r) == 0 &&
+	    r.ru_minflt - before.ru_minflt >= FAULT_PAGES &&
+	    r.ru_nsignals > before.ru_nsignals, "RUSAGE_CHILDREN: %ld, %ld",
+	    r.ru_minflt - before.ru_minflt,
+	    r.ru_nsignals - before.ru_nsignals);
+}
+
+static void
 renames(void)
 {
 	char a[128], b[128], c[128];
@@ -598,6 +682,7 @@ main(int argc, char **argv)
 	compare();
 	usage();
 	child_usage();
+	child_counts();
 	renames();
 	aborts();
 	heap();

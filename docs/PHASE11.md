@@ -699,8 +699,8 @@ After P11.3-P11.5, which all change what is measured.
     kernels randomize; at the one fixed placement tried, none did. That fits user-mode branches
     at some addresses training a predictor entry the `syscall` entry shares; it is not shown,
     nor which addresses, nor that every fixed placement would be as harmless.
-  - **The part-way level** is the same kind of state at less cost: on AbyssBSD, 13 of the 14
-    part-way trials read fast through the copied entry, as all 18 slow ones did. Per `syscall`,
+  - **The part-way level** is the same kind of state at less cost: on AbyssBSD, of the 14 of
+    15 part-way trials counted, 13 read fast through the copied entry, as all 18 slow ones did. Per `syscall`,
     the slow ones cost 15 to 23 cycles more through the usual entry than the copy with two
     instruction page walks; 13 part-way ones 4 to 11 more with no walk (one 16, with the
     walks); mispredicts equal.

@@ -371,6 +371,23 @@ impl Drop for Thread {
     }
 }
 
+/// What `getrusage` counts per thread besides its switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tally {
+    /// A page fault that needed no input (`ru_minflt`).
+    MinorFault,
+    /// A page fault that read from a file or the swap device
+    /// (`ru_majflt`).
+    MajorFault,
+    /// A signal handler entered (`ru_nsignals`).
+    Signal,
+}
+
+impl Tally {
+    /// How many there are.
+    pub const COUNT: usize = 3;
+}
+
 /// A kernel thread. `#[repr(C)]`, its architecture block first: the HAL
 /// finds that at the thread pointer it is given (`hal::ThreadLocal`).
 #[repr(C)]
@@ -400,6 +417,8 @@ pub struct Thread {
     /// was preempted (`ru_nivcsw`).
     pub(crate) voluntary: AtomicU64,
     pub(crate) involuntary: AtomicU64,
+    /// What else `getrusage` counts per thread, by [`Tally`].
+    pub(crate) tallies: [AtomicU64; Tally::COUNT],
     /// Statistics-clock ticks that found the thread in user mode, in the
     /// kernel, and in an interrupt thread (`td_uticks`, `td_sticks`,
     /// `td_iticks`): how its run time divides (`calcru`).
@@ -527,6 +546,7 @@ impl Thread {
             switches: AtomicU64::new(0),
             voluntary: AtomicU64::new(0),
             involuntary: AtomicU64::new(0),
+            tallies: [const { AtomicU64::new(0) }; Tally::COUNT],
             stat_ticks: [const { AtomicU64::new(0) }; 3],
             held: UnsafeCell::new(crate::lock::witness::Held::new()),
             fpu,
@@ -687,6 +707,19 @@ impl Thread {
             self.voluntary.load(Ordering::Relaxed),
             self.involuntary.load(Ordering::Relaxed),
         )
+    }
+
+    /// Counts one of `what` for the thread. Only the thread itself
+    /// counts, so a load and a store do.
+    pub fn tally(&self, what: Tally) {
+        let n = &self.tallies[what as usize];
+        n.store(n.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+    }
+
+    /// What the thread has counted, indexed by [`Tally`].
+    #[must_use]
+    pub fn tallies(&self) -> [u64; Tally::COUNT] {
+        core::array::from_fn(|i| self.tallies[i].load(Ordering::Relaxed))
     }
 
     /// Statistics-clock ticks charged to the thread: in user mode, in the

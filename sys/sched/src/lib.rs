@@ -61,7 +61,7 @@ pub use crate::fpu::{
 };
 use crate::list::ThreadList;
 use crate::runq::RunQueue;
-pub use crate::thread::{Name, Priority, Report, State, Thread, Tid};
+pub use crate::thread::{Name, Priority, Report, State, Tally, Thread, Tid};
 pub use crate::wait::{Interrupted, WaitQueue};
 
 /// A kernel stack, owned by the platform's allocator.
