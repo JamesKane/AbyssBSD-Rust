@@ -480,12 +480,16 @@ After P11.3-P11.5, which all change what is measured.
   - An `fsync`ed file could be lost with the new directory it was in: `fsync` did not write
     the entry naming that directory in its parent, as FreeBSD's `softdep_fsync` does. It now
     writes the new names all the way up.
+  - Seed 3429 of `crashes_with_a_small_journal_are_repaired` (`UFS_SOFT_SEEDS=40
+    UFS_SOFT_CRASHES=15`; `UFS_SOFT_SEED=3429` runs it alone) lost a directory, which the group
+    directory count fix ended. It then left two blocks allocated and unreferenced: an indirect
+    block had been freed with what was under it and written over before the group said so. With a
+    journal an indirect block is now freed only after the groups of what is under it are
+    written, as FreeBSD's `indir_trunc` does.
   - **Open:**
     - A moved directory's `..` left naming its old parent (seeds 5, 7 and 11). Each time the check prints
       the parent it names as `(?)`, gone since. To try: move a directory, remove the new parent
       before anything is written, and see whether `..` can go out while the old name is held.
-    - The host test `crashes_with_a_small_journal_are_repaired` with `UFS_SOFT_SEEDS=40
-      UFS_SOFT_CRASHES=15` failed once, at seed 3429, with `LOST 1 DIRECTORIES`.
 - A full run of `p11` takes about 50 minutes a system, so three runs are some five hours.
 
 - **The P11 suite** (PERFORMANCE.md §5): the AbyssBSD build, clean and incremental, on both

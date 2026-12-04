@@ -479,6 +479,7 @@ impl<B: BlockIo> Ufs<B> {
             for w in frees {
                 let _ = match w {
                     Work::Free(list) => self.apply_free(cx, sum, &list),
+                    Work::FreeUp(stages) => self.apply_free_up(cx, sum, stages),
                     Work::FreeFile { ino, mode } => self.freefile(cx, sum, ino, mode),
                     Work::Unlink { .. } => Ok(()),
                 };

@@ -382,6 +382,9 @@ stages, each validated on the build server.
      the disk counting the old inode and the journal naming the new, and the replay's freeing
      puts the group's count of directories out, below nothing at worst, which FreeBSD refuses
      to mount. FreeBSD 15.1 does not hold the number back.
+   - An indirect block freed with what is under it is freed in stages: the data first, then each
+     level once the groups of the level below are written (FreeBSD's `indir_trunc`). Written over
+     sooner, the replay could not find what hung under it.
    - All chunks of a new directory fragment are made valid empty chunks, since the replay reads
      directory blocks that the inode's size does not cover yet.
 

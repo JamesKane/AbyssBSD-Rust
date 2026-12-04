@@ -939,6 +939,46 @@ impl<B: BlockIo> Ufs<B> {
         Ok(())
     }
 
+    /// Frees the first of `stages` ([`Work::FreeUp`]) that has anything,
+    /// and defers the rest until the groups changed are written.
+    pub fn apply_free_up(
+        &self,
+        cx: &B::Cx,
+        sum: &mut Summary,
+        mut stages: Vec<Vec<(u64, u64)>>,
+    ) -> Result<(), Error> {
+        let _op = self.op(cx);
+        stages.retain(|s| !s.is_empty());
+        while !stages.is_empty() {
+            let now = stages.remove(0);
+            self.apply_free(cx, sum, &now)?;
+            if stages.is_empty() {
+                break;
+            }
+            let rest = if stages.len() == 1 {
+                Work::Free(stages.remove(0))
+            } else {
+                Work::FreeUp(core::mem::take(&mut stages))
+            };
+            let Some(id) = self.soft(cx, |d| d.defer(rest)) else {
+                break;
+            };
+            let groups: alloc::collections::BTreeSet<u32> =
+                now.iter().map(|&(b, _)| self.sb.dtog(b)).collect();
+            let fsize = u64::from(self.sb.fsize);
+            // Each with its buffer held, as for any wait on a buffer.
+            let r = groups.into_iter().try_for_each(|cg| {
+                let at = self.sb.cgtod(cg) * fsize;
+                self.with_cg(cx, cg, |_| {
+                    self.soft(cx, |d| d.wait_buffer(id, at));
+                })
+            });
+            self.soft(cx, |d| d.arm(id));
+            r?;
+        }
+        Ok(())
+    }
+
     /// Links of inode `ino` (`ip`) whose entry is gone from the disk drop
     /// (FreeBSD's `handle_workitem_remove`). A directory removed is
     /// emptied, and its parent's link drops once that is on the disk. At
@@ -994,6 +1034,9 @@ impl<B: BlockIo> Ufs<B> {
         let _op = self.op(cx);
         match work {
             Work::Free(list) => env.with_summary(&mut |sum| self.apply_free(cx, sum, &list)),
+            Work::FreeUp(stages) => {
+                env.with_summary(&mut |sum| self.apply_free_up(cx, sum, stages.clone()))
+            }
             Work::FreeFile { ino, mode } => {
                 env.with_summary(&mut |sum| self.freefile(cx, sum, ino, mode))
             }

@@ -124,10 +124,28 @@ impl Gone {
 pub enum Work {
     /// Free these fragments (address, bytes) in their groups.
     Free(Vec<(u64, u64)>),
+    /// With a journal, free a tree of blocks in stages: the first list,
+    /// and the rest once the groups of those are on the disk. An indirect
+    /// block comes after everything under it: freed with them, it could
+    /// be written over before their groups say they are free, and the
+    /// replay, which finds them only through it, would leave them
+    /// allocated (FreeBSD's `indir_trunc` holds it the same way).
+    FreeUp(Vec<Vec<(u64, u64)>>),
     /// Free inode `ino`, which was of `mode`, in its group.
     FreeFile { ino: u32, mode: u16 },
     /// An entry naming `ino` is gone from the disk: its links drop.
     Unlink { ino: u32, gone: Gone },
+}
+
+impl Work {
+    /// The bytes it frees.
+    fn freeing(&self) -> u64 {
+        match self {
+            Self::Free(list) => list.iter().map(|(_, s)| s).sum(),
+            Self::FreeUp(stages) => stages.iter().flatten().map(|(_, s)| s).sum(),
+            Self::FreeFile { .. } | Self::Unlink { .. } => 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1575,9 +1593,7 @@ impl Deps {
     /// Work to do once its waits ([`Self::wait_copy`],
     /// [`Self::wait_buffer`]) are over, which begin with [`Self::arm`].
     pub fn defer(&mut self, work: Work) -> Id {
-        if let Work::Free(list) = &work {
-            self.pending_free += list.iter().map(|(_, s)| s).sum::<u64>();
-        }
+        self.pending_free += work.freeing();
         self.add(Kind::Deferred(work), &[Wait::Arming])
     }
 
@@ -1688,10 +1704,7 @@ impl Deps {
     pub fn take_work(&mut self) -> Vec<Work> {
         let out: Vec<Work> = self.work.drain(..).collect();
         for w in &out {
-            if let Work::Free(list) = w {
-                let n: u64 = list.iter().map(|(_, s)| s).sum();
-                self.pending_free = self.pending_free.saturating_sub(n);
-            }
+            self.pending_free = self.pending_free.saturating_sub(w.freeing());
         }
         out
     }
@@ -1702,13 +1715,10 @@ impl Deps {
         let (frees, rest): (Vec<Work>, Vec<Work>) = self
             .work
             .drain(..)
-            .partition(|w| matches!(w, Work::Free(_) | Work::FreeFile { .. }));
+            .partition(|w| matches!(w, Work::Free(_) | Work::FreeUp(_) | Work::FreeFile { .. }));
         self.work = rest.into();
         for w in &frees {
-            if let Work::Free(list) = w {
-                let n: u64 = list.iter().map(|(_, s)| s).sum();
-                self.pending_free = self.pending_free.saturating_sub(n);
-            }
+            self.pending_free = self.pending_free.saturating_sub(w.freeing());
         }
         frees
     }

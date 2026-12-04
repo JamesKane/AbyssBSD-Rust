@@ -1067,6 +1067,11 @@ fn crash_runs(journal: Option<Option<usize>>) {
     let runs = cases
         .iter()
         .flat_map(|&(b, f, sz, seed, n)| (0..seeds).map(move |i| (b, f, sz, seed + 100 * i, n)));
+    // `UFS_SOFT_SEED` runs one of them (with `UFS_SOFT_SEEDS` to reach it).
+    let only: Option<u64> = std::env::var("UFS_SOFT_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok());
+    let runs = runs.filter(|r| only.is_none_or(|o| o == r.3));
     for (bsize, fsize, size, seed, n) in runs {
         let img = work.join(std::format!("s-{bsize}-{seed}.img"));
         let ok = Command::new("truncate")
@@ -3697,4 +3702,72 @@ fn fsync_gets_the_names_of_new_directories_out_too() {
         settled(&fs, &mut sum, "in the end");
         let _ = std::fs::remove_dir_all(&work);
     }
+}
+
+/// With a journal, an indirect block freed with what is under it stays
+/// allocated until the groups say those are free: written over before,
+/// the replay could not find them through it and would leave them
+/// allocated (FreeBSD's `indir_trunc`).
+#[test]
+fn an_indirect_block_is_freed_after_what_is_under_it() {
+    if !have_makefs() {
+        std::eprintln!("no newfs (not FreeBSD): skipped");
+        return;
+    }
+    let work = scratch("suj-indir");
+    let img = work.join("indir.img");
+    let ok = Command::new("truncate")
+        .args(["-s", "24m"])
+        .arg(&img)
+        .status()
+        .unwrap()
+        .success()
+        && Command::new("newfs")
+            .args(["-j", "-b", "4096", "-f", "512"])
+            .arg(&img)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+    assert!(ok, "newfs");
+    let (fs, mut sum) = journal_fs(&img, None);
+    // Into the second level: 12 direct blocks, 512 under the first.
+    let (ino, mut ip) = make(&fs, &mut sum, b"f");
+    fill(&fs, &mut sum, ino, &mut ip, 530 * 4096);
+    settle(&fs, &mut sum);
+    let mut ip = fs.inode(&(), ino).unwrap();
+    let (single, double) = (ip.ib[0], ip.ib[1]);
+    assert!(single != 0 && double != 0);
+    let free = |bno: u64| {
+        let sb = fs.superblock();
+        let (cg, at) = (sb.dtog(bno), sb.dtogd(bno) / sb.frag);
+        fs.with_cg(&(), cg, |g| g.is_block(at)).unwrap()
+    };
+    fs.truncate(&(), &mut sum, ino, &mut ip, 0, Reserve::Allowed, false)
+        .unwrap();
+    // Each round writes everything, then does the work that is due: what
+    // is under an indirect block is free a round before it.
+    let mut gone = [None; 2];
+    for round in 0..40 {
+        fs.io().write_data_out(usize::MAX);
+        fs.io().land_all();
+        let dirty: Vec<u64> = fs.io().dirty.borrow().iter().copied().collect();
+        for at in dirty {
+            fs.io().write_buf(at);
+        }
+        do_work(&fs, &mut sum);
+        for (k, bno) in [single, double].into_iter().enumerate() {
+            if free(bno) {
+                gone[k].get_or_insert(round);
+            }
+        }
+        if fs.io().idle() {
+            break;
+        }
+    }
+    let [single, double] = gone.map(|r| r.expect("freed"));
+    assert!(single < double, "freed in rounds {single} and {double}");
+    settled(&fs, &mut sum, "in the end");
+    nothing_held(&fs, "in the end");
+    let _ = std::fs::remove_dir_all(&work);
 }

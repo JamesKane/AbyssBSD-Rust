@@ -31,6 +31,7 @@ use alloc::vec::Vec;
 use crate::allocate::{Reserve, Summary};
 use crate::inode::{Inode, Timestamp};
 use crate::softdep::Slot;
+use crate::softdep::Work;
 use crate::{BlockIo, EXT_SLOT, Error, Fill, Mode, NXADDR, Ufs, idx, idx64, int64, len64};
 
 /// `EXTATTR_NAMESPACE_USER`.
@@ -545,7 +546,7 @@ impl<B: BlockIo> Ufs<B> {
             frees.extend(moved);
             // A directory's frees always wait, as its blocks' do.
             let now = ip.kind() != crate::Kind::Directory;
-            return self.drop_pointers(cx, sum, ino, ip, frees, now);
+            return self.drop_pointers(cx, sum, ino, ip, Work::Free(frees), now);
         }
         self.write_inode(cx, ino, ip, Mode::Sync)?;
         for (bn, n) in frees {

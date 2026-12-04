@@ -790,6 +790,8 @@ impl<B: BlockIo> Ufs<B> {
         // What the file held, and fragments moved away from that the disk
         // may still show (not in its block count).
         let mut frees = Vec::new();
+        // The indirect blocks among it, by level.
+        let mut above: [Vec<(u64, u64)>; NIADDR] = Default::default();
         let mut moved = Vec::new();
         let mut kept = Vec::new();
         // For the journal: each block that goes, as which block of the
@@ -816,6 +818,7 @@ impl<B: BlockIo> Ufs<B> {
                 last,
                 metadata,
                 &mut frees,
+                &mut above,
                 &mut moved,
                 &mut kept,
                 &mut gone,
@@ -825,7 +828,7 @@ impl<B: BlockIo> Ufs<B> {
             // the root (below), and all under it is then nobody's.
             gone.push((-int64(first) - ix64(level), bn, u64::from(sb.frag)));
             if lastiblock[level] < 0 {
-                frees.push((bn, bsize));
+                above[level].push((bn, bsize));
                 let slot = Slot::Inode {
                     ino,
                     index: NDIRECT + level,
@@ -869,7 +872,11 @@ impl<B: BlockIo> Ufs<B> {
             let frags = tail.0.saturating_sub(start) + tail.1 / fsize;
             gone.push((ix64(lbn), start, frags));
         }
-        let released: u64 = frees.iter().map(|(_, n)| n / DEV_BSIZE).sum();
+        let released: u64 = frees
+            .iter()
+            .chain(above.iter().flatten())
+            .map(|(_, n)| n / DEV_BSIZE)
+            .sum();
         frees.extend(moved);
         // In the journal before the inode, or any indirect block, can go
         // out without them (FreeBSD's `softdep_journal_freeblocks`).
@@ -885,6 +892,16 @@ impl<B: BlockIo> Ufs<B> {
                 });
             }
         });
+        // With a journal the indirect blocks wait for what is under them
+        // ([`Work::FreeUp`]).
+        let frees = if self.journaled() && above.iter().any(|a| !a.is_empty()) {
+            let mut stages = alloc::vec![frees];
+            stages.extend(above);
+            Work::FreeUp(stages)
+        } else {
+            frees.extend(above.into_iter().flatten());
+            Work::Free(frees)
+        };
         if length == 0 && !metadata {
             // Nothing is kept: the inode goes into its block without the
             // pointers, which settles when what they reached goes.
@@ -892,7 +909,7 @@ impl<B: BlockIo> Ufs<B> {
             ip.blocks = ip.blocks.saturating_sub(released);
             return self.drop_pointers(cx, sum, ino, ip, frees, true);
         }
-        let Some(id) = self.soft(cx, |d| d.defer(Work::Free(frees))) else {
+        let Some(id) = self.soft(cx, |d| d.defer(frees)) else {
             return Err(Error::ReadOnly);
         };
         ip.size = length;
@@ -946,16 +963,16 @@ impl<B: BlockIo> Ufs<B> {
         sum: &mut Summary,
         ino: u32,
         ip: &Inode,
-        frees: Vec<(u64, u64)>,
+        frees: Work,
         now: bool,
     ) -> Result<(), Error> {
         let sb = &self.sb;
         let (block, within) = sb.inode_location(ino);
         let bytes = ip.encode(sb);
         let mut frees = Some(frees);
-        let mut free_now = Vec::new();
-        let later = |d: &mut crate::softdep::Deps, list: Vec<(u64, u64)>| {
-            let id = d.defer(Work::Free(list));
+        let mut free_now = None;
+        let later = |d: &mut crate::softdep::Deps, work: Work| {
+            let id = d.defer(work);
             d.wait_copy(id, ino);
             id
         };
@@ -972,7 +989,7 @@ impl<B: BlockIo> Ufs<B> {
                         return;
                     };
                     if now && d.unwritten(ino) {
-                        free_now = list;
+                        free_now = Some(list);
                         d.inode_copied(ino);
                     } else {
                         let id = later(d, list);
@@ -990,10 +1007,11 @@ impl<B: BlockIo> Ufs<B> {
             });
         }
         r?;
-        for (bno, size) in free_now {
-            self.blkfree(cx, sum, bno, size)?;
+        match free_now {
+            Some(Work::Free(list)) => self.apply_free(cx, sum, &list),
+            Some(Work::FreeUp(stages)) => self.apply_free_up(cx, sum, stages),
+            Some(Work::FreeFile { .. } | Work::Unlink { .. }) | None => Ok(()),
         }
-        Ok(())
     }
 
     /// With soft updates: collects into `frees` what the indirect block at
@@ -1013,6 +1031,7 @@ impl<B: BlockIo> Ufs<B> {
         lastbn: i64,
         metadata: bool,
         frees: &mut Vec<(u64, u64)>,
+        above: &mut [Vec<(u64, u64)>; NIADDR],
         moved: &mut Vec<(u64, u64)>,
         kept: &mut Vec<(u64, usize)>,
         gone: &mut Vec<(i64, u64, u64)>,
@@ -1061,6 +1080,7 @@ impl<B: BlockIo> Ufs<B> {
                     -1,
                     metadata,
                     frees,
+                    above,
                     moved,
                     kept,
                     gone,
@@ -1071,7 +1091,11 @@ impl<B: BlockIo> Ufs<B> {
             } else if record {
                 gone.push((int64(under), nb, u64::from(sb.frag)));
             }
-            frees.push((nb, bsize));
+            if level > 0 {
+                above[level - 1].push((nb, bsize));
+            } else {
+                frees.push((nb, bsize));
+            }
             let at = bn * fsize;
             self.soft(cx, |d| {
                 moved.extend(d.cancel_slot(Slot::Indirect { at, index: i }));
@@ -1096,6 +1120,7 @@ impl<B: BlockIo> Ufs<B> {
                     last,
                     metadata,
                     frees,
+                    above,
                     moved,
                     kept,
                     gone,
