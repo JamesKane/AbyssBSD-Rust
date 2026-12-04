@@ -209,6 +209,9 @@ enum Kind {
     Alloc(Alloc),
     DirAdd(DirAdd),
     Deferred(Work),
+    /// Directory inode `.0` grew within the space it had: done when the
+    /// new size is on the disk.
+    Grown(u32),
 }
 
 impl Kind {
@@ -219,6 +222,7 @@ impl Kind {
             Self::Alloc(_) => 1,
             Self::DirAdd(_) => 2,
             Self::Deferred(_) => 3,
+            Self::Grown(_) => 4,
         }
     }
 }
@@ -358,6 +362,9 @@ struct InodeDep {
     watch: Vec<(Stamp, Id)>,
     /// Links dropped but not yet on the disk (FreeBSD's `id_nlinkdelta`).
     delta: u32,
+    /// A directory's size not on the disk yet: where it ended before, and
+    /// the item ([`Kind::Grown`]) that entries past there wait for.
+    grown: Option<(u64, Id)>,
 }
 
 /// A directory block whose pointer is not on the disk yet.
@@ -398,7 +405,7 @@ pub struct Deps {
     seq: u64,
     items: Items,
     /// How many of `items` are of each kind ([`Kind::index`]).
-    counts: [usize; 4],
+    counts: [usize; 5],
     buf_watch: IntMap<u64, Vec<(Stamp, Id)>>,
     item_watch: IntMap<Id, Vec<Id>>,
     covers: BTreeMap<(u64, Id), Cover>,
@@ -452,7 +459,7 @@ impl Deps {
             sb: sb.clone(),
             seq: 0,
             items: Items::default(),
-            counts: [0; 4],
+            counts: [0; 5],
             buf_watch: IntMap::new(),
             item_watch: IntMap::new(),
             covers: BTreeMap::new(),
@@ -572,6 +579,7 @@ impl Deps {
             && d.copy_wait.is_empty()
             && d.watch.is_empty()
             && d.delta == 0
+            && d.grown.is_none()
             && !slots
         {
             self.inodes.remove(&ino);
@@ -626,6 +634,17 @@ impl Deps {
                     d.born = None;
                 }
                 self.maybe_drop_inode(ino);
+            }
+            Some(Kind::Grown(dir)) => {
+                let dir = *dir;
+                self.take_item(&id);
+                if let Some(d) = self.inodes.get_mut(&dir)
+                    && d.grown.is_some_and(|(_, g)| g == id)
+                {
+                    d.grown = None;
+                }
+                self.maybe_drop_inode(dir);
+                self.followers_done(id);
             }
             Some(Kind::Deferred(_)) => {
                 if let Some(Item {
@@ -1284,6 +1303,12 @@ impl Deps {
             }
             _ => return,
         };
+        let byte = lbn * u64::from(self.sb.bsize) + u64::from(off);
+        if let Some((from, size)) = self.inodes.get(&dir).and_then(|d| d.grown)
+            && byte >= from
+        {
+            self.add_wait(id, Wait::Item(size));
+        }
         self.entries.entry((at, off)).or_default().push(id);
         self.named.entry(ino).or_default().insert(id);
         if old != 0 {
@@ -1441,6 +1466,19 @@ impl Deps {
         for e in on {
             self.add_wait(id, Wait::Item(e));
         }
+    }
+
+    /// Directory `dir`, `end` bytes long, grows within the space it has,
+    /// which no pointer says: an entry past `end` is found only once the
+    /// new size is on the disk, so is not there until then, and `fsync`
+    /// of what it names writes the directory's inode (FreeBSD's
+    /// `softdep_fsync` writes the parent for a name in a new block). The
+    /// caller copies the inode next.
+    pub fn dir_grown(&mut self, dir: u32, end: u64) {
+        let was = self.inodes.get(&dir).and_then(|d| d.grown);
+        let id = self.add(Kind::Grown(dir), &[Wait::Copy(dir)]);
+        let from = was.map_or(end, |(from, _)| from.min(end));
+        self.inode_dep(dir).grown = Some((from, id));
     }
 
     /// An entry that was never made goes.
@@ -1774,7 +1812,9 @@ impl Deps {
         let Some(d) = self.inodes.get(&ino) else {
             return false;
         };
-        let held = |id: &Id| self.items.contains_key(id);
+        // A size not on the disk goes with an inode that never was.
+        let grown = d.grown.map(|(_, id)| id);
+        let held = |id: &Id| grown != Some(*id) && self.items.contains_key(id);
         let slots = self
             .slots
             .range(
@@ -1798,6 +1838,11 @@ impl Deps {
         self.inodes.remove(&ino);
         if let Some(b) = born {
             self.take_item(&b);
+        }
+        if let Some(g) = grown
+            && self.take_item(&g).is_some()
+        {
+            self.followers_done(g);
         }
         let (at, _) = self.sb.inode_location(ino);
         if let Some(s) = self.inode_blocks.get_mut(&at) {
@@ -2441,8 +2486,14 @@ impl Deps {
             let Some(item) = self.items.get(&id) else {
                 continue;
             };
-            let Kind::DirAdd(d) = &item.kind else {
-                continue;
+            let d = match &item.kind {
+                Kind::DirAdd(d) => d,
+                // The size an entry is past: the directory's inode.
+                Kind::Grown(dir) => {
+                    first.push(self.sb.inode_location(*dir).0);
+                    continue;
+                }
+                _ => continue,
             };
             above.push(d.dir.0);
             if d.ino != ino && d.ino != 0 {

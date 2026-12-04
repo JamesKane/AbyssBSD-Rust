@@ -491,6 +491,9 @@ After P11.3-P11.5, which all change what is measured.
     removed, or never named on the disk, while the old name was still there. `..` now waits for
     the names above the new parent, and removing a directory waits for the old names held around
     it.
+  - An `fsync`ed file could be lost when its name made its directory grow within the space the
+    directory had: nothing wrote the new size. The change above brought it out in every journal
+    seed (`k41`, the first name of `keep`'s second chunk).
 - A full run of `p11` takes about 50 minutes a system, so three runs are some five hours.
 
 - **The P11 suite** (PERFORMANCE.md §5): the AbyssBSD build, clean and incremental, on both

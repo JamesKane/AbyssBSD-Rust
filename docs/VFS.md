@@ -377,6 +377,9 @@ stages, each validated on the build server.
    - `fsync` writes the new names of the directories above the file too, as FreeBSD's
      `softdep_fsync` flushes parents: without them a replay frees the directory, and the file
      with it.
+   - A directory that grows a chunk within the space it has gets no new pointer to wait on: an
+     entry past its old end waits for the inode with the new size to be written, and `fsync`
+     writes it.
    - With a journal, a freed inode number is not taken as the other kind (directory or not)
      until its group has been written with it free. Taken sooner, a crash leaves the group on
      the disk counting the old inode and the journal naming the new, and the replay's freeing

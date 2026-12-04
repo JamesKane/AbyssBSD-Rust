@@ -4059,3 +4059,106 @@ fn a_deep_tree_removed_after_a_move_drains_in_a_few_writes() {
     nothing_held(&fs, "in the end");
     let _ = std::fs::remove_dir_all(&work);
 }
+
+/// `fsync` of a file whose name made its directory grow, within the space
+/// the directory had, gets the new size out too: past the old one a crash
+/// does not find the name. The file's inode is in another block than the
+/// directory's; the directory's block goes out before the `fsync`, or not.
+#[test]
+fn fsync_keeps_a_name_past_where_the_directory_ended() {
+    if !have_makefs() {
+        std::eprintln!("no newfs (not FreeBSD): skipped");
+        return;
+    }
+    for (block_first, second) in [(false, false), (true, false), (false, true), (true, true)] {
+        let work = scratch(&std::format!("suj-grown-{block_first}-{second}"));
+        let img = work.join("grown.img");
+        let ok = Command::new("truncate")
+            .args(["-s", "24m"])
+            .arg(&img)
+            .status()
+            .unwrap()
+            .success()
+            && Command::new("newfs")
+                .args(["-j", "-b", "8192", "-f", "4096"])
+                .arg(&img)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+        assert!(ok, "newfs");
+        let (fs, mut sum) = journal_fs(&img, None);
+        let who = maker(&mut Rng(1), Reserve::Allowed);
+        let make_in = |sum: &mut Summary, dir: u32, name: &[u8], kind| {
+            let mut dip = fs.inode(&(), dir).unwrap();
+            fs.create(&(), sum, dir, &mut dip, name, kind, &who)
+                .unwrap()
+                .0
+        };
+        let keep = make_in(&mut sum, ROOT_INO, b"keep", ops::NewKind::Directory);
+        // The directory gets the room of a whole block of fragments, and
+        // its first chunk fills.
+        let size = || fs.inode(&(), keep).unwrap().size;
+        let blocks = || fs.inode(&(), keep).unwrap().blocks;
+        let mut n = 0;
+        let mut next = |sum: &mut Summary| {
+            n += 1;
+            let name = std::format!("file-{n:03}");
+            let ino = make_in(sum, keep, name.as_bytes(), ops::NewKind::Regular);
+            (ino, name)
+        };
+        while size() < 1024 {
+            next(&mut sum);
+        }
+        settle(&fs, &mut sum);
+        let (held, before) = (blocks(), size());
+        let (ino, name) = loop {
+            let made = next(&mut sum);
+            if size() > before {
+                break made;
+            }
+        };
+        assert_eq!(blocks(), held, "grown within what it had");
+        // Or another name in the same new chunk.
+        let (ino, name) = if second { next(&mut sum) } else { (ino, name) };
+        let sb = fs.superblock();
+        assert_ne!(sb.inode_location(ino).0, sb.inode_location(keep).0);
+        if block_first {
+            let dip = fs.inode(&(), keep).unwrap();
+            let lbn = (size() - 1) / u64::from(sb.bsize);
+            let at = fs.bmap(&(), &dip, lbn).unwrap() * u64::from(sb.fsize);
+            fs.io().write_data_out(usize::MAX);
+            for at in [sb.inode_location(ino).0, at, at] {
+                fs.io().land_all();
+                fs.io().write_buf(at);
+            }
+        }
+        // What the kernel's `fsync` writes.
+        fs.io().write_buf(sb.inode_location(ino).0);
+        for _ in 0..16 {
+            let need = fs.soft(&(), |d| d.needs(ino)).unwrap();
+            if need.is_empty() {
+                break;
+            }
+            for at in need {
+                fs.io().write_buf(at);
+            }
+            fs.io().land_all();
+        }
+        let crash = work.join("crash.img");
+        std::fs::write(&crash, &*fs.io().disk.borrow()).unwrap();
+        fsck_replays(&crash, true).unwrap_or_else(|e| panic!("{block_first} {second}: {e}"));
+        let bytes = std::fs::read(&crash).unwrap();
+        let back = Ufs::open(&(), &bytes[..], 512).unwrap();
+        let dip = back.inode(&(), keep).unwrap();
+        let found = back.lookup(&(), &dip, name.as_bytes()).unwrap();
+        assert_eq!(
+            found,
+            Some(ino),
+            "block first {block_first}, second {second}: size {}",
+            dip.size
+        );
+        settled(&fs, &mut sum, "in the end");
+        let _ = std::fs::remove_dir_all(&work);
+    }
+}

@@ -590,6 +590,9 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
                     && b[within + 4..within + 6] == reclen16(DIRBLKSIZ).to_le_bytes();
             })?;
         }
+        if !fresh {
+            self.soft(cx, |d| d.dir_grown(dir_ino, offset));
+        }
         let mode = if valid {
             self.ordered()
         } else {
