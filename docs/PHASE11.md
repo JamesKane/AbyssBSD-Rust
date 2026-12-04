@@ -646,22 +646,35 @@ After P11.3-P11.5, which all change what is measured.
     | forks; static program; one-page stand-in; replayed calls; shaped stand-in; files × 10 | 0 in all | 0 in all |
 
     The barrier returned 28 of the 29 slow cores to fast (the other read 66.0 on one thread).
-    So this setter exists under both kernels. How often it takes is not the same. Counted alike
-    on both (both threads at both times, slow 4.5 ns or more above the system's fast level,
-    part-way 1.5 ns or more):
+    So this setter exists under both kernels. Those trials, and the AbyssBSD ones above, also
+    suggested that AbyssBSD turned slow nearly three times as often on full starts and that a
+    full start did more there than the loader alone. A larger run of both, below, does not bear
+    out either.
+  - **Full start against loader, both systems** (one boot each, five jobs' worth in two runs of
+    four, 36 trials a job; counted alike: both threads at both times, slow 4.5 ns or more above
+    the system's fast level, part-way 1.5 ns or more):
 
-    | Job | AbyssBSD slow, part-way | Stock slow, part-way |
+    | Job, 500 starts unless said | AbyssBSD slow, part-way | Stock slow, part-way |
     |---|---|---|
-    | 500 starts of `/usr/bin/true` | 17 and 8 of 42 | 6 and 0 of 42 |
-    | loader-only starts, both counts | 16 and 19 of 70 | 22 and 0 of 102 |
+    | `/usr/bin/true` (two runs) | 22 and 15 of 71 | 23 and 0 of 72 |
+    | loader only (two runs) | 14 and 10 of 71 | 17 and 0 of 72 |
+    | loader only, 2,500 starts (the full start's run time) | 10 and 6 of 36 | 9 and 0 of 36 |
+    | one small library, no `libc` | 12 and 4 of 36 | 9 and 0 of 36 |
+    | `libc` loaded and left unused, no C startup | 10 and 8 of 35 | 11 and 0 of 36 |
+    | static program | 0 and 0 of 36 | 0 and 0 of 36 |
+    | all the dynamic jobs | **68** and 43 of 249 | **69** and 0 of 252 |
 
-    AbyssBSD turned slow nearly three times as often on full starts, where the full start also
-    did more than the loader alone (on stock it did less, in both boots), and often stopped
-    part-way, which stock did not. Neither difference is explained. The step between fast and
-    slow is about 6 ns on both (this probe: AbyssBSD 60.5 to 66.5, stock 64.5 to 70.5;
-    AbyssBSD has also read 77, which stock did not here). The gate has not been run on the fix,
-    and the two systems' cores are not equally likely to be slow when it is. Finding what a
-    full start adds on AbyssBSD, or an owner's ruling on the gate, remain.
+    The two kernels turn a core fully slow equally often. Among the dynamic jobs no step
+    from the loader to a full start stands out: the differences within a system are within what
+    36 trials can tell apart, and the loader run for as long as a full start comes close to it.
+    On stock a full start takes 96 page faults and the loader-only one 18, with 2 voluntary
+    context switches each (AbyssBSD reports zeros: `wait4`'s fault and switch counts are not
+    filled in, a gap found here). Nothing a full start does beyond the loader is shown to
+    matter.
+  - What does differ: on AbyssBSD 43 of 249 trials left the core part-way, 1.5 to 4.5 ns above
+    fast on both threads, and on stock none of 252 did. What that level is is not known. The
+    gate has not been run on the fix. It, the part-way level, and an owner's ruling on a state
+    both systems enter equally often remain.
   - Apart from the per-core state, every CPU at once read 64 to 85 ns twice in the four boots,
     for a scan or a few (once straight after the large write, once 46 s after a boot), and about
     62 on a few other scans. Cause unknown; a benchmark run can fall in one.
