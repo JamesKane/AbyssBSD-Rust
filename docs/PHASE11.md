@@ -682,17 +682,20 @@ After P11.3-P11.5, which all change what is measured.
     | loader only | 18.5, 0.00; 1.0 | 18.8, 0.00; 2.0 |
     | static program | 47.1, 0.09; 1.1 | 45.4, 0.02; 1.0 |
 
-    So loading `libc` takes AbyssBSD about 50 more faults a start than stock; why, and what
-    that costs, has not been looked at. Where each system places the images is below.
+    So loading `libc` takes AbyssBSD about 50 more faults a start than stock. One candidate, not
+    measured: FreeBSD maps the resident pages of a file at `mmap` (`vm_mmap.c`, `MAP_PREFAULT` or
+    `MAP_PREFAULT_PARTIAL`), and AbyssBSD's `mmap` accepts `MAP_PREFAULT_READ` and does not. Why
+    dynamic starts still report one voluntary switch fewer than stock is open too, as is what either
+    costs. Where each system places the images is below.
   - AbyssBSD only: 43 of 249 trials had the lowest of the four readings 1.5 to 4.5 ns above
     fast, and none of stock's 252. In 42 of the 43 all four stayed under the slow threshold,
     mostly between 62 and 64 ns; the two threads differed by over 1 ns at some time in 12. The
     barrier cleared it (the next trial on the core read fast after it, all 43). What it is,
     below.
-  - **Placement decides it** (one boot each, `w17`/`w18`: address randomization on, or off for
-    the job's processes with `procctl(PROC_ASLR_CTL)`, rotating within the boot; checked: with
-    it on 50 starts put the program, `libc`, the stack and the loader at 50 places, off at one;
-    36 trials a job):
+  - **Turning address randomization off removes it** (one boot each, `w17`/`w18`: address
+    randomization on, or off for the job's processes with `procctl(PROC_ASLR_CTL)`, rotating
+    within the boot; checked: with it on 50 starts put the program, `libc`, the stack and the
+    loader at 50 places, off at one; 36 trials a job):
 
     | Job, 500 starts | AbyssBSD slow, part-way | Stock slow, part-way |
     |---|---|---|
@@ -702,20 +705,21 @@ After P11.3-P11.5, which all change what is measured.
     | loader only, randomization off | 0 and 0 of 36 | 0 and 0 of 36 |
     | static program | 0 and 0 of 32 | 0 and 0 of 36 |
 
-    So whether a start leaves the state depends on where its mappings land, which both kernels
-    randomize; at the one fixed placement tried, none did (switching it off fixed the program,
-    `libc`, the loader and the stack together, so which of them matters is not known). That fits user-mode branches
-    at some addresses training a predictor entry the `syscall` entry shares; it is not shown,
-    nor which addresses, nor that every fixed placement would be as harmless.
+    With it off, no trial of 143 set the state; with it on, the usual rate held. Switching it off
+    fixed the program, `libc`, the loader and the stack together, at one placement, so which matters
+    is not known; the static program was run only with it on. What about randomized starts sets the
+    state is open: five times the starts barely raised the rate, which a fixed chance per start of a
+    bad address would not explain. User-mode branches at some addresses training a predictor entry
+    the `syscall` entry shares would fit the first; it is not shown, nor that every fixed placement
+    would be as harmless.
   - **The part-way level** is the same kind of state at less cost: on AbyssBSD, 14 of the 15
-    part-way trials had their cycles counted, and 13 of those read fast through the copied
-    entry, as all 18 slow ones did. Per `syscall`,
-    the slow ones cost 15 to 23 cycles more through the usual entry than the copy with two
-    instruction page walks; 13 part-way ones 4 to 11 more with no walk (one 16, with the
-    walks); mispredicts equal.
+    part-way trials had their cycles counted, and 13 of those read fast through the copied entry, as
+    all 18 slow ones did. Per `syscall`, the slow ones cost 15 to 23 cycles more through the usual
+    entry than the copy with two instruction page walks; 13 part-way ones 4 to 11 more with no walk
+    (one 16, with the walks); mispredicts equal.
   - The gate has not been run on the fix. Randomization is FreeBSD's default and turning it off
-    is no fix. What remains: an owner's ruling on a state that random placement sets on both
-    systems.
+    is no fix. What remains: an owner's ruling on a state that randomized program starts set on
+    both systems.
   - Apart from the per-core state, every CPU at once read 64 to 85 ns twice in the four boots,
     for a scan or a few (once straight after the large write, once 46 s after a boot), and about
     62 on a few other scans. Cause unknown; a benchmark run can fall in one.

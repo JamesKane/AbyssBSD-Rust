@@ -38,7 +38,7 @@ sys/kern/timerfd:timerfd_root__zero_read_on_abs_realtime # timing: other root ca
 sys/kern/timerfd:timerfd__missed_events # timing: other root cases step the realtime clock meanwhile
 sys/kern/timerfd:timerfd__simple_periodic_timer # timing: sleeps two periods and wants both expiries, with nothing to spare if the second timer fires later than the first
 lib/libc/sys/brk_test:mlockfuture                       # brk and sbrk are not implemented (ENOSYS)
-lib/libc/sys/getrusage_test:getrusage_sig               # getrusage: an unknown who is not EINVAL, and RUSAGE_SELF fails here; not examined further
+lib/libc/sys/sendfile_test:hdtr_positive_v6             # timing: it binds hdtr_positive_v4's port (both test AF_INET, one seed), and fails if the two run at once
 lib/libc/sys/mincore_test:mincore_resid                 # mincore: ENOSYS for some ranges, ENOMEM not reported; not examined further
 lib/libc/sys/mmap_test:mmap_err                         # mmap: an invalid request is not EINVAL here; not examined further
 lib/libc/sys/mmap_test:mmap_truncate_signal             # touching a mapping past a truncated file's end gives no SIGBUS
