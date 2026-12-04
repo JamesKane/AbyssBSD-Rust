@@ -454,8 +454,9 @@ After P11.3-P11.5, which all change what is measured.
   directory's index, so each insert that met one scanned the whole directory. The index now
   leaves held slots out. After the crash fixes below it is 0.816 (one run, `fbc37dd1`):
   create 1.463, parallel create 2.87, rename 0.955, parallel rename 0.673. FreeBSD's create was
-  itself 20% faster than in the run before; AbyssBSD's create, parallel create and parallel
-  rename were 12 to 16% slower, which one run a side does not tell from noise.
+  itself 20% faster than in the run before. On AbyssBSD's side create, parallel create and
+  parallel rename were 12 to 16% slower, rename, unlink and parallel unlink 6 to 7%: probably
+  the cost of the added ordering, unconfirmed on one run.
 - Found by the crash tests on the way:
   - A directory moved could lose its old name before its `..` reached the disk, which the replay
     does not repair. Fixed: the old name waits for `..`.
@@ -498,7 +499,9 @@ After P11.3-P11.5, which all change what is measured.
     directory had: nothing wrote the new size. The change above brought it out in every journal
     seed (`k41`, the first name of `keep`'s second chunk).
   - With these, the host small-journal crash test (five seeds a case), `crash-test` seed 11 and
-    `crash-test --journal` seeds 3, 5, 7, 11, 13, 21 and 31 pass 8 rounds.
+    `crash-test --journal` seeds 3, 5, 7, 11, 13, 21 and 31 pass 8 rounds. Crash seeds depend
+    on timing (5, 7 and 11 also passed before the `..` fix): what shows each fix is its host
+    test, which failed before it.
 - A full run of `p11` takes about 50 minutes a system, so three runs are some five hours.
 
 - **The P11 suite** (PERFORMANCE.md §5): the AbyssBSD build, clean and incremental, on both
