@@ -374,6 +374,9 @@ stages, each validated on the build server.
      `fsck_ffs` accepts and nothing later copes with. Changes of one directory chunk that
      wait only on each other go out in one write (a chunk is a sector), so a name used again
      and again before anything is written still takes few writes.
+   - `fsync` writes the new names of the directories above the file too, as FreeBSD's
+     `softdep_fsync` flushes parents: without them a replay frees the directory, and the file
+     with it.
    - With a journal, a freed inode number is not taken as the other kind (directory or not)
      until its group has been written with it free. Taken sooner, a crash leaves the group on
      the disk counting the old inode and the journal naming the new, and the replay's freeing

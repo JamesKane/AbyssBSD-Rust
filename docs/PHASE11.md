@@ -477,10 +477,10 @@ After P11.3-P11.5, which all change what is measured.
   - `crash-test --journal` preened only once after a replay, in the guest and out, so a round
     could boot on, and be judged by, what the last one left. Both now preen until a full check
     is clean. With these, seeds 21 and 31 pass 8 rounds.
+  - An `fsync`ed file could be lost with the new directory it was in: `fsync` did not write
+    the entry naming that directory in its parent, as FreeBSD's `softdep_fsync` does. It now
+    writes the new names all the way up.
   - **Open:**
-    - An `fsync`ed file lost with the new directory it is in (seed 11, round 1): `fsync` does
-      not write the entry naming that directory in its parent, as FreeBSD's `softdep_fsync`
-      does.
     - A moved directory's `..` left naming its old parent (seeds 5, 7 and 11). Each time the check prints
       the parent it names as `(?)`, gone since. To try: move a directory, remove the new parent
       before anything is written, and see whether `..` can go out while the old name is held.

@@ -396,6 +396,10 @@ pub struct Deps {
     /// Names whose removal is held for a rename, by directory, and the
     /// latest such removal of each ([`Self::held_place`]).
     going: BTreeMap<u32, BTreeMap<Box<[u8]>, Id>>,
+    /// The directory holding the name of an inode whose entry is on the
+    /// disk while a directory above has its own name still to get there,
+    /// for `fsync` ([`Self::needs`]). Emptied when nothing waits.
+    parents: IntMap<u32, u32>,
     /// With a journal, inodes freed in a group that has not been written
     /// since, by the group's buffer: the moment of the free, and whether
     /// each was a directory ([`Self::may_take_inode`]).
@@ -438,6 +442,7 @@ impl Deps {
             named: IntMap::new(),
             inflight: IntMap::new(),
             going: BTreeMap::new(),
+            parents: IntMap::new(),
             freed: BTreeMap::new(),
             indirects: BTreeSet::new(),
             empty: BTreeSet::new(),
@@ -724,6 +729,7 @@ impl Deps {
     /// Inode `ino`, a directory if `dir`, was freed in the group whose
     /// buffer is at `cg_at`, held as it changed.
     pub fn inode_freed(&mut self, ino: u32, dir: bool, cg_at: u64) {
+        self.parents.remove(&ino);
         if self.journal.is_none() {
             return;
         }
@@ -1327,7 +1333,43 @@ impl Deps {
         }
     }
 
+    /// The names of directory `dir` that are new and not on the disk yet.
+    fn new_names(&self, dir: u32) -> impl Iterator<Item = Id> + '_ {
+        self.named.get(&dir).into_iter().flatten().copied().filter(|id| {
+            matches!(self.items.get(id), Some(Item { kind: Kind::DirAdd(d), .. }) if d.old == 0)
+        })
+    }
+
+    /// Whether directory `dir`, or one above it, has its name still to get
+    /// to the disk.
+    fn unrooted(&self, mut dir: u32) -> bool {
+        // As deep as a path goes; the bound is against a stale loop.
+        for _ in 0..1024 {
+            if self.new_names(dir).next().is_some() {
+                return true;
+            }
+            let Some(&up) = self.parents.get(&dir) else {
+                break;
+            };
+            dir = up;
+        }
+        false
+    }
+
     fn diradd_done(&mut self, id: Id) {
+        let made = match self.items.get(&id) {
+            Some(Item {
+                kind: Kind::DirAdd(d),
+                ..
+            }) if d.old == 0 => Some((d.ino, d.dir.0)),
+            _ => None,
+        };
+        if let Some((ino, dir)) = made
+            && ino != 0
+            && self.unrooted(dir)
+        {
+            self.parents.insert(ino, dir);
+        }
         for f in self.drop_entry(id) {
             self.satisfy(f, Wait::Item(id));
         }
@@ -2181,6 +2223,9 @@ impl Deps {
                 _ => {}
             }
         }
+        if self.items.is_empty() && !self.parents.is_empty() {
+            self.parents = IntMap::new();
+        }
     }
 
     /// File data was written at byte `offset`: new blocks it fills may be
@@ -2242,8 +2287,22 @@ impl Deps {
             .copied()
             .collect();
         let mut queued: BTreeSet<Id> = queue.iter().copied().collect();
+        // And the new names of the directories above (FreeBSD's
+        // `softdep_fsync` flushes parents): without them the file is in a
+        // directory nothing names, and a replay frees both.
+        let mut climbed = BTreeSet::new();
+        let mut above: Vec<u32> = self.parents.get(&ino).copied().into_iter().collect();
         let mut next = 0;
-        while let Some(&id) = queue.get(next) {
+        loop {
+            while let Some(dir) = above.pop() {
+                if climbed.insert(dir) {
+                    queue.extend(self.new_names(dir).filter(|&e| queued.insert(e)));
+                    above.extend(self.parents.get(&dir).copied());
+                }
+            }
+            let Some(&id) = queue.get(next) else {
+                break;
+            };
             next += 1;
             let Some(item) = self.items.get(&id) else {
                 continue;
@@ -2251,6 +2310,7 @@ impl Deps {
             let Kind::DirAdd(d) = &item.kind else {
                 continue;
             };
+            above.push(d.dir.0);
             if d.ino != ino && d.ino != 0 {
                 self.needs_of(d.ino, &mut first, &mut last);
             }
@@ -2272,10 +2332,12 @@ impl Deps {
                 self.needs_of(d.dir.0, &mut first, &mut last);
             }
             for w in &item.waits {
-                if let Wait::Item(on) = w
-                    && queued.insert(*on)
-                {
-                    queue.push(*on);
+                match w {
+                    Wait::Item(on) if queued.insert(*on) => queue.push(*on),
+                    // A directory's new name waits for its parent's inode,
+                    // with the link for its `..`.
+                    Wait::Inode { ino, .. } => first.push(self.sb.inode_location(*ino).0),
+                    _ => {}
                 }
             }
         }

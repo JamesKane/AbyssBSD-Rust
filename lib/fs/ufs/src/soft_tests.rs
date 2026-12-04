@@ -3615,3 +3615,86 @@ fn held_names_are_taken_again_in_an_indexed_directory() {
     assert_eq!(found.len(), all, "a name twice");
     let _ = std::fs::remove_dir_all(&work);
 }
+
+/// `fsync` of a file in directories just made gets all their names to the
+/// disk with its own (FreeBSD's `softdep_fsync` flushes parents): a crash
+/// right after finds the file where it was made, not freed with a
+/// directory nothing names. The same where an inner directory's name went
+/// out before an outer one's.
+#[test]
+fn fsync_gets_the_names_of_new_directories_out_too() {
+    if !have_makefs() {
+        std::eprintln!("no newfs (not FreeBSD): skipped");
+        return;
+    }
+    for inner_first in [false, true] {
+        let work = scratch(if inner_first { "suj-up-i" } else { "suj-up" });
+        let img = work.join("up.img");
+        let ok = Command::new("truncate")
+            .args(["-s", "24m"])
+            .arg(&img)
+            .status()
+            .unwrap()
+            .success()
+            && Command::new("newfs")
+                .args(["-j", "-b", "4096", "-f", "512"])
+                .arg(&img)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+        assert!(ok, "newfs");
+        let (fs, mut sum) = journal_fs(&img, None);
+        let who = maker(&mut Rng(1), Reserve::Allowed);
+        let make_in = |sum: &mut Summary, dir: u32, name: &[u8], kind| {
+            let mut dip = fs.inode(&(), dir).unwrap();
+            fs.create(&(), sum, dir, &mut dip, name, kind, &who)
+                .unwrap()
+                .0
+        };
+        let kind = ops::NewKind::Directory;
+        let a = make_in(&mut sum, ROOT_INO, b"a", kind);
+        let b = make_in(&mut sum, a, b"b", kind);
+        if inner_first {
+            // `a`'s own block goes out, naming `b`, and not the root's.
+            let mine = fs.inode(&(), a).unwrap();
+            let at = fs.bmap(&(), &mine, 0).unwrap() * u64::from(fs.superblock().fsize);
+            let (inode_block, _) = fs.superblock().inode_location(b);
+            let cg = fs.superblock().cgtod(b / fs.superblock().ipg);
+            for at in [cg * u64::from(fs.superblock().fsize), inode_block, at, at] {
+                fs.io().write_data_out(usize::MAX);
+                fs.io().land_all();
+                fs.io().write_buf(at);
+            }
+        }
+        let f = make_in(&mut sum, b, b"f", ops::NewKind::Regular);
+        // What the kernel's `fsync` writes.
+        for _ in 0..16 {
+            let need = fs.soft(&(), |d| d.needs(f)).unwrap();
+            if need.is_empty() {
+                break;
+            }
+            for at in need {
+                fs.io().write_buf(at);
+            }
+            fs.io().land_all();
+        }
+        let crash = work.join("crash.img");
+        std::fs::write(&crash, &*fs.io().disk.borrow()).unwrap();
+        fsck_replays(&crash, true).unwrap_or_else(|e| panic!("{inner_first}: {e}"));
+        let bytes = std::fs::read(&crash).unwrap();
+        let back = Ufs::open(&(), &bytes[..], 512).unwrap();
+        let find = |dir: u32, name: &[u8]| {
+            let dip = back.inode(&(), dir).unwrap();
+            back.lookup(&(), &dip, name).unwrap()
+        };
+        let at = (find(ROOT_INO, b"a"), find(a, b"b"), find(b, b"f"));
+        assert_eq!(
+            at,
+            (Some(a), Some(b), Some(f)),
+            "inner first: {inner_first}"
+        );
+        settled(&fs, &mut sum, "in the end");
+        let _ = std::fs::remove_dir_all(&work);
+    }
+}
