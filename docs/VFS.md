@@ -369,6 +369,9 @@ stages, each validated on the build server.
      moved directory's `..` waits for its new name, the old name staying until `..` is out; without those, a replay finds a link count
      the records cannot explain. The old name's slot is not free until then: the directory's
      index leaves it out, and asks the tracker about such chunks again, two at each insert.
+   - A new entry waits for a held removal of the same name in its directory, and `fsync`
+     follows that wait: otherwise a crash can leave both on the disk, a name twice, which
+     `fsck_ffs` accepts and nothing later copes with.
    - With a journal, a freed inode number is not taken as the other kind (directory or not)
      until its group has been written with it free. Taken sooner, a crash leaves the group on
      the disk counting the old inode and the journal naming the new, and the replay's freeing

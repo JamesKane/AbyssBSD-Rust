@@ -467,15 +467,19 @@ After P11.3-P11.5, which all change what is measured.
     second use: it could free an `fsync`ed file. Each such record now has an offset of its own.
     The tests and `crash-test` now compare each group's count after the replay with a full
     check's.
-  - **Open** (the round and the symptom differ from run to run; the first two were also seen
-    without the fixes above):
-    - An unreferenced directory, with another named and of length zero. Neither has a record in
-      the journal, which wraps in some five seconds, so their records were retired while the
-      disk still held them half done. The checkpoint (`checkpoint`, `kernel/src/fs/ufs.rs`) is
-      the first suspect.
-    - A moved directory's `..` naming its old parent (seeds 5 and 11).
-    - A file's size past the end of what is allocated to it (seed 5, seen only without those
-      fixes).
+  - A directory could end up unreferenced, with another named and emptied. The old name of a
+    rename is held on the disk until the new one is there, and a new entry of the old name could
+    get there first: after a crash the directory had the name twice, which `fsck_ffs` accepts,
+    and the next mount's lookups and removals then picked either. A new entry now waits for a
+    held removal of its name, and `fsync` follows that wait. `crash-test` fails on a name twice
+    after a replay.
+  - `crash-test --journal` preened only once after a replay, in the guest and out, so a round
+    could boot on, and be judged by, what the last one left. Both now preen until a full check
+    is clean. With these, seeds 5, 7, 21 and 31 pass 8 rounds.
+  - **Open:**
+    - A moved directory's `..` left naming its old parent (seed 11). Each time the check prints
+      the parent it names as `(?)`, gone since. To try: move a directory, remove the new parent
+      before anything is written, and see whether `..` can go out while the old name is held.
     - The host test `crashes_with_a_small_journal_are_repaired` with `UFS_SOFT_SEEDS=40
       UFS_SOFT_CRASHES=15` failed once, at seed 3429, with `LOST 1 DIRECTORIES`.
 - A full run of `p11` takes about 50 minutes a system, so three runs are some five hours.

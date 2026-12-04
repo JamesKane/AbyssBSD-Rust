@@ -90,7 +90,11 @@ const JOURNAL_START: &str = r#"for d in /dev/vtbd[0-9]; do
   out=$(fsck_ffs -p $d 2>&1) || continue
   echo "$out"
   echo crash-test-replayed
-  fsck_ffs -p -f $d > /dev/null 2>&1
+  for n in 1 2 3 4; do
+    fsck_ffs -p -f $d > /dev/null 2>&1
+    out=$(fsck_ffs -f -n $d 2>&1)
+    case "$out" in *'? no'*) ;; *) break ;; esac
+  done
   mount -t ufs $d /mnt && break
 done
 [ -n "$(mount | sed -n '\, on /mnt ,p')" ] || { echo crash-test-no-mount; exit 1; }
@@ -219,6 +223,8 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
     let boot = dir.join("disk-crash.img");
     let crash = dir.join("crash-ufs.img");
     let checked = dir.join("crash-ufs-checked.img");
+    // What each round boots on, kept to compare a failing one with.
+    let start = dir.join("crash-ufs-start.img");
     let stock = if journal {
         stock_crash(&dir, &crash)?
     } else {
@@ -231,6 +237,7 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
     let mut kinds: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
     for round in 1..=rounds {
         std::fs::copy(&disk, &boot)?;
+        std::fs::copy(&crash, &start)?;
         // Up to 15 seconds of workload, decided here.
         seed ^= seed << 13;
         seed ^= seed >> 7;
@@ -479,13 +486,22 @@ fn replay(img: &Path, kept: &[String]) -> std::result::Result<Vec<String>, Strin
     let (mounted, listing) = on_freebsd(
         img,
         "mkdir -p $HOME/abyss/crash-look && doas -n mount -o ro $dev $HOME/abyss/crash-look && \
-         { ls -l $HOME/abyss/crash-look/w/keep; doas -n umount $HOME/abyss/crash-look; }",
+         { ls -l $HOME/abyss/crash-look/w/keep; \
+         doas -n find $HOME/abyss/crash-look | sort | uniq -d | sed 's/^/name twice: /'; \
+         doas -n umount $HOME/abyss/crash-look; }",
     )
     .map_err(|e| e.to_string())?;
     if !mounted && listing.lines().any(|l| l.starts_with("mount: ")) {
         return Err(format!(
             "FreeBSD does not mount the replayed file system (groups' directories \
              {replayed}):\n{text}\n{listing}"
+        ));
+    }
+    // A directory with a name twice passes `fsck_ffs`, and nothing that
+    // follows copes with it.
+    if listing.lines().any(|l| l.starts_with("name twice: ")) {
+        return Err(format!(
+            "after the replay a directory has a name twice:\n{text}\n{listing}"
         ));
     }
     for name in kept {
@@ -502,13 +518,9 @@ fn replay(img: &Path, kept: &[String]) -> std::result::Result<Vec<String>, Strin
     if !kept.is_empty() {
         kinds.push("fsynced files found".to_string());
     }
-    // What the replay leaves goes, for the next round.
-    let (ok, full) = on_freebsd(img, "doas -n fsck_ffs -p -f $dev").map_err(|e| e.to_string())?;
-    if !ok {
-        return Err(format!(
-            "fsck_ffs -p -f after the replay failed:\n{text}\n{full}"
-        ));
-    }
+    // What the replay leaves goes, for the next round: all of it, or
+    // that round is judged on this one's leavings.
+    preen_clean(img).map_err(|e| format!("preening after the replay failed:\n{text}\n{e}"))?;
     let right = directories(img)?;
     if replayed != right {
         return Err(format!(
@@ -559,14 +571,23 @@ fn on_freebsd(img: &Path, script: &str) -> Result<(bool, String)> {
     Ok((out.status.success(), text))
 }
 
-/// `fsck_ffs -p` until `fsck_ffs -f -n` is clean (a directory cleared
-/// leaves what was in it to the next run); each preen must succeed.
-/// Returns the kinds of repair preening made; the image ends repaired.
+/// [`preen_clean`] of `img`, taken to FreeBSD and back.
 fn preen(img: &Path) -> std::result::Result<Vec<String>, String> {
     let remote_img = "abyss/crash-check.img";
     if !cfg!(target_os = "freebsd") {
         remote::scp_to(img, remote_img).map_err(|e| e.to_string())?;
     }
+    let kinds = preen_clean(img)?;
+    if !cfg!(target_os = "freebsd") {
+        remote::scp_from(remote_img, img).map_err(|e| e.to_string())?;
+    }
+    Ok(kinds)
+}
+
+/// `fsck_ffs -p` until `fsck_ffs -f -n` is clean (a directory cleared
+/// leaves what was in it to the next run), where [`on_freebsd`] finds the
+/// image; each preen must succeed. Returns the kinds of repair made.
+fn preen_clean(img: &Path) -> std::result::Result<Vec<String>, String> {
     let mut kinds = std::collections::BTreeSet::new();
     let mut log = String::new();
     for _ in 0..4 {
@@ -583,9 +604,6 @@ fn preen(img: &Path) -> std::result::Result<Vec<String>, String> {
             .lines()
             .any(|l| l.ends_with("? no") && !l.starts_with("CONTINUE"))
         {
-            if !cfg!(target_os = "freebsd") {
-                remote::scp_from(remote_img, img).map_err(|e| e.to_string())?;
-            }
             return Ok(kinds.into_iter().collect());
         }
         log += &listing;

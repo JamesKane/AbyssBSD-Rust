@@ -35,6 +35,7 @@
 //! Updates: A Technique for Eliminating Most Synchronous Writes in the
 //! Fast Filesystem" (1999).
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 
@@ -176,6 +177,8 @@ struct DirAdd {
     /// Its entry went out unrolled; it is done once its block's pointer
     /// is on the disk too.
     written: bool,
+    /// For a removal held for a rename, the name that is going.
+    going: Option<Box<[u8]>>,
 }
 
 #[derive(Debug)]
@@ -390,6 +393,9 @@ pub struct Deps {
     entries: BTreeMap<(u64, u32), Vec<Id>>,
     named: IntMap<u32, BTreeSet<Id>>,
     inflight: IntMap<u64, Inflight>,
+    /// Names whose removal is held for a rename, by directory, and the
+    /// latest such removal of each ([`Self::wait_name`]).
+    going: BTreeMap<u32, BTreeMap<Box<[u8]>, Id>>,
     /// With a journal, inodes freed in a group that has not been written
     /// since, by the group's buffer: the moment of the free, and whether
     /// each was a directory ([`Self::may_take_inode`]).
@@ -431,6 +437,7 @@ impl Deps {
             entries: BTreeMap::new(),
             named: IntMap::new(),
             inflight: IntMap::new(),
+            going: BTreeMap::new(),
             freed: BTreeMap::new(),
             indirects: BTreeSet::new(),
             empty: BTreeSet::new(),
@@ -1142,6 +1149,7 @@ impl Deps {
                 old: 0,
                 old_type: 0,
                 written: false,
+                going: None,
             }),
             &[Wait::Arming],
         )
@@ -1153,6 +1161,16 @@ impl Deps {
     /// ([`Self::hold_removal`]), so `..` always agrees with a name there.
     pub fn wait_entry(&mut self, id: Id, on: Id) {
         self.add_wait(id, Wait::Item(on));
+    }
+
+    /// Entry `id`, about to be made as `name` in directory `dir`, waits
+    /// for a removal of that name still held there for a rename
+    /// ([`Self::hold_removal`]) to be on the disk: the directory is never
+    /// there with the name twice, which `fsck_ffs` does not look for.
+    pub fn wait_name(&mut self, id: Id, dir: u32, name: &[u8]) {
+        if let Some(&held) = self.going.get(&dir).and_then(|d| d.get(name)) {
+            self.add_wait(id, Wait::Item(held));
+        }
     }
 
     /// Item `id` waits for inode `ino`'s next copy to be written.
@@ -1251,6 +1269,16 @@ impl Deps {
             n.remove(&id);
             if n.is_empty() {
                 self.named.remove(&d.ino);
+            }
+        }
+        if let Some(name) = d.going
+            && let Some(names) = self.going.get_mut(&d.dir.0)
+        {
+            if names.get(&name) == Some(&id) {
+                names.remove(&name);
+            }
+            if names.is_empty() {
+                self.going.remove(&d.dir.0);
             }
         }
         self.item_watch.remove(&id).unwrap_or_default()
@@ -1386,12 +1414,21 @@ impl Deps {
         at: u64,
         off: u32,
         (ino, kind): (u32, u8),
+        name: &[u8],
         until: Id,
     ) -> Option<Removal> {
         if !self.items.contains_key(&until) {
             return None;
         }
         let id = self.new_entry(0);
+        if let Some(Item {
+            kind: Kind::DirAdd(d),
+            ..
+        }) = self.items.get_mut(&id)
+        {
+            d.going = Some(name.into());
+        }
+        self.going.entry(dir).or_default().insert(name.into(), id);
         self.add_wait(id, Wait::Item(until));
         self.place_entry(
             id,
@@ -2105,22 +2142,44 @@ impl Deps {
         let mut first = Vec::new();
         let mut last = Vec::new();
         self.needs_of(ino, &mut first, &mut last);
-        // Entries naming it, once it is out.
-        for id in self.named.get(&ino).into_iter().flatten() {
-            if let Some(Item {
-                kind: Kind::DirAdd(d),
-                ..
-            }) = self.items.get(id)
+        // Entries naming it, once it is out, and what those wait for: a
+        // held removal of their name, and the new name that waits for.
+        let mut queue: Vec<Id> = self
+            .named
+            .get(&ino)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        let mut queued: BTreeSet<Id> = queue.iter().copied().collect();
+        let mut next = 0;
+        while let Some(&id) = queue.get(next) {
+            next += 1;
+            let Some(item) = self.items.get(&id) else {
+                continue;
+            };
+            let Kind::DirAdd(d) = &item.kind else {
+                continue;
+            };
+            if d.ino != ino && d.ino != 0 {
+                self.needs_of(d.ino, &mut first, &mut last);
+            }
+            self.waits_buffers(id, &mut first);
+            if let Some((at, _)) = d.place {
+                last.push(at);
+            }
+            if self
+                .dir_blocks
+                .get(&d.dir)
+                .is_some_and(|b| b.alloc.is_some())
             {
-                if let Some((at, _)) = d.place {
-                    last.push(at);
-                }
-                if self
-                    .dir_blocks
-                    .get(&d.dir)
-                    .is_some_and(|b| b.alloc.is_some())
+                self.needs_of(d.dir.0, &mut first, &mut last);
+            }
+            for w in &item.waits {
+                if let Wait::Item(on) = w
+                    && queued.insert(*on)
                 {
-                    self.needs_of(d.dir.0, &mut first, &mut last);
+                    queue.push(*on);
                 }
             }
         }

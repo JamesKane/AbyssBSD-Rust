@@ -475,6 +475,9 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
         if exists {
             return Err(Error::Exists);
         }
+        if let Some(id) = entry {
+            self.soft(cx, |d| d.wait_name(id, dir_ino, name));
+        }
         let sb = &self.sb;
         let fsize = u64::from(sb.fsize);
         let bsize = u64::from(sb.bsize);
@@ -667,7 +670,8 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
                 let kind = b[s.at + 6];
                 let held = hold.and_then(|until| {
                     self.soft(cx, |d| {
-                        d.hold_removal(dir_ino, lbn, at, count32(s.at), (s.ino, kind), until)
+                        let what = (s.ino, kind);
+                        d.hold_removal(dir_ino, lbn, at, count32(s.at), what, name, until)
                     })
                     .flatten()
                 });
