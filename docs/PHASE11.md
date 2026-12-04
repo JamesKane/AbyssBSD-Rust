@@ -534,7 +534,8 @@ After P11.3-P11.5, which all change what is measured.
     boot. It is not one event that happens only during boot: cores changed state after startup
     had finished, and some were slow at the first look, 2 s into the startup scripts.
   - **What is left belongs to a core and an entry address together.** A test kernel could point
-    `LSTAR` at copies of the entry on other pages. On a stuck core (both its threads), the usual
+    `LSTAR` at copies of the entry on other pages. On a stuck core (usually both its threads, not
+    always), the usual
     entry read 65 to 67 ns and a copy 60.2, in the same second, alternating without fail; once a
     CPU was the reverse, a copy slow and the usual entry fast. Over four boots, two snapshots of
     all 24 CPUs each, the usual entry was slow (64 ns or more) on 1 to 7 CPUs and two copies,
@@ -542,17 +543,21 @@ After P11.3-P11.5, which all change what is measured.
     66 to 67, and 73 or more).
   - Halting one thread does not clear it; halting both threads of the core at once does, as does
     putting every idle CPU to `HLT` for a moment. (One halt did clear what the copy routine set.)
-    After such a clearing, no work tried (file writes and `fsync`, reads, `/dev/random`,
-    console output) made a core slow again in eight steps on each of two CPUs.
-  - A kernel that takes every `syscall` on a page holding only the entry, from boot, is not a
-    fix: five `MWAIT` boots had one slow core (64 ns or more, of the twelve first threads) in
-    three of them and none in two, and `getpid` on CPU 2 read 59.5 to 66.4 ns (three runs a
-    boot) against stock's 63.9 to 64.7. Not committed.
-  - So no placement of the entry tried keeps every core fast; which core loses is a matter of
-    the boot. The mechanism is not known (no TLB or cache flush clears it; a predictor keyed by
-    address would fit; not measured). Moving the entry further, an idle policy that halts a core
-    with both threads long idle (FreeBSD picks deeper idle states by how long the CPU last slept,
-    `acpi_cpu.c`; wakeup costs would have to be measured), or a ruling on the gate remain.
+    Seen to turn slow while running: CPU 0 during a file write and `fsync`, and CPU 2 during a
+    `/dev/random` read, each with the work bound to CPU 16; and, through one of the unused
+    copies only, CPU 20 across ten seconds of timer wakeups. With every core cleared before
+    each step, eight kinds of work on each of two CPUs made none slow.
+  - A kernel that takes every `syscall` on a page holding only the entry, from boot, had fewer
+    slow cores, not none: of the twelve first threads, one, none, none, one or two, and one in
+    five `MWAIT` boots, against one to four in four boots of the committed layout. `getpid` on
+    CPU 2 read 59.5 to 66.4 ns (three runs a boot) against stock's 63.9 to 64.7. Not committed.
+  - So no placement of the entry tried keeps every core fast; which core loses varies by boot.
+    The mechanism is not known: only halts have been tried against what is left (TLB and cache
+    flushes were tried only on the copy routine's state), and a predictor keyed by address is a
+    guess. Naming the mechanism, an idle policy that halts a core with both threads long idle
+    (FreeBSD picks deeper idle states by how long the CPU last slept, `acpi_cpu.c`; wakeup costs
+    would have to be measured), or a ruling on the gate remain.
+  - The gate itself has not been run on the fix: only `ubench`'s `getpid` line.
   - Stock: with `machdep.idle=hlt`, none of 19 system calls made a core slow, and its copy
     routines lie some 150 KiB from `fast_syscall_common`. As booted, stock still had slow cores
     (four of the twelve measured in one boot, CPUs 10 and 12 in another), which `hlt` cleared in
