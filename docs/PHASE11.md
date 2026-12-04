@@ -539,7 +539,7 @@ After P11.3-P11.5, which all change what is measured.
     entry read 65 to 67 ns and a copy 60.2, in the same second, alternating without fail; once a
     CPU was the reverse, a copy slow and the usual entry fast. Over four boots, two snapshots of
     all 24 CPUs each, the usual entry was slow (64 ns or more) on 1 to 7 CPUs and two copies,
-    which carried no other traffic, on none. Several levels show, not two (about 60, 62 to 64,
+    which carried no other traffic, on none (in other runs a copy was slow too, twice on CPU 0). Several levels show, not two (about 60, 62 to 64,
     66 to 67, and 73 or more).
   - Halting one thread does not clear it; halting both threads of the core at once does, as does
     putting every idle CPU to `HLT` for a moment. (One halt did clear what the copy routine set.)
@@ -559,15 +559,20 @@ After P11.3-P11.5, which all change what is measured.
     `clflush` of the entry's page, a CR3 reload, a CR4.PGE toggle, `wbinvd`, `cpuid`. On stock
     FreeBSD it cured each of four slow cores it was written on (`cpuctl`; three boots), and a
     slow core left alone stayed slow until its own turn.
-  - Counted per `syscall` through the usual and a copied entry, on the same stuck core: the slow
-    one takes 18 to 19 cycles more with two 4 KiB instruction page walks (the two user code
-    pages), at the 77 ns level 47 more with one walk and one more mispredicted branch. Counted
-    mispredicts are otherwise equal, so which predictor structure holds the state, and why it
-    leads to the walks, is not known. One stuck core 12 cycles slower showed no walk.
-  - FreeBSD 15.1 does not issue the barrier here, so stock keeps its slow cores until a halt.
-    What AbyssBSD could do: issue it now and then (on entering a long idle, or on a slow timer),
+    Every timing there rewrote `LSTAR` and stuck cores stayed stuck, so writing a register is
+    not what cures; stock had no such control. Whether one thread's barrier clears its sibling's
+    state is not tested.
+  - Counted per `syscall` through the usual and a copied entry, on the same stuck core, there
+    are three shapes: 16 to 19 cycles more with two 4 KiB instruction page walks (the two user
+    code pages); 12 cycles more with no walk (one core); and, at the 77 ns level, 47 more with
+    one walk and one more mispredicted branch. Counted mispredicts are otherwise equal, so which
+    predictor structure holds the state, and why it leads to walks, is not known.
+  - Stock's gate CPU is not exempt: in one of the barrier boots stock's CPU 2 read 70 ns until
+    the barrier.
+  - FreeBSD's kernel sources (16-CURRENT, which were searched whole; 15.1 was not) define the
+    barrier's register and nowhere write it. What AbyssBSD could do: issue it now and then (on entering a long idle, or on a slow timer),
     which bounds how long a core stays slow; its cost and how soon the state returns are not yet
-    measured. Or an idle policy that halts both threads, or a ruling on the gate.
+    measured; a barrier policy has no FreeBSD precedent and needs a ruling. Or an idle policy that halts both threads, or a ruling on the gate.
   - The gate itself has not been run on the fix: only `ubench`'s `getpid` line.
   - Stock: with `machdep.idle=hlt`, none of 19 system calls made a core slow, and its copy
     routines lie some 150 KiB from `fast_syscall_common`. As booted, stock still had slow cores
