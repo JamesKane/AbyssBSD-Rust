@@ -25,20 +25,29 @@
 # this part) both sides run at that fixed clock, below the boost range, so
 # the comparison is not between two different boost behaviors.
 #
+# ABYSS_BOARD is the machine's address; WORKDIR holds its host keys as
+# freebsd_known_hosts and abyss_known_hosts.
+#
 # Usage: p2-x870e.sh WORKDIR RUNS
 set -u
 S=${1:?usage: p2-x870e.sh WORKDIR RUNS}
 RUNS=${2:?usage: p2-x870e.sh WORKDIR RUNS}
-B=${ABYSS_BOARD:-192.168.0.16}
+B=${ABYSS_BOARD:?set ABYSS_BOARD to the X870E's address}
 HERE=$(cd "$(dirname "$0")" && pwd)
 # The coordinator's CPU, then the workers': one thread of each of eight
 # cores (SMT siblings are 2n and 2n+1 on both kernels).
 CPUS=${P2_CPUS:-0,2,4,6,8,10,12,14,16}
-SSHOPT="-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+SSHOPT="-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 mkdir -p "$S"
 fb() { timeout "${T:-120}" ssh $SSHOPT -o UserKnownHostsFile=$S/freebsd_known_hosts root@$B "$*" 2>/dev/null; }
 ab() { timeout "${T:-120}" ssh $SSHOPT -o UserKnownHostsFile=$S/abyss_known_hosts root@$B "$*" 2>/dev/null; }
 log() { echo "$(date +%T) $*"; }
+# Nothing is written or rebooted until the machine at $B, reached with a host
+# key the work directory already holds, shows the media NVMe's serial number
+# (HARDWARE.md §5): the other reference machine answers at addresses this one
+# has had.
+{ fb 'camcontrol identify nda1'; ab 'camcontrol identify nda1'; } | grep -qiE 'serial number:? +24413C804394' ||
+	{ echo "$0: $B is not the X870E (or $S lacks its host keys)" >&2; exit 1; }
 
 # freebsd, abyss, or down.
 which_os() {
@@ -59,8 +68,8 @@ boot_to() {
 		[ $tries -gt 60 ] && { log "board not in $want after 60 tries (last: $os)"; exit 1; }
 		case $os in
 		down) sleep 20; continue ;;
-		freebsd) fb "efibootmgr -n -b $([ "$want" = abyss ] && echo 0003 || echo 0002) >/dev/null; shutdown -r now" >/dev/null ;;
-		abyss) ab "efibootmgr -n -b $([ "$want" = freebsd ] && echo 0002 || echo 0003) >/dev/null; shutdown -r now" >/dev/null ;;
+		freebsd) fb "efibootmgr -n -b $([ "$want" = abyss ] && echo 0003 || echo 0002) >/dev/null && shutdown -r now" >/dev/null ;;
+		abyss) ab "efibootmgr -n -b $([ "$want" = freebsd ] && echo 0002 || echo 0003) >/dev/null && shutdown -r now" >/dev/null ;;
 		esac
 		sleep 45
 	done

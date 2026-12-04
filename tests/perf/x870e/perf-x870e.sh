@@ -18,6 +18,9 @@
 # root. With p7 the build server (ABYSS_PEER) is the far end, as on the
 # board.
 #
+# ABYSS_BOARD is the machine's address; WORKDIR holds its host keys as
+# freebsd_known_hosts and abyss_known_hosts.
+#
 # Usage: perf-x870e.sh WORKDIR RUNS SUITE...
 set -u
 S=${1:?usage: perf-x870e.sh WORKDIR RUNS SUITE...}
@@ -25,18 +28,24 @@ RUNS=${2:?usage: perf-x870e.sh WORKDIR RUNS SUITE...}
 shift 2
 SUITES="$*"
 [ -n "$SUITES" ] || { echo "usage: perf-x870e.sh WORKDIR RUNS SUITE..." >&2; exit 2; }
-B=${ABYSS_BOARD:-192.168.0.23}
+B=${ABYSS_BOARD:?set ABYSS_BOARD to the X870E's address}
 PEER=${ABYSS_PEER:-192.168.0.4}
 PIN_MHZ=${P2_PIN_MHZ:-3000}
 PIN_PERF=${P2_PIN_PERF:-88}
 HERE=$(cd "$(dirname "$0")" && pwd)
 BUILD="abyss-build"
-SSHOPT="-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+SSHOPT="-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 mkdir -p "$S"
 fb() { timeout "${T:-120}" ssh $SSHOPT -o UserKnownHostsFile=$S/freebsd_known_hosts root@$B "$*" 2>/dev/null; }
 ab() { timeout "${T:-120}" ssh $SSHOPT -o UserKnownHostsFile=$S/abyss_known_hosts root@$B "$*" 2>/dev/null; }
 on() { if [ "$1" = abyss ]; then shift; ab "$@"; else shift; fb "$@"; fi; }
 log() { echo "$(date +%T) $*"; }
+# Nothing is written or rebooted until the machine at $B, reached with a host
+# key the work directory already holds, shows the media NVMe's serial number
+# (HARDWARE.md §5): the other reference machine answers at addresses this one
+# has had.
+{ fb 'camcontrol identify nda1'; ab 'camcontrol identify nda1'; } | grep -qiE 'serial number:? +24413C804394' ||
+	{ echo "$0: $B is not the X870E (or $S lacks its host keys)" >&2; exit 1; }
 CMDLINE_NORMAL='boot_multicons=YES boot_serial=YES'
 # ABYSS_CMDLINE_EXTRA: more of AbyssBSD's boot options for the runs (a
 # tunable under test, as hw.rge.vectored=1), dropped with the pin at the end.
@@ -57,8 +66,8 @@ boot_to() {
 		[ $tries -gt 60 ] && { log "machine not in $want after 60 tries (last: $os)"; exit 1; }
 		case $os in
 		down) sleep 20; continue ;;
-		freebsd) fb "efibootmgr -n -b $([ "$want" = abyss ] && echo 0003 || echo 0002) >/dev/null; shutdown -r now" >/dev/null ;;
-		abyss) ab "efibootmgr -n -b $([ "$want" = freebsd ] && echo 0002 || echo 0003) >/dev/null; shutdown -r now" >/dev/null ;;
+		freebsd) fb "efibootmgr -n -b $([ "$want" = abyss ] && echo 0003 || echo 0002) >/dev/null && shutdown -r now" >/dev/null ;;
+		abyss) ab "efibootmgr -n -b $([ "$want" = freebsd ] && echo 0002 || echo 0003) >/dev/null && shutdown -r now" >/dev/null ;;
 		esac
 		sleep 45
 	done

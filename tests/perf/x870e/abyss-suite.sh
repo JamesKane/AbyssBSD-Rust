@@ -9,18 +9,27 @@
 #
 # EXTRA adds options to the command line (e.g. EXTRA="abyss.bench.detail").
 #
+# ABYSS_BOARD is the machine's address; WORKDIR holds its host keys as
+# freebsd_known_hosts and abyss_known_hosts.
+#
 # Usage: abyss-suite.sh WORKDIR SUITE [KERNEL]
 set -u
 S=${1:?usage: abyss-suite.sh WORKDIR SUITE [KERNEL]}
 SUITE=${2:?usage: abyss-suite.sh WORKDIR SUITE [KERNEL]}
 KERNEL=${3:-}
-B=${ABYSS_BOARD:-192.168.0.16}
+B=${ABYSS_BOARD:?set ABYSS_BOARD to the X870E's address}
 CPUS=${P2_CPUS:-0,2,4,6,8,10,12,14,16}
-SSHOPT="-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+SSHOPT="-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 mkdir -p "$S"
 fb() { timeout "${T:-120}" ssh $SSHOPT -o UserKnownHostsFile=$S/freebsd_known_hosts root@$B "$*" 2>/dev/null; }
 ab() { timeout "${T:-120}" ssh $SSHOPT -o UserKnownHostsFile=$S/abyss_known_hosts root@$B "$*" 2>/dev/null; }
 log() { echo "$(date +%T) $*" >&2; }
+# Nothing is written or rebooted until the machine at $B, reached with a host
+# key the work directory already holds, shows the media NVMe's serial number
+# (HARDWARE.md §5): the other reference machine answers at addresses this one
+# has had.
+{ fb 'camcontrol identify nda1'; ab 'camcontrol identify nda1'; } | grep -qiE 'serial number:? +24413C804394' ||
+	{ echo "$0: $B is not the X870E (or $S lacks its host keys)" >&2; exit 1; }
 which_os() {
 	[ "$(T=15 fb 'sysctl -n kern.ident')" = GENERIC ] && { echo freebsd; return; }
 	[ "$(T=15 ab 'sysctl -n kern.ident')" = ABYSSBSD ] && { echo abyss; return; }
@@ -35,8 +44,8 @@ boot_to() {
 		[ $tries -gt 60 ] && { log "board not in $want after 60 tries (last: $os)"; exit 1; }
 		case $os in
 		down) sleep 20; continue ;;
-		freebsd) fb "efibootmgr -n -b 0003 >/dev/null; shutdown -r now" >/dev/null ;;
-		abyss) ab "efibootmgr -n -b 0002 >/dev/null; shutdown -r now" >/dev/null ;;
+		freebsd) fb "efibootmgr -n -b 0003 >/dev/null && shutdown -r now" >/dev/null ;;
+		abyss) ab "efibootmgr -n -b 0002 >/dev/null && shutdown -r now" >/dev/null ;;
 		esac
 		sleep 45
 	done
