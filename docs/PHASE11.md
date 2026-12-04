@@ -591,6 +591,32 @@ After P11.3-P11.5, which all change what is measured.
     before it ran first on the same CPU each time, an earlier run of the loop alone after `HLT`
     clears turned nothing slow, and it also starts 50 programs. The `HLT` passes always came
     second, so the difference between four and two says nothing about the two ways of clearing.
+  - **What in that loop does it** (four more boots, `w13`: the barrier on every thread, one job
+    bound to one of three CPUs, both its threads read at once and two seconds later; "slow" is
+    64 ns or above at all four readings, "part-way" any other trial with a reading of 61.5 or
+    above; jobs in rotating order, about 21 trials each, jobs compared within a boot):
+
+    | Boot | Job (starts per trial) | slow | part-way |
+    |---|---|---|---|
+    | 1 | `sh -c true` | 0 of 21 | 0 |
+    | 1 | the whole loop | 2 of 21 | 2 |
+    | 1 | 50 files written, `fsync`ed and removed by one process | 0 of 21 | 1 |
+    | 1 | 50 starts of `/usr/bin/true` | 2 of 20 | 6 |
+    | 2 | 500 forks, no exec | 0 of 20 | 1 |
+    | 2 | 500 starts of a static program of three instructions | 0 of 21 | 0 |
+    | 2 | 500 starts of a static `libc` program | 0 of 20 | 1 |
+    | 2 | 500 starts of `/usr/bin/true` | 9 of 21 | 6 |
+    | 3 | 500 starts of `/usr/bin/true` | 8 of 21 | 9 |
+    | 3 | 500 starts of a program that needs no library (only the runtime loader runs) | 4 of 21 | 5 |
+    | 3 | one process mapping and touching `libc`; anonymous faults; a sample of the loader's and `libc`'s system calls | 0 of 21 each | 0, 0, 3 |
+    | 4 | 1,500 starts of the loader-only program | 5 of 21 | 10 |
+    | 4 | 1,500 starts through a stand-in loader of one page that only exits | 0 of 21 | 1 |
+    | 4 | 1,500 starts of static programs each making one of `sigfastblock`, `sysarch`, `mmap` and `mprotect`, or `getdirentries` | 0 of about 21 each | 0, 0, 0, 2 |
+
+    Every slow trial read fast through the copied entry, so it is the same state. The setter is
+    not the file writes as run (they were not run at a higher count): the loop's 51 program
+    starts of dynamic programs are enough, and the runtime loader's own run is enough for some
+    of it. More starts did not give more flips (loader-only: 4 of 21 at 500, 5 at 1,500).
   - Apart from the per-core state, every CPU at once read 64 to 85 ns twice in the four boots,
     for a scan or a few (once straight after the large write, once 46 s after a boot), and about
     62 on a few other scans. Cause unknown; a benchmark run can fall in one.
