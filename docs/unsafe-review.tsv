@@ -30,7 +30,7 @@ arch/x86_64/src/lib.rs	83df28606a52e36a	38	46646038+	review agents (Claude Fable
 arch/x86_64/src/mmu.rs	28eb68610ad3fe8c	4	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/x86_64/src/smp.rs	56db2b641c9cf446	5	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/x86_64/src/trap.rs	a740eae6d55016b2	21	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-arch/x86_64/src/user.rs	62f072a5379fec25	36	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+arch/x86_64/src/user.rs	f47869dd105d1335	36	f43901cb+	the lead (Claude): only the section the two assembly blocks link into changed
 boot/efi/src/devpath.rs	880ea983897f3073	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 boot/efi/src/file.rs	8f3a65bcda5281be	10	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 boot/efi/src/lib.rs	80d77df2d989ca4a	40	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead

@@ -550,7 +550,8 @@ FILES: 15 reviewed of 15 with unsafe
   - `abyss_user_copy*`, `abyss_user_*32/64*`: every instruction that touches memory has an
     `abyss_extable` entry whose fixup closes the SMAP window and returns "faulted"; they are
     leaf routines using only caller-saved registers; the caller checked the user range lies
-    below `USER_END` and vouches for the kernel side.
+    below `USER_END` and vouches for the kernel side. They are linked into `.abyss_usercopy`,
+    on pages of their own (`kernel.ld`; P11.7): where they lie matters to speed, not to safety.
   - `init_cpu`: SMEP/SMAP/FSGSBASE only where CPUID has them; STAR/LSTAR/SFMASK match the GDT
     and `abyss_syscall_entry`.
   - `tls2`/`set_tls2`: interrupts masked across `swapgs`...`swapgs`; an NMI in between relies

@@ -325,7 +325,7 @@ macro_rules! user_copy {
     ($suffix:literal, $open:literal, $close:literal) => {
         global_asm!(concat!(
             r#"
-    .section .text.abyss_user, "ax"
+    .section .abyss_usercopy, "ax"
 
     .global abyss_user_copy"#,
             $suffix,
@@ -507,7 +507,7 @@ macro_rules! user_words {
     ($suffix:literal, $open:literal, $close:literal) => {
         global_asm!(concat!(
             r#"
-    .section .text.abyss_user, "ax"
+    .section .abyss_usercopy, "ax"
 
     /* rdi = addr */
     .global abyss_user_load32"#,
