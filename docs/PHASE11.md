@@ -552,11 +552,22 @@ After P11.3-P11.5, which all change what is measured.
     five `MWAIT` boots, against one to four in four boots of the committed layout. `getpid` on
     CPU 2 read 59.5 to 66.4 ns (three runs a boot) against stock's 63.9 to 64.7. Not committed.
   - So no placement of the entry tried keeps every core fast; which core loses varies by boot.
-    The mechanism is not known: only halts have been tried against what is left (TLB and cache
-    flushes were tried only on the copy routine's state), and a predictor keyed by address is a
-    guess. Naming the mechanism, an idle policy that halts a core with both threads long idle
-    (FreeBSD picks deeper idle states by how long the CPU last slept, `acpi_cpu.c`; wakeup costs
-    would have to be measured), or a ruling on the gate remain.
+  - **The mechanism: branch predictor state.** The indirect branch prediction barrier (`IBPB`,
+    a write of 1 to MSR `0x49`) clears it, and so far only that and halting both threads do.
+    On AbyssBSD it cured each of four stuck cores tried (four boots; one at the 77 ns level),
+    after, on those cores, as many as six other operations had changed nothing: `invlpg` and
+    `clflush` of the entry's page, a CR3 reload, a CR4.PGE toggle, `wbinvd`, `cpuid`. On stock
+    FreeBSD it cured each of four slow cores it was written on (`cpuctl`; three boots), and a
+    slow core left alone stayed slow until its own turn.
+  - Counted per `syscall` through the usual and a copied entry, on the same stuck core: the slow
+    one takes 18 to 19 cycles more with two 4 KiB instruction page walks (the two user code
+    pages), at the 77 ns level 47 more with one walk and one more mispredicted branch. Counted
+    mispredicts are otherwise equal, so which predictor structure holds the state, and why it
+    leads to the walks, is not known. One stuck core 12 cycles slower showed no walk.
+  - FreeBSD 15.1 does not issue the barrier here, so stock keeps its slow cores until a halt.
+    What AbyssBSD could do: issue it now and then (on entering a long idle, or on a slow timer),
+    which bounds how long a core stays slow; its cost and how soon the state returns are not yet
+    measured. Or an idle policy that halts both threads, or a ruling on the gate.
   - The gate itself has not been run on the fix: only `ubench`'s `getpid` line.
   - Stock: with `machdep.idle=hlt`, none of 19 system calls made a core slow, and its copy
     routines lie some 150 KiB from `fast_syscall_common`. As booted, stock still had slow cores
