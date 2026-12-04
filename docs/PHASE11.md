@@ -506,6 +506,28 @@ After P11.3-P11.5, which all change what is measured.
     `crash-test --journal` seeds 3, 5, 7, 11, 13, 21 and 31 pass 8 rounds. Crash seeds depend
     on timing (5, 7 and 11 also passed before the `..` fix): what shows each fix is its host
     test, which failed before it.
+- **X870E `syscall`, under way (2026-12-04, `320936c7`, pinned at 3000 MHz).** ADR-0028's picture
+  of one level per boot is wrong. Neither the loader's slide nor the kernel's physical base moves
+  `getpid` (12 boots, 12 slides, one base). Both systems have two states, about 6 ns apart, that
+  belong to a core (both its threads) and change over time. In the slow one, a user `ret` after a
+  `syscall` made in another page, which is libc's stub, is followed by a 4 KiB instruction page
+  walk for each user code page used (stock, `hwpmc`). The same pages joined by jumps, or called
+  and returned from before the `syscall`, cost nothing. Without the walks AbyssBSD is ahead:
+  about 61 ns against stock's usual 64.4. With them, AbyssBSD takes 66.8 and stock 70.5.
+  AbyssBSD's cores are nearly all slow, stock's only some, hence the gate's 1.03 to 1.04.
+  - A slow stock core cleared when `machdep.idle` was set to `hlt`, and stayed clear back under
+    `MWAIT` for the two minutes watched (one core, once).
+  - AbyssBSD booted with `abyss.idle.hlt` (three boots) had every core fast but CPU 0, which was
+    slow in three of six samples; the `MWAIT` boot between them had most cores slow. `HLT` is no
+    fix as it stands: its wake takes ten microseconds and more on this part.
+  - **Not known:** what puts a core into the slow state, and why AbyssBSD's cores get there and
+    stay. The gate times `getpid` on CPU 2.
+- Found on the X870E on the way, under the 30 November kernel: two files in `/var/spool/dma` held
+  a link count of 2 for one name, on a root marked clean (repaired with `fsck_ffs -y`). It fits
+  the lost soft-updates dependencies fixed in P11.1, which that kernel lacked; not proven. After
+  a day's reboots of `320936c7` the root checked clean at 06:20, but the ESP had "next free
+  cluster in FSInfo block not free", which it had not before: not yet chased. `/var/db/entropy`
+  was owned by `root`, so `save-entropy` failed every 11 minutes (owner set to `operator`).
 - A full run of `p11` takes about 50 minutes a system, so three runs are some five hours.
 
 - **The P11 suite** (PERFORMANCE.md §5): the AbyssBSD build, clean and incremental, on both
