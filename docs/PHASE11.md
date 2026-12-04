@@ -571,25 +571,36 @@ After P11.3-P11.5, which all change what is measured.
   - Measured on AbyssBSD, four boots. **Sibling:** a barrier on either thread cleared both, on
     nine of nine slow cores: three with the other thread idle, three with it spinning in user
     mode, three with it making `getpid` calls. Moving between the threads, or the same load
-    without the barrier, cleared none. (One boot's first pass is left out: for about two seconds
-    every CPU read 70 to 84 ns, cause unknown.)
+    without the barrier, cleared none. (One boot's first pass is left out: it fell in a period when
+    every CPU was slow, below.)
   - **Cost** (three boots, in core cycles): a system call that issues the barrier and nothing
     else, repeated, takes 2,127 cycles, against 222 for the same call doing nothing: about
     1,900 cycles, or 0.64 µs at 3000 MHz, relearning of that test path included. The `getpid`
     calls that follow lose a further 370 cycles or so, nearly all in the first ten. A floor: real
     code has more branches to relearn.
-  - **How soon it returns:** with every thread given the barrier, no core stayed slow over two
-    minutes of idle watched every five seconds, or over three minutes unwatched (four boots;
-    single slow readings did occur and were gone at the next). But a loop that writes 50 small
-    files, runs `fsync` on each and removes them, taking well under a second, left the core it
-    was bound to slow, and it stayed so, in four of four boots after the barrier and two of four
-    after clearing by `HLT` instead. A large write, a `/dev/random` read and timer wakeups did
-    not. Which part of the loop does it (it also starts 50 programs) is not known.
-  - `getpid` on the gate's CPU read 60.2 to 61.9 ns when run straight after a barrier on every
-    thread (three runs in each of four boots), against stock's 63.9 to 64.7.
+  - **How soon it returns:** with every thread given the barrier, no core settled at 64 ns or
+    above over two minutes of idle watched every five seconds, or read so after three minutes
+    unwatched (four boots; single such readings occurred and were gone at the next). Readings of
+    61.5 to 64 came and went on many cores, and on one boot one core read there in about half
+    the scans for the whole watch.
+  - Under file work a core did turn slow and stay so. In passes of four jobs in a fixed order on
+    one CPU (a large write, a `/dev/random` read, a loop writing 50 small files with `fsync` on
+    each, timer wakeups), the new slow core was that CPU's and appeared in the scan after the
+    loop: in four of eight passes after the barrier, and two of eight after clearing by `HLT`
+    instead; never for both CPUs of a boot. The loop is not isolated as the cause: the two jobs
+    before it ran first on the same CPU each time, an earlier run of the loop alone after `HLT`
+    clears turned nothing slow, and it also starts 50 programs. The `HLT` passes always came
+    second, so the difference between four and two says nothing about the two ways of clearing.
+  - Apart from the per-core state, every CPU at once read 64 to 85 ns twice in the four boots,
+    for a scan or a few (once straight after the large write, once 46 s after a boot), and about
+    62 on a few other scans. Cause unknown; a benchmark run can fall in one.
+  - `getpid` on the gate's CPU read 60.2 to 61.9 ns on the test kernel, run straight after a
+    barrier on every thread (three runs in each of four boots; one boot rose 60.3, 61.0, 61.9),
+    against stock's 63.9 to 64.7. This is not the gate.
   - FreeBSD's kernel sources (16-CURRENT, which were searched whole; 15.1 was not) define the
     barrier's register and nowhere write it. AbyssBSD could issue it now and then (on a long
-    idle, or on a slow timer): at once a second the cost is about one millionth of a core. It
+    idle, or on a slow timer): at once a second the cost is at least one millionth of a core (a sibling's relearning is
+    not measured). It
     bounds how long a core stays slow, not whether work sets it again within the second. Such a
     policy has no FreeBSD precedent and needs a ruling, as would relying on `HLT` or changing the
     gate.
