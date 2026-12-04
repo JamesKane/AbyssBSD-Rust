@@ -523,7 +523,7 @@ After P11.3-P11.5, which all change what is measured.
     with `LSTAR` on a copy of the entry elsewhere did not; and that pair of copies, on a page of
     their own, did it again (300 of 300). The routine without `stac` and `clac`, and the
     one-word load that opens user access on the same page, did not. Not separated: sharing the
-    page from lying near (the pair kept the 169 bytes between the entry's end and the routine);
+    page from lying near (the pair kept the routine 169 bytes after the entry's start);
     nor is the mechanism known. The routines now have pages of their own.
   - **With it removed,** a test kernel booted under `HLT` idle and then switched to `MWAIT` kept
     all 12 cores fast, none of 28 kinds of kernel work (system calls, faults, `fork`, `exec`,
@@ -531,13 +531,19 @@ After P11.3-P11.5, which all change what is measured.
     `getpid` on CPU 2 took 60.2 to 60.4 ns, against 66.7 to 67.4 unfixed and stock's 63.9 to 64.7.
   - **The gate is not yet passed.** Booted as shipped, into `MWAIT`, the fixed kernel still had
     CPUs 2 and 6 slow from the first look, 42 s after power on, and `getpid` took 66.6 to
-    67.7 ns. Something else makes cores slow during boot; it is not yet known.
+    67.7 ns. Something else makes cores slow during boot; it is not yet known. It varies by boot,
+    and in these boots the slow cores were always among CPUs 0 to 6.
+  - Moving everything after the entry off its page (a test kernel; the routines that probe,
+    encrypt and switch context otherwise follow it there) does not settle it: three `MWAIT`
+    boots had one, three and no slow cores among the twelve measured, and `getpid` on CPU 2
+    took 62.5 to 67.3 ns in the first two and 58.9 to 60.3 in the third (ten runs).
   - FreeBSD 15.1 idles with `HLT` early in boot, until the ACPI processor driver installs its
     `MWAIT` hook (`cpu_machdep.c`, `acpi_cpu.c`). Doing the same might hide the second setter;
     not tried, and it needs wakeup and context switch numbers.
   - Stock: with `machdep.idle=hlt`, none of 19 system calls made a core slow, and its copy
-    routines lie some 150 KiB from `fast_syscall_common`. As booted, stock still had a few slow
-    cores (3 or 4 of 12 in two boots), which `hlt` cleared: its setter is not known either.
+    routines lie some 150 KiB from `fast_syscall_common`. As booted, stock still had slow cores
+    (four of the twelve measured in one boot, CPUs 10 and 12 in another), which `hlt` cleared in
+    the first: its setter is not known either.
 - Found on the X870E on the way, under the 30 November kernel: two files in `/var/spool/dma` held
   a link count of 2 for one name, on a root marked clean (repaired with `fsck_ffs -y`). It fits
   the lost soft-updates dependencies fixed in P11.1, which that kernel lacked; not proven. After
