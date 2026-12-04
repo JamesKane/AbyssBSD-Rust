@@ -437,7 +437,29 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
             };
             free >= need && !(journaled && s.ino == 0 && self.held_slot(cx, s))
         };
-        let slot = if let Some(h) = &dir.dirhash {
+        // A name whose removal is held for a rename is made again in its
+        // old slot ([`crate::softdep::Deps::held_place`]).
+        let held = if journaled && entry.is_some() {
+            self.soft(cx, |d| d.held_place(dir_ino, name)).flatten()
+        } else {
+            None
+        };
+        let slot = if let Some((lbn, off)) = held {
+            if dir
+                .dirhash
+                .as_ref()
+                .is_some_and(|h| h.names.contains_key(name))
+            {
+                return Err(Error::Exists);
+            }
+            let offset = lbn * u64::from(self.sb.bsize) + u64::from(off);
+            let chunk = offset / crate::len64(DIRBLKSIZ);
+            let s = self.scan_chunk(cx, dir, chunk, |s, _| s.offset == offset)?;
+            Some(
+                s.filter(|s| s.ino == 0 && s.reclen >= need)
+                    .ok_or(Error::Corrupt("a held name's slot is gone"))?,
+            )
+        } else if let Some(h) = &dir.dirhash {
             // Indexed: the name is known not to be there, and the free map
             // names a chunk with room.
             if h.names.contains_key(name) {
@@ -474,9 +496,6 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
         };
         if exists {
             return Err(Error::Exists);
-        }
-        if let Some(id) = entry {
-            self.soft(cx, |d| d.wait_name(id, dir_ino, name));
         }
         let sb = &self.sb;
         let fsize = u64::from(sb.fsize);
@@ -679,7 +698,13 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
                     b[s.at..s.at + 4].fill(0);
                     removal = r;
                 } else {
-                    match s.prev {
+                    // A slot with a removal held under what it names stays
+                    // a slot of its own.
+                    let under = journaled
+                        && self
+                            .soft(cx, |d| d.held_under(at, count32(s.at)))
+                            .unwrap_or(false);
+                    match s.prev.filter(|_| !under) {
                         None => b[s.at..s.at + 4].fill(0),
                         Some(p) => {
                             let len =

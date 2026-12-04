@@ -394,7 +394,7 @@ pub struct Deps {
     named: IntMap<u32, BTreeSet<Id>>,
     inflight: IntMap<u64, Inflight>,
     /// Names whose removal is held for a rename, by directory, and the
-    /// latest such removal of each ([`Self::wait_name`]).
+    /// latest such removal of each ([`Self::held_place`]).
     going: BTreeMap<u32, BTreeMap<Box<[u8]>, Id>>,
     /// With a journal, inodes freed in a group that has not been written
     /// since, by the group's buffer: the moment of the free, and whether
@@ -1163,14 +1163,40 @@ impl Deps {
         self.add_wait(id, Wait::Item(on));
     }
 
-    /// Entry `id`, about to be made as `name` in directory `dir`, waits
-    /// for a removal of that name still held there for a rename
-    /// ([`Self::hold_removal`]) to be on the disk: the directory is never
-    /// there with the name twice, which `fsck_ffs` does not look for.
-    pub fn wait_name(&mut self, id: Id, dir: u32, name: &[u8]) {
-        if let Some(&held) = self.going.get(&dir).and_then(|d| d.get(name)) {
-            self.add_wait(id, Wait::Item(held));
-        }
+    /// Where a removal of `name` from directory `dir` is held for a
+    /// rename ([`Self::hold_removal`]), if its slot holds nothing since:
+    /// the block, and the entry's byte in the block's buffer. A new entry
+    /// of the name is made in that very slot, so that on the disk the
+    /// directory has the name once, the old or the new: elsewhere, the
+    /// new one could get there first, and `fsck_ffs` does not look for a
+    /// name twice, which nothing afterwards copes with.
+    #[must_use]
+    pub fn held_place(&self, dir: u32, name: &[u8]) -> Option<(u64, u32)> {
+        let id = self.going.get(&dir)?.get(name)?;
+        let Kind::DirAdd(d) = &self.items.get(id)?.kind else {
+            return None;
+        };
+        let (at, off) = d.place?;
+        (self.entries.get(&(at, off))?.last() == Some(id)).then_some((d.dir.1, off))
+    }
+
+    /// Whether the entry at byte `off` of the buffer at `at` has a removal
+    /// held for a rename under what it names now: removing that leaves the
+    /// slot empty and still held, not joined to the entry before it.
+    #[must_use]
+    pub fn held_under(&self, at: u64, off: u32) -> bool {
+        self.last_held(at, off) != 0
+    }
+
+    /// How many of the changes to the entry at byte `off` of the buffer at
+    /// `at` are up to the last removal held there (0: none is).
+    fn last_held(&self, at: u64, off: u32) -> usize {
+        let ids = self.entries.get(&(at, off)).map_or(&[][..], Vec::as_slice);
+        ids.iter()
+            .rposition(|id| {
+                matches!(self.items.get(id), Some(Item { kind: Kind::DirAdd(d), .. }) if d.going.is_some())
+            })
+            .map_or(0, |k| k + 1)
     }
 
     /// Item `id` waits for inode `ino`'s next copy to be written.
@@ -1332,7 +1358,12 @@ impl Deps {
         gone: Gone,
     ) -> Removal {
         let stamp = self.stamp();
-        let adds = self.entries.get(&(at, off)).cloned().unwrap_or_default();
+        let mut adds = self.entries.get(&(at, off)).cloned().unwrap_or_default();
+        // A removal held under the entry stays: only what was made since
+        // goes, and that this is on the disk waits for it too.
+        let held = self.last_held(at, off);
+        let under = held.checked_sub(1).and_then(|k| adds.get(k).copied());
+        adds.drain(..held);
         let on_disk = adds.last().is_none_or(|a| {
             matches!(
                 self.items.get(a),
@@ -1346,6 +1377,9 @@ impl Deps {
         let mut removal = alloc::vec![Wait::Buffer { at, stamp }];
         if let Some(a) = block {
             removal.push(Wait::Item(a));
+        }
+        if let Some(h) = under {
+            removal.push(Wait::Item(h));
         }
         // Older names the entry held on the disk go once the removal is
         // there.
@@ -1815,6 +1849,7 @@ impl Deps {
             .range((at, 0)..=(at, u32::MAX))
             .map(|((_, off), v)| (*off, v.clone()))
             .collect();
+        let going = self.going_out(at);
         for (off, ids) in entries {
             let unwritten = |s: &Self, id: &Id| {
                 matches!(
@@ -1825,7 +1860,7 @@ impl Deps {
                     })
                 )
             };
-            match ids.iter().position(|&id| !self.is_ready(id)) {
+            match ids.iter().position(|id| !going.contains(id)) {
                 Some(k) => {
                     out.extend(ids[..k].iter().filter(|id| unwritten(self, id)));
                     let (old, old_type) = match self.items.get(&ids[k]) {
@@ -1860,6 +1895,59 @@ impl Deps {
             },
         );
         copy
+    }
+
+    /// The changes of directory entries that go out with a write of the
+    /// buffer at `at`: at each entry, in order, those whose waits are
+    /// over, or are all for changes going out in the same chunk. A chunk
+    /// is a sector, written whole, so what is ordered within it may as
+    /// well go at once; without that, a name used again and again before
+    /// anything is written would take a write for each use.
+    fn going_out(&self, at: u64) -> BTreeSet<Id> {
+        let chunk = |off: u32| idx(off) / crate::dir::DIRBLKSIZ;
+        let place = |id: Id| match self.items.get(&id) {
+            Some(Item {
+                kind: Kind::DirAdd(d),
+                ..
+            }) => d.place,
+            _ => None,
+        };
+        let mut going = BTreeSet::new();
+        // The entries to look at, and how far each has got.
+        let mut look: Vec<u32> = self
+            .entries
+            .range((at, 0)..=(at, u32::MAX))
+            .map(|(&(_, off), _)| off)
+            .collect();
+        let mut got: BTreeMap<u32, usize> = BTreeMap::new();
+        while let Some(off) = look.pop() {
+            let Some(ids) = self.entries.get(&(at, off)) else {
+                continue;
+            };
+            let next = got.entry(off).or_default();
+            while let Some(&id) = ids.get(*next) {
+                let may = self.items.get(&id).is_some_and(|i| {
+                    i.waits.iter().all(|w| {
+                        matches!(w, Wait::Item(on) if going.contains(on)
+                            && place(*on).is_some_and(|(a, o)| a == at && chunk(o) == chunk(off)))
+                    })
+                });
+                if !may {
+                    break;
+                }
+                going.insert(id);
+                *next += 1;
+                // What waits for it may go now too.
+                for &f in self.item_watch.get(&id).into_iter().flatten() {
+                    if let Some((a, o)) = place(f)
+                        && a == at
+                    {
+                        look.push(o);
+                    }
+                }
+            }
+        }
+        going
     }
 
     /// Whether the buffer at `at` is a block of inodes.
@@ -2142,8 +2230,10 @@ impl Deps {
         let mut first = Vec::new();
         let mut last = Vec::new();
         self.needs_of(ino, &mut first, &mut last);
-        // Entries naming it, once it is out, and what those wait for: a
-        // held removal of their name, and the new name that waits for.
+        // Entries naming it, once it is out, and what those wait for (a
+        // held removal, the new name its rename made) and the changes
+        // made before them to the same entry, which go out first: a name
+        // made again in the slot of a held one is behind that.
         let mut queue: Vec<Id> = self
             .named
             .get(&ino)
@@ -2165,8 +2255,14 @@ impl Deps {
                 self.needs_of(d.ino, &mut first, &mut last);
             }
             self.waits_buffers(id, &mut first);
-            if let Some((at, _)) = d.place {
+            if let Some((at, off)) = d.place {
                 last.push(at);
+                let before = self.entries.get(&(at, off)).into_iter().flatten();
+                for &earlier in before.take_while(|&&e| e != id) {
+                    if queued.insert(earlier) {
+                        queue.push(earlier);
+                    }
+                }
             }
             if self
                 .dir_blocks

@@ -470,14 +470,18 @@ After P11.3-P11.5, which all change what is measured.
   - A directory could end up unreferenced, with another named and emptied. The old name of a
     rename is held on the disk until the new one is there, and a new entry of the old name could
     get there first: after a crash the directory had the name twice, which `fsck_ffs` accepts,
-    and the next mount's lookups and removals then picked either. A new entry now waits for a
-    held removal of its name, and `fsync` follows that wait. `crash-test` fails on a name twice
-    after a replay.
+    and the next mount's lookups and removals then picked either. A name whose removal is held
+    is now made again in that same slot, so the disk has it once; changes of one directory
+    chunk that wait only on each other go out in one write, and `fsync` follows the changes
+    under an entry. `crash-test` fails on a name twice after a replay.
   - `crash-test --journal` preened only once after a replay, in the guest and out, so a round
     could boot on, and be judged by, what the last one left. Both now preen until a full check
-    is clean. With these, seeds 5, 7, 21 and 31 pass 8 rounds.
+    is clean. With these, seeds 21 and 31 pass 8 rounds.
   - **Open:**
-    - A moved directory's `..` left naming its old parent (seed 11). Each time the check prints
+    - An `fsync`ed file lost with the new directory it is in (seed 11, round 1): `fsync` does
+      not write the entry naming that directory in its parent, as FreeBSD's `softdep_fsync`
+      does.
+    - A moved directory's `..` left naming its old parent (seeds 5, 7 and 11). Each time the check prints
       the parent it names as `(?)`, gone since. To try: move a directory, remove the new parent
       before anything is written, and see whether `..` can go out while the old name is held.
     - The host test `crashes_with_a_small_journal_are_repaired` with `UFS_SOFT_SEEDS=40

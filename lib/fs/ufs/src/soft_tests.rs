@@ -3034,6 +3034,107 @@ fn an_inode_freed_is_not_taken_as_the_other_kind_before_its_group_is_out() {
     }
 }
 
+/// A name made again in the slot where its removal is held, and removed
+/// again before that is out: the old entry stays on the disk until the
+/// rename's new name is there, and the file renamed is never under
+/// neither name.
+#[test]
+fn a_held_name_stays_when_what_was_made_over_it_goes() {
+    if !have_makefs() {
+        std::eprintln!("no newfs (not FreeBSD): skipped");
+        return;
+    }
+    let work = scratch("suj-over");
+    let img = work.join("over.img");
+    let ok = Command::new("truncate")
+        .args(["-s", "24m"])
+        .arg(&img)
+        .status()
+        .unwrap()
+        .success()
+        && Command::new("newfs")
+            .args(["-j", "-b", "4096", "-f", "512"])
+            .arg(&img)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+    assert!(ok, "newfs");
+    let (fs, mut sum) = journal_fs(&img, None);
+    let who = maker(&mut Rng(1), Reserve::Allowed);
+    let make_in = |sum: &mut Summary, dir: u32, name: &[u8]| {
+        let mut dip = fs.inode(&(), dir).unwrap();
+        let kind = ops::NewKind::Regular;
+        fs.create(&(), sum, dir, &mut dip, name, kind, &who)
+            .unwrap()
+            .0
+    };
+    let mut root = fs.inode(&(), ROOT_INO).unwrap();
+    let kind = ops::NewKind::Directory;
+    let (p, _) = fs
+        .create(&(), &mut sum, ROOT_INO, &mut root, b"p", kind, &who)
+        .unwrap();
+    let old = make_in(&mut sum, p, b"r");
+    for i in 0..20 {
+        make_in(&mut sum, p, std::format!("f{i}").as_bytes());
+    }
+    settle(&fs, &mut sum);
+    let mut pdir = fs.inode(&(), p).unwrap();
+    let mut ip = fs.inode(&(), old).unwrap();
+    fs.rename(
+        &(),
+        &mut sum,
+        p,
+        &mut pdir,
+        b"r",
+        old,
+        &mut ip,
+        None,
+        b"moved",
+        None,
+        NOW,
+        Reserve::Allowed,
+    )
+    .unwrap();
+    let new = make_in(&mut sum, p, b"r");
+    let mut ip = fs.inode(&(), new).unwrap();
+    // Never on the disk: it goes at once.
+    assert!(remove_from(&fs, &mut sum, p, b"r", new, &mut ip));
+    // Everything goes out but the block of the renamed file's inode, which
+    // its new name waits for.
+    let (held_back, _) = fs.superblock().inode_location(old);
+    assert_ne!(held_back, fs.superblock().inode_location(new).0);
+    let crash = work.join("crash.img");
+    for round in 0..6 {
+        fs.io().write_data_out(usize::MAX);
+        fs.io().land_all();
+        let dirty: Vec<u64> = fs.io().dirty.borrow().iter().copied().collect();
+        for at in dirty {
+            if at != held_back {
+                fs.io().write_buf(at);
+            }
+        }
+        do_work(&fs, &mut sum);
+        let bytes = fs.io().disk.borrow().clone();
+        let back = Ufs::open(&(), &bytes[..], 512).unwrap();
+        let pdir = back.inode(&(), p).unwrap();
+        let r = back.lookup(&(), &pdir, b"r").unwrap();
+        let moved = back.lookup(&(), &pdir, b"moved").unwrap();
+        assert!(
+            r == Some(old) || moved == Some(old),
+            "round {round}: {r:?} {moved:?}"
+        );
+        std::fs::write(&crash, &bytes).unwrap();
+        fsck_replays(&crash, true).unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    settled(&fs, &mut sum, "in the end");
+    nothing_held(&fs, "in the end");
+    let pdir = fs.inode(&(), p).unwrap();
+    assert_eq!(fs.lookup(&(), &pdir, b"r").unwrap(), None);
+    assert_eq!(fs.lookup(&(), &pdir, b"moved").unwrap(), Some(old));
+    let _ = std::fs::remove_dir_all(&work);
+}
+
 /// Removes `name` (inode `ino`) from directory `dir`, as [`remove`] does
 /// from the root.
 fn remove_from(
@@ -3139,13 +3240,13 @@ fn an_inode_taken_a_third_time_is_replayed_as_what_it_became() {
 }
 
 /// A directory renamed, its old name held on the disk until the new one
-/// is there, and another made under the old name: the new one does not
-/// reach the disk while the old one is still on it. A crash would leave
+/// is there, and another made under the old name: the disk never has
+/// both. A crash would leave
 /// the directory with the name twice, which `fsck_ffs` does not look for
 /// and nothing afterwards copes with. The same with the directory moved to
 /// another, where the old name waits for `..` too.
 #[test]
-fn a_name_made_again_waits_for_the_held_one_to_go() {
+fn a_name_made_again_takes_the_held_ones_place() {
     if !have_makefs() {
         std::eprintln!("no newfs (not FreeBSD): skipped");
         return;
@@ -3155,7 +3256,7 @@ fn a_name_made_again_waits_for_the_held_one_to_go() {
     }
 }
 
-/// [`a_name_made_again_waits_for_the_held_one_to_go`], the directory
+/// [`a_name_made_again_takes_the_held_ones_place`], the directory
 /// renamed within its parent, or `moved` to another.
 fn a_name_made_again(moved: bool) {
     let work = scratch(if moved { "suj-twice-m" } else { "suj-twice" });
@@ -3250,11 +3351,9 @@ fn a_name_made_again(moved: bool) {
         found
     };
     let on_disk = names(&std::fs::read(&crash).unwrap());
-    assert_eq!(
-        on_disk.iter().filter(|(n, _)| n == b"r").count(),
-        1,
-        "{on_disk:?}"
-    );
+    // Still the old one: the rename's new name is not out.
+    assert!(on_disk.contains(&(b"r".to_vec(), old)), "{on_disk:?}");
+    assert_eq!(on_disk.len(), 1, "{on_disk:?}");
     fsck_replays(&crash, true).unwrap_or_else(|e| panic!("{e}"));
     // `fsync` of the new one gets its name there, writing what the held
     // removal waits for as well, the block held back among it.
@@ -3278,5 +3377,241 @@ fn a_name_made_again(moved: bool) {
     assert!(end.contains(&(b"r".to_vec(), new)), "{end:?}");
     assert!(end.contains(&(b"moved".to_vec(), old)), "{end:?}");
     assert_eq!(end.len(), 2, "{end:?}");
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// A name used again and again before anything is written: still a few
+/// writes of everything drain
+/// them all (the kernel's loops are bounded), and `fsync` of the last gets
+/// it its name though the first rename is held back.
+#[test]
+fn a_name_used_again_and_again_drains_in_a_few_writes() {
+    if !have_makefs() {
+        std::eprintln!("no newfs (not FreeBSD): skipped");
+        return;
+    }
+    for there_and_back in [false, true] {
+        let work = scratch(if there_and_back {
+            "suj-chain-b"
+        } else {
+            "suj-chain"
+        });
+        let img = work.join("chain.img");
+        let ok = Command::new("truncate")
+            .args(["-s", "24m"])
+            .arg(&img)
+            .status()
+            .unwrap()
+            .success()
+            && Command::new("newfs")
+                .args(["-j", "-b", "4096", "-f", "512"])
+                .arg(&img)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+        assert!(ok, "newfs");
+        let (fs, mut sum) = journal_fs(&img, None);
+        let who = maker(&mut Rng(1), Reserve::Allowed);
+        let make_in = |sum: &mut Summary, dir: u32, name: &[u8]| {
+            let mut dip = fs.inode(&(), dir).unwrap();
+            let kind = ops::NewKind::Regular;
+            fs.create(&(), sum, dir, &mut dip, name, kind, &who)
+                .unwrap()
+                .0
+        };
+        let rename = |sum: &mut Summary, dir: u32, ino: u32, from: &[u8], to: &[u8]| {
+            let mut dip = fs.inode(&(), dir).unwrap();
+            let mut ip = fs.inode(&(), ino).unwrap();
+            fs.rename(
+                &(),
+                sum,
+                dir,
+                &mut dip,
+                from,
+                ino,
+                &mut ip,
+                None,
+                to,
+                None,
+                NOW,
+                Reserve::Allowed,
+            )
+            .unwrap();
+        };
+        let mut root = fs.inode(&(), ROOT_INO).unwrap();
+        let (p, _) = fs
+            .create(
+                &(),
+                &mut sum,
+                ROOT_INO,
+                &mut root,
+                b"p",
+                ops::NewKind::Directory,
+                &who,
+            )
+            .unwrap();
+        let first = make_in(&mut sum, p, b"r");
+        for i in 0..20 {
+            make_in(&mut sum, p, std::format!("f{i}").as_bytes());
+        }
+        settle(&fs, &mut sum);
+        // The newest `r`, after the uses `uses` with nothing written.
+        let again = |sum: &mut Summary, mut last: u32, uses: core::ops::Range<u32>| {
+            for i in uses {
+                if there_and_back {
+                    rename(sum, p, last, b"r", b"s");
+                    rename(sum, p, last, b"s", b"r");
+                } else {
+                    rename(sum, p, last, b"r", std::format!("x{i}").as_bytes());
+                    last = make_in(sum, p, b"r");
+                }
+            }
+            last
+        };
+        // Two uses deep, the first file's block of inodes held back.
+        let last = again(&mut sum, first, 0..2);
+        let (held_back, _) = fs.superblock().inode_location(first);
+        let (new_block, _) = fs.superblock().inode_location(last);
+        assert!(there_and_back || held_back != new_block);
+        let there = |bytes: &[u8]| {
+            let back = Ufs::open(&(), bytes, 512).unwrap();
+            let pdir = back.inode(&(), p).unwrap();
+            back.lookup(&(), &pdir, b"r").unwrap() == Some(last)
+        };
+        let mut passes = 0;
+        while !fs.soft(&(), |d| d.needs(last)).unwrap().is_empty() {
+            fs.io().write_data_out(usize::MAX);
+            fs.io().land_all();
+            for at in fs.soft(&(), |d| d.needs(last)).unwrap() {
+                fs.io().write_buf(at);
+            }
+            passes += 1;
+            assert!(passes <= 16, "{there_and_back}: fsync never done");
+        }
+        assert!(
+            there(&fs.io().disk.borrow()),
+            "{there_and_back}: not on the disk"
+        );
+        settle(&fs, &mut sum);
+        // A hundred deep.
+        again(&mut sum, last, 2..102);
+        let mut passes = 0;
+        while !fs.soft(&(), |d| d.is_idle()).unwrap() {
+            fs.io().write_data_out(usize::MAX);
+            fs.io().land_all();
+            let dirty: Vec<u64> = fs.io().dirty.borrow().iter().copied().collect();
+            for at in dirty {
+                fs.io().write_buf(at);
+            }
+            do_work(&fs, &mut sum);
+            passes += 1;
+            assert!(passes <= 300, "{there_and_back}: never idle");
+        }
+        std::eprintln!("there and back {there_and_back}: idle after {passes} passes");
+        assert!(passes <= 8, "{there_and_back}: {passes} passes");
+        settled(&fs, &mut sum, "in the end");
+        let _ = std::fs::remove_dir_all(&work);
+    }
+}
+
+/// Directories renamed and made again under their names in a directory
+/// that stays in core with its index, as the kernel's do: a held name's
+/// slot is found and filled through the index.
+#[test]
+fn held_names_are_taken_again_in_an_indexed_directory() {
+    if !have_makefs() {
+        std::eprintln!("no newfs (not FreeBSD): skipped");
+        return;
+    }
+    let work = scratch("suj-indexed");
+    let img = work.join("indexed.img");
+    let ok = Command::new("truncate")
+        .args(["-s", "24m"])
+        .arg(&img)
+        .status()
+        .unwrap()
+        .success()
+        && Command::new("newfs")
+            .args(["-j", "-b", "4096", "-f", "512"])
+            .arg(&img)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+    assert!(ok, "newfs");
+    let (fs, mut sum) = journal_fs(&img, None);
+    let who = maker(&mut Rng(1), Reserve::Allowed);
+    let mut root = fs.inode(&(), ROOT_INO).unwrap();
+    let kind = ops::NewKind::Directory;
+    let (p, mut pdir) = fs
+        .create(&(), &mut sum, ROOT_INO, &mut root, b"p", kind, &who)
+        .unwrap();
+    let make = |sum: &mut Summary, pdir: &mut Inode, name: &[u8], kind| {
+        fs.create(&(), sum, p, pdir, name, kind, &who).unwrap().0
+    };
+    for i in 0..60 {
+        let name = std::format!("a-file-with-a-long-name-{i}");
+        make(&mut sum, &mut pdir, name.as_bytes(), ops::NewKind::Regular);
+    }
+    let mut last = make(&mut sum, &mut pdir, b"r", kind);
+    settle(&fs, &mut sum);
+    let mut pdir = fs.inode(&(), p).unwrap();
+    fs.dirhash_build(&(), &mut pdir, 0).unwrap();
+    let rename = |sum: &mut Summary, pdir: &mut Inode, ino: u32, from: &[u8], to: &[u8]| {
+        let mut ip = fs.inode(&(), ino).unwrap();
+        fs.rename(
+            &(),
+            sum,
+            p,
+            pdir,
+            from,
+            ino,
+            &mut ip,
+            None,
+            to,
+            None,
+            NOW,
+            Reserve::Allowed,
+        )
+        .unwrap();
+    };
+    // `r` renamed away and made again, then there and back, with a write
+    // of everything now and then.
+    for i in 0..60 {
+        let away = std::format!("r{i}");
+        rename(&mut sum, &mut pdir, last, b"r", away.as_bytes());
+        last = make(&mut sum, &mut pdir, b"r", kind);
+        rename(&mut sum, &mut pdir, last, b"r", b"s");
+        rename(&mut sum, &mut pdir, last, b"s", b"r");
+        assert_eq!(fs.lookup(&(), &pdir, b"r").unwrap(), Some(last), "{i}");
+        assert_eq!(fs.lookup(&(), &pdir, b"s").unwrap(), None, "{i}");
+        assert!(pdir.dirhash.is_some());
+        if i % 17 == 16 {
+            fs.io().write_data_out(usize::MAX);
+            fs.io().land_all();
+            let dirty: Vec<u64> = fs.io().dirty.borrow().iter().copied().collect();
+            for at in dirty {
+                fs.io().write_buf(at);
+            }
+            do_work(&fs, &mut sum);
+            let crash = work.join("crash.img");
+            std::fs::write(&crash, &*fs.io().disk.borrow()).unwrap();
+            fsck_replays(&crash, true).unwrap_or_else(|e| panic!("{i}: {e}"));
+        }
+    }
+    settled(&fs, &mut sum, "in the end");
+    nothing_held(&fs, "in the end");
+    let mut found = Vec::new();
+    let back = fs.inode(&(), p).unwrap();
+    fs.read_dir(&(), &back, 0, &mut |e| {
+        found.push(e.name.to_vec());
+        true
+    })
+    .unwrap();
+    let all = found.len();
+    found.sort();
+    found.dedup();
+    assert_eq!(found.len(), all, "a name twice");
     let _ = std::fs::remove_dir_all(&work);
 }
