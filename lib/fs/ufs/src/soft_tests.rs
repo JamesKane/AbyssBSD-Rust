@@ -3771,3 +3771,291 @@ fn an_indirect_block_is_freed_after_what_is_under_it() {
     nothing_held(&fs, "in the end");
     let _ = std::fs::remove_dir_all(&work);
 }
+
+/// A directory moved into another that is then removed, with the root's
+/// block (holding the old name) not written: a crash must not find the
+/// directory under its old name with `..` naming the one removed. With
+/// the new name written first, or never; and with the directory removed,
+/// then its new parent, or moved on and only the parent removed.
+#[test]
+fn a_moved_directory_outlives_its_new_parent() {
+    if !have_makefs() {
+        std::eprintln!("no newfs (not FreeBSD): skipped");
+        return;
+    }
+    let mut failed = Vec::new();
+    for case in 0..8u32 {
+        let (written, moved_on, new_parent) = (case & 1 != 0, case & 2 != 0, case & 4 != 0);
+        let work = scratch(&std::format!("suj-gone-{case}"));
+        let img = work.join("gone.img");
+        let ok = Command::new("truncate")
+            .args(["-s", "24m"])
+            .arg(&img)
+            .status()
+            .unwrap()
+            .success()
+            && Command::new("newfs")
+                .args(["-j", "-b", "4096", "-f", "512"])
+                .arg(&img)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+        assert!(ok, "newfs");
+        let (fs, mut sum) = journal_fs(&img, None);
+        let who = maker(&mut Rng(1), Reserve::Allowed);
+        let kind = ops::NewKind::Directory;
+        let make_in = |sum: &mut Summary, dir: u32, name: &[u8]| {
+            let mut dip = fs.inode(&(), dir).unwrap();
+            fs.create(&(), sum, dir, &mut dip, name, kind, &who)
+                .unwrap()
+                .0
+        };
+        let mv = |sum: &mut Summary, from: u32, a: &[u8], ino: u32, to: u32, b: &[u8]| {
+            let mut fdip = fs.inode(&(), from).unwrap();
+            let mut tdip = fs.inode(&(), to).unwrap();
+            let mut ip = fs.inode(&(), ino).unwrap();
+            let to = Some((to, &mut tdip));
+            fs.rename(
+                &(),
+                sum,
+                from,
+                &mut fdip,
+                a,
+                ino,
+                &mut ip,
+                to,
+                b,
+                None,
+                NOW,
+                Reserve::Allowed,
+            )
+            .unwrap();
+        };
+        let rmdir = |sum: &mut Summary, dir: u32, name: &[u8], ino: u32| {
+            let mut dip = fs.inode(&(), dir).unwrap();
+            let mut ip = fs.inode(&(), ino).unwrap();
+            fs.rmdir(&(), sum, dir, &mut dip, name, ino, &mut ip, NOW)
+                .unwrap();
+        };
+        let a = make_in(&mut sum, ROOT_INO, b"a");
+        let keep = make_in(&mut sum, ROOT_INO, b"keep");
+        let mut x = if new_parent {
+            0
+        } else {
+            make_in(&mut sum, ROOT_INO, b"x")
+        };
+        settle(&fs, &mut sum);
+        if new_parent {
+            x = make_in(&mut sum, ROOT_INO, b"x");
+        }
+        let root = fs.inode(&(), ROOT_INO).unwrap();
+        let root_at = fs.bmap(&(), &root, 0).unwrap() * u64::from(fs.superblock().fsize);
+        let round = |sum: &mut Summary| {
+            fs.io().write_data_out(usize::MAX);
+            fs.io().land_all();
+            let dirty: Vec<u64> = fs.io().dirty.borrow().iter().copied().collect();
+            for at in dirty.into_iter().filter(|&at| at != root_at) {
+                fs.io().write_buf(at);
+            }
+            do_work(&fs, sum);
+        };
+        mv(&mut sum, ROOT_INO, b"a", a, x, b"m");
+        if written {
+            for _ in 0..4 {
+                round(&mut sum);
+            }
+        }
+        if moved_on {
+            mv(&mut sum, x, b"m", a, keep, b"m");
+        } else {
+            rmdir(&mut sum, x, b"m", a);
+        }
+        rmdir(&mut sum, ROOT_INO, b"x", x);
+        for n in 0..8 {
+            round(&mut sum);
+            let crash = work.join("crash.img");
+            std::fs::write(&crash, &*fs.io().disk.borrow()).unwrap();
+            if let Err(e) = fsck_replays(&crash, true) {
+                let what: Vec<&str> = e.lines().filter(|l| l.contains("..")).collect();
+                failed.push(std::format!(
+                    "written {written} moved on {moved_on} new parent {new_parent}, round {n}: {what:?}"
+                ));
+                break;
+            }
+        }
+        settled(&fs, &mut sum, "in the end");
+        nothing_held(&fs, "in the end");
+        let _ = std::fs::remove_dir_all(&work);
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A directory moved into one just made, whose own name has yet to get to
+/// the disk: `..` waits for that name, or a replay would free the new
+/// parent under it.
+#[test]
+fn dot_dot_waits_for_the_new_parents_name() {
+    if !have_makefs() {
+        std::eprintln!("no newfs (not FreeBSD): skipped");
+        return;
+    }
+    let work = scratch("suj-unnamed");
+    let img = work.join("unnamed.img");
+    let ok = Command::new("truncate")
+        .args(["-s", "24m"])
+        .arg(&img)
+        .status()
+        .unwrap()
+        .success()
+        && Command::new("newfs")
+            .args(["-j", "-b", "4096", "-f", "512"])
+            .arg(&img)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+    assert!(ok, "newfs");
+    let (fs, mut sum) = journal_fs(&img, None);
+    let who = maker(&mut Rng(1), Reserve::Allowed);
+    let make_in = |sum: &mut Summary, dir: u32, name: &[u8]| {
+        let mut dip = fs.inode(&(), dir).unwrap();
+        let kind = ops::NewKind::Directory;
+        fs.create(&(), sum, dir, &mut dip, name, kind, &who)
+            .unwrap()
+            .0
+    };
+    let a = make_in(&mut sum, ROOT_INO, b"a");
+    let deep = make_in(&mut sum, ROOT_INO, b"deep");
+    settle(&fs, &mut sum);
+    let x = make_in(&mut sum, deep, b"x");
+    let y = make_in(&mut sum, x, b"y");
+    let dip = fs.inode(&(), deep).unwrap();
+    let held = fs.bmap(&(), &dip, 0).unwrap() * u64::from(fs.superblock().fsize);
+    let mut root = fs.inode(&(), ROOT_INO).unwrap();
+    let mut tdip = fs.inode(&(), y).unwrap();
+    let mut ip = fs.inode(&(), a).unwrap();
+    let to = Some((y, &mut tdip));
+    fs.rename(
+        &(),
+        &mut sum,
+        ROOT_INO,
+        &mut root,
+        b"a",
+        a,
+        &mut ip,
+        to,
+        b"m",
+        None,
+        NOW,
+        Reserve::Allowed,
+    )
+    .unwrap();
+    for n in 0..8 {
+        fs.io().write_data_out(usize::MAX);
+        fs.io().land_all();
+        let dirty: Vec<u64> = fs.io().dirty.borrow().iter().copied().collect();
+        for at in dirty.into_iter().filter(|&at| at != held) {
+            fs.io().write_buf(at);
+        }
+        do_work(&fs, &mut sum);
+        let crash = work.join("crash.img");
+        std::fs::write(&crash, &*fs.io().disk.borrow()).unwrap();
+        fsck_replays(&crash, true).unwrap_or_else(|e| panic!("round {n}: {e}"));
+    }
+    settled(&fs, &mut sum, "in the end");
+    nothing_held(&fs, "in the end");
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// A tree removed after a directory was moved out of its bottom: every
+/// level waits for that rename alone, so the whole drains in a few writes
+/// however deep it is.
+#[test]
+fn a_deep_tree_removed_after_a_move_drains_in_a_few_writes() {
+    if !have_makefs() {
+        std::eprintln!("no newfs (not FreeBSD): skipped");
+        return;
+    }
+    let work = scratch("suj-deep");
+    let img = work.join("deep.img");
+    let ok = Command::new("truncate")
+        .args(["-s", "24m"])
+        .arg(&img)
+        .status()
+        .unwrap()
+        .success()
+        && Command::new("newfs")
+            .args(["-j", "-b", "4096", "-f", "512"])
+            .arg(&img)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+    assert!(ok, "newfs");
+    let (fs, mut sum) = journal_fs(&img, None);
+    let who = maker(&mut Rng(1), Reserve::Allowed);
+    let kind = ops::NewKind::Directory;
+    let make_in = |sum: &mut Summary, dir: u32, name: &[u8]| {
+        let mut dip = fs.inode(&(), dir).unwrap();
+        fs.create(&(), sum, dir, &mut dip, name, kind, &who)
+            .unwrap()
+            .0
+    };
+    let mut tree = alloc::vec![ROOT_INO];
+    for _ in 0..40 {
+        let under = *tree.last().unwrap();
+        tree.push(make_in(&mut sum, under, b"d"));
+    }
+    let bottom = *tree.last().unwrap();
+    let moved = make_in(&mut sum, bottom, b"m");
+    settle(&fs, &mut sum);
+    let mut from = fs.inode(&(), bottom).unwrap();
+    let mut root = fs.inode(&(), ROOT_INO).unwrap();
+    let mut ip = fs.inode(&(), moved).unwrap();
+    let to = Some((ROOT_INO, &mut root));
+    fs.rename(
+        &(),
+        &mut sum,
+        bottom,
+        &mut from,
+        b"m",
+        moved,
+        &mut ip,
+        to,
+        b"m",
+        None,
+        NOW,
+        Reserve::Allowed,
+    )
+    .unwrap();
+    while tree.len() > 1 {
+        let ino = tree.pop().unwrap();
+        let under = *tree.last().unwrap();
+        let mut dip = fs.inode(&(), under).unwrap();
+        let mut ip = fs.inode(&(), ino).unwrap();
+        fs.rmdir(&(), &mut sum, under, &mut dip, b"d", ino, &mut ip, NOW)
+            .unwrap();
+    }
+    // Each pass writes everything once and does the work due.
+    let mut passes = 0;
+    while !fs.io().idle() {
+        fs.io().write_data_out(usize::MAX);
+        fs.io().land_all();
+        let dirty: Vec<u64> = fs.io().dirty.borrow().iter().copied().collect();
+        for at in dirty {
+            fs.io().write_buf(at);
+        }
+        do_work(&fs, &mut sum);
+        let crash = work.join("crash.img");
+        std::fs::write(&crash, &*fs.io().disk.borrow()).unwrap();
+        fsck_replays(&crash, true).unwrap_or_else(|e| panic!("pass {passes}: {e}"));
+        passes += 1;
+        assert!(passes < 100, "never drained");
+    }
+    std::eprintln!("drained in {passes} passes");
+    assert!(passes <= 16, "{passes} passes");
+    settled(&fs, &mut sum, "in the end");
+    nothing_held(&fs, "in the end");
+    let _ = std::fs::remove_dir_all(&work);
+}

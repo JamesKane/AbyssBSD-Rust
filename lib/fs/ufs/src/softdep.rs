@@ -197,6 +197,9 @@ struct DirAdd {
     written: bool,
     /// For a removal held for a rename, the name that is going.
     going: Option<Box<[u8]>>,
+    /// The removals held for renames that this change, which removes or
+    /// replaces a directory, waits for ([`Deps::holds_of`]).
+    behind: Vec<Id>,
 }
 
 #[derive(Debug)]
@@ -414,6 +417,11 @@ pub struct Deps {
     /// Names whose removal is held for a rename, by directory, and the
     /// latest such removal of each ([`Self::held_place`]).
     going: BTreeMap<u32, BTreeMap<Box<[u8]>, Id>>,
+    /// Removals held for a rename, by the inode whose name they take
+    /// ([`Self::holds_of`]).
+    held_of: BTreeSet<(u32, Id)>,
+    /// Changes with [`DirAdd::behind`], by their directory.
+    behind_in: BTreeSet<(u32, Id)>,
     /// The directory holding the name of an inode whose entry is on the
     /// disk while a directory above has its own name still to get there,
     /// for `fsync` ([`Self::needs`]). Emptied when nothing waits.
@@ -461,6 +469,8 @@ impl Deps {
             inflight: IntMap::new(),
             going: BTreeMap::new(),
             parents: IntMap::new(),
+            held_of: BTreeSet::new(),
+            behind_in: BTreeSet::new(),
             freed: BTreeMap::new(),
             indirects: BTreeSet::new(),
             empty: BTreeSet::new(),
@@ -1174,6 +1184,7 @@ impl Deps {
                 old_type: 0,
                 written: false,
                 going: None,
+                behind: Vec::new(),
             }),
             &[Wait::Arming],
         )
@@ -1321,17 +1332,115 @@ impl Deps {
                 self.named.remove(&d.ino);
             }
         }
-        if let Some(name) = d.going
-            && let Some(names) = self.going.get_mut(&d.dir.0)
-        {
-            if names.get(&name) == Some(&id) {
-                names.remove(&name);
-            }
-            if names.is_empty() {
-                self.going.remove(&d.dir.0);
+        if !d.behind.is_empty() {
+            self.behind_in.remove(&(d.dir.0, id));
+        }
+        if let Some(name) = d.going {
+            self.held_of.remove(&(d.old, id));
+            if let Some(names) = self.going.get_mut(&d.dir.0) {
+                if names.get(&name) == Some(&id) {
+                    names.remove(&name);
+                }
+                if names.is_empty() {
+                    self.going.remove(&d.dir.0);
+                }
             }
         }
         self.item_watch.remove(&id).unwrap_or_default()
+    }
+
+    /// The removals held for renames that removing directory `ino` waits
+    /// for: those that take a name of it, those in it, and those that
+    /// directories removed from it or replaced in it wait for. A replay
+    /// frees a directory whose name is gone, with what it holds, and an
+    /// older name of it, or of one moved out of it or into it, may be all
+    /// the disk has of that one, its `..` already naming a parent.
+    #[must_use]
+    pub fn holds_of(&self, ino: u32) -> Vec<Id> {
+        let all = (ino, Id(0))..=(ino, Id(u64::MAX));
+        let named = self.held_of.range(all.clone());
+        let within = self.going.get(&ino).into_iter().flat_map(BTreeMap::values);
+        let mut out = BTreeSet::new();
+        let found = named.chain(self.behind_in.range(all)).map(|(_, id)| id);
+        for &id in found.chain(within) {
+            // The renames' own, however deep the tree removed: each
+            // level does not wait for the one below.
+            match self.behind(id) {
+                [] => {
+                    out.insert(id);
+                }
+                behind => out.extend(behind.iter().filter(|b| self.items.contains_key(b))),
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// What the changes to the entry at byte `off` of the buffer at `at`
+    /// not on the disk yet have behind them ([`DirAdd::behind`]).
+    #[must_use]
+    pub fn behind_slot(&self, at: u64, off: u32) -> Vec<Id> {
+        let ids = self.entries.get(&(at, off)).into_iter().flatten();
+        ids.flat_map(|&id| self.behind(id))
+            .copied()
+            .filter(|b| self.items.contains_key(b))
+            .collect()
+    }
+
+    fn behind(&self, id: Id) -> &[Id] {
+        match self.items.get(&id) {
+            Some(Item {
+                kind: Kind::DirAdd(d),
+                ..
+            }) => &d.behind,
+            _ => &[],
+        }
+    }
+
+    /// Change `id`, in directory `dir`, which removes or replaces a
+    /// directory, waits for `holds` ([`Self::holds_of`]).
+    pub fn wait_behind(&mut self, id: Id, dir: u32, holds: Vec<Id>) {
+        if holds.is_empty() {
+            return;
+        }
+        for &h in &holds {
+            self.add_wait(id, Wait::Item(h));
+        }
+        if let Some(Item {
+            kind: Kind::DirAdd(d),
+            ..
+        }) = self.items.get_mut(&id)
+        {
+            d.behind = holds;
+            self.behind_in.insert((dir, id));
+        }
+    }
+
+    /// Entry `id` waits for the new names of directory `dir` and of those
+    /// above it to be on the disk: a moved directory's `..` is not to
+    /// name a parent a replay would free for want of a name.
+    pub fn wait_rooted(&mut self, id: Id, dir: u32) {
+        let mut seen = BTreeSet::new();
+        let mut up = alloc::vec![dir];
+        let mut on = Vec::new();
+        while let Some(dir) = up.pop() {
+            if !seen.insert(dir) {
+                continue;
+            }
+            for e in self.new_names(dir) {
+                on.push(e);
+                if let Some(Item {
+                    kind: Kind::DirAdd(d),
+                    ..
+                }) = self.items.get(&e)
+                {
+                    up.push(d.dir.0);
+                }
+            }
+            up.extend(self.parents.get(&dir).copied());
+        }
+        for e in on {
+            self.add_wait(id, Wait::Item(e));
+        }
     }
 
     /// An entry that was never made goes.
@@ -1477,8 +1586,10 @@ impl Deps {
 
     /// The entry at byte `off` of block `lbn` of directory `dir` (buffer
     /// at `at`, held), naming `ino` (of directory entry type `kind`), is
-    /// being removed by a rename whose new name is entry `until`: the
-    /// entry stays on the disk until the new name is there, so that a
+    /// being removed, and must stay on the disk until entries `until` are
+    /// there: for a rename, its new name; for a directory removed, the
+    /// removals held before it ([`Self::holds_of`]). With a rename the
+    /// entry stays until the new name is there, so that a
     /// crash never finds the file under neither name. The removal is a
     /// change of the entry to an empty one (which the caller makes, in
     /// place of joining it to the entry before), rolled back as any
@@ -1509,9 +1620,10 @@ impl Deps {
         off: u32,
         (ino, kind): (u32, u8),
         name: &[u8],
-        until: Id,
+        until: &[Id],
+        gone: Gone,
     ) -> Option<Removal> {
-        if !self.items.contains_key(&until) {
+        if !until.iter().any(|u| self.items.contains_key(u)) {
             return None;
         }
         let id = self.new_entry(0);
@@ -1523,7 +1635,18 @@ impl Deps {
             d.going = Some(name.into());
         }
         self.going.entry(dir).or_default().insert(name.into(), id);
-        self.add_wait(id, Wait::Item(until));
+        let until: Vec<Id> = until
+            .iter()
+            .copied()
+            .filter(|u| self.items.contains_key(u))
+            .collect();
+        if matches!(gone, Gone::Dir(_)) {
+            self.wait_behind(id, dir, until);
+        } else {
+            for u in until {
+                self.add_wait(id, Wait::Item(u));
+            }
+        }
         self.place_entry(
             id,
             dir,
@@ -1531,9 +1654,10 @@ impl Deps {
             at,
             off,
             (ino, kind),
-            Gone::Link,
+            gone,
             &Removal::default(),
         );
+        self.held_of.insert((ino, id));
         Some(Removal {
             waits: alloc::vec![Wait::Item(id)],
             now: false,

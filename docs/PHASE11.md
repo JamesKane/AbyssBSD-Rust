@@ -486,10 +486,11 @@ After P11.3-P11.5, which all change what is measured.
     block had been freed with what was under it and written over before the group said so. With a
     journal an indirect block is now freed only after the groups of what is under it are
     written, as FreeBSD's `indir_trunc` does.
-  - **Open:**
-    - A moved directory's `..` left naming its old parent (seeds 5, 7 and 11). Each time the check prints
-      the parent it names as `(?)`, gone since. To try: move a directory, remove the new parent
-      before anything is written, and see whether `..` can go out while the old name is held.
+  - A moved directory could be found after a crash under its old name with `..` naming a new
+    parent that was gone (`BAD INODE NUMBER FOR '..'`, seeds 5, 7 and 11): the new parent was
+    removed, or never named on the disk, while the old name was still there. `..` now waits for
+    the names above the new parent, and removing a directory waits for the old names held around
+    it.
 - A full run of `p11` takes about 50 minutes a system, so three runs are some five hours.
 
 - **The P11 suite** (PERFORMANCE.md §5): the AbyssBSD build, clean and incremental, on both

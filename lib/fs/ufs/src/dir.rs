@@ -659,7 +659,9 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
     /// removed from this one) dropping once it is out. Returns the inode
     /// the entry named, and with soft updates what the removal waits for.
     /// `links` is for the journal's record of the removal; `hold` is the
-    /// new name of a rename, which the old one waits for on the disk.
+    /// new name of a rename, which the old one waits for on the disk. With
+    /// a journal a directory's removal is held the same way behind those
+    /// held for renames around it ([`Deps::holds_of`]).
     #[allow(clippy::too_many_arguments)]
     pub fn dir_remove(
         &self,
@@ -687,13 +689,26 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
                 // is there: its entry is emptied where it is, and that
                 // change held back.
                 let kind = b[s.at + 6];
-                let held = hold.and_then(|until| {
-                    self.soft(cx, |d| {
-                        let what = (s.ino, kind);
-                        d.hold_removal(dir_ino, lbn, at, count32(s.at), what, name, until)
+                let gone = if rmdir {
+                    Gone::Dir(dir_ino)
+                } else {
+                    Gone::Link
+                };
+                let held = journaled
+                    .then(|| {
+                        self.soft(cx, |d| {
+                            let off = count32(s.at);
+                            let mut until = d.behind_slot(at, off);
+                            if rmdir {
+                                until.extend(d.holds_of(s.ino));
+                            }
+                            until.extend(hold);
+                            let what = (s.ino, kind);
+                            d.hold_removal(dir_ino, lbn, at, off, what, name, &until, gone)
+                        })
+                        .flatten()
                     })
-                    .flatten()
-                });
+                    .flatten();
                 if let Some(r) = held {
                     b[s.at..s.at + 4].fill(0);
                     removal = r;
@@ -713,11 +728,6 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
                         }
                     }
                     self.soft(cx, |d| {
-                        let gone = if rmdir {
-                            Gone::Dir(dir_ino)
-                        } else {
-                            Gone::Link
-                        };
                         removal = d.remove_entry(dir_ino, lbn, at, count32(s.at), s.ino, gone);
                     });
                 }
@@ -768,6 +778,12 @@ impl<B: crate::BlockIo> crate::Ufs<B> {
                 b[s.at + 6] = kind;
                 if let Some(id) = entry {
                     self.soft(cx, |d| {
+                        // A directory replaced is one removed.
+                        if matches!(gone, Gone::Dir(_)) {
+                            let mut holds = d.behind_slot(at, count32(s.at));
+                            holds.extend(d.holds_of(s.ino));
+                            d.wait_behind(id, dir_ino, holds);
+                        }
                         let old = (s.ino, old_type);
                         d.place_entry(id, dir_ino, lbn, at, count32(s.at), old, gone, also);
                     });

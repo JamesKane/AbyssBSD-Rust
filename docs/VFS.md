@@ -382,6 +382,11 @@ stages, each validated on the build server.
      the disk counting the old inode and the journal naming the new, and the replay's freeing
      puts the group's count of directories out, below nothing at worst, which FreeBSD refuses
      to mount. FreeBSD 15.1 does not hold the number back.
+   - A moved directory's `..` waits for its new parent to be named on the disk, all the way up.
+     Removing (or replacing) a directory waits for the removals held for renames that take a name
+     of it or are in it, or that directories removed from it wait for: a replay frees a directory
+     with no name and what it holds, which would leave one still under its old name with `..`
+     naming nothing. Ancestors wait for the renames alone, not for each level below.
    - An indirect block freed with what is under it is freed in stages: the data first, then each
      level once the groups of the level below are written (FreeBSD's `indir_trunc`). Written over
      sooner, the replay could not find what hung under it.

@@ -415,6 +415,15 @@ impl<B: BlockIo> Ufs<B> {
         }
     }
 
+    /// With a journal, the change of a moved directory's `..` waits for
+    /// the new parent to be named on the disk, all the way up
+    /// ([`Deps::wait_rooted`]).
+    fn wait_rooted(&self, cx: &B::Cx, dotdot: Option<Id>, parent: u32) {
+        if let (true, Some(id)) = (self.journaled(), dotdot) {
+            self.soft(cx, |d| d.wait_rooted(id, parent));
+        }
+    }
+
     /// With soft updates, a new entry naming `ino` that waits for its next
     /// copy (the caller writes it next).
     fn new_entry_after_copy(&self, cx: &B::Cx, ino: u32) -> Option<Id> {
@@ -750,6 +759,7 @@ impl<B: BlockIo> Ufs<B> {
                         tdir.link_up();
                         dotdot = self.new_entry_after_copy(cx, tdir_ino);
                         self.wait_new_name(cx, dotdot, entry);
+                        self.wait_rooted(cx, dotdot, tdir_ino);
                         self.wait_parent_link(cx, entry, tdir_ino);
                         self.write_inode(cx, tdir_ino, tdir, ordered)?;
                     }
@@ -814,6 +824,7 @@ impl<B: BlockIo> Ufs<B> {
                         tdir.link_up();
                         dotdot = self.new_entry_after_copy(cx, tdir_ino);
                         self.wait_new_name(cx, dotdot, entry);
+                        self.wait_rooted(cx, dotdot, tdir_ino);
                         self.wait_parent_link(cx, entry, tdir_ino);
                         self.write_inode(cx, tdir_ino, tdir, ordered)?;
                     }
