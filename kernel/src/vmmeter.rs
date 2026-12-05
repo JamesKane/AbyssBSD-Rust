@@ -46,7 +46,7 @@ fn pages() -> (u64, u64, u64) {
     let held = u64::try_from(crate::mm::space::OBJECT_PAGES.sum(Ordering::Relaxed)).unwrap_or(0);
     (
         st.managed,
-        st.free,
+        st.free + crate::mm::reserved_frames(),
         held.min(st.managed.saturating_sub(st.free)),
     )
 }

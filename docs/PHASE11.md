@@ -827,7 +827,7 @@ After P11.3-P11.5, which all change what is measured.
     routines lie some 150 KiB from `fast_syscall_common`. As booted, stock still had slow cores
     (four of the twelve measured in one boot, CPUs 10 and 12 in another), which `hlt` cleared in
     the first: its setter is not known either.
-- **User superpages: design** (2026-12-05; not implemented). The heap numbers above and the extra
+- **User superpages: design** (2026-12-05; steps 1 and 2 of 6 done). The heap numbers above and the extra
   faults of a dynamic parent are the open differences. No gated component has been shown to need
   them (bhyve `build` 1.003, `kbuild` 0.964, below). FreeBSD's design has two halves:
   `vm_reserv.c` reserves a 2 MiB aligned physical block for an object's aligned 2 MiB of indices
@@ -854,16 +854,22 @@ After P11.3-P11.5, which all change what is measured.
      and this one land on from boot to boot (three boots each, in turn: before 16.3, 17.4, 16.3;
      after 17.5, 17.5, 16.4), and `proc.vfork_exec` moves with it. The upper level is 1.11 of
      stock's `fork`, and the component, 1.00 to 1.02, is the closest to the bound there.
-  2. Reservations in `sys/vm`, anonymous objects first. Anonymous memory needs no aligned
-     placement (`vm_map_find` drops `VMFS_OPTIMAL_SPACE` with no object yet): an object made for
-     a mapping is coloured by its address (`vm_object_color`), so that a block of indices lines
-     up with a 2 MiB of addresses wherever the mapping lies. Mappings of 2 MiB or more of
-     existing objects are what get aligned addresses (`pmap_align_superpage`; step 6). A fault
-     whose aligned 2 MiB, by colour, lies within the entry takes its page from a reserved block
-     (`alloc_block_as_pages`, whose pages free singly). A page freed or taken breaks the claim;
-     the page daemon returns the unfilled pages of the oldest reservations first. With it an
-     off switch on the command line (FreeBSD's `vm.pmap.pg_ps_enabled`, arm64's
-     `superpages_enabled`), so that each later step is compared on and off with one kernel.
+  2. **Done** (2026-12-05; off unless asked for). Reservations in `sys/vm`
+     (`object/reserv.rs`), a process's anonymous objects and shadows. Anonymous memory needs no
+     aligned placement (`vm_map_find` drops `VMFS_OPTIMAL_SPACE` with no object yet): an object
+     is coloured by the address of its first fault (`vm_object_color`), so that a block of
+     indices lines up with 2 MiB of addresses wherever the mapping lies. Mappings of 2 MiB or
+     more of existing objects are what get aligned addresses (`pmap_align_superpage`; step 6). A
+     fault whose 2 MiB, by colour, lies within the entry claims its frame from the block, zeroed
+     or copied then, not before. A claimed frame is an ordinary page from then on and the
+     reservation never looks at it again, even once it is freed; so step 3 must require all 512
+     pages to sit at their own frames (`pfn == base + k`) before it promotes. Unused frames go
+     back when the object goes, when the whole of their range is unmapped, and, the longest
+     unfilled first, when the page daemon wakes or a page cannot be had. No reservation is made
+     where taking the block would wake the daemon, over a range that already holds a page, or
+     for `tmpfs` files. The switch is FreeBSD's tunable, `vm.pmap.pg_ps_enabled=1` (arm64
+     `vm.pmap.superpages_enabled=1`), off by default until step 3 shows a gain. Host tests and
+     the memory and low-memory kernel tests pass on both architectures, switch off and on.
   3. Promotion when a reservation is full and the table's entries agree (write only if all pages
      are the object's own and dirty); demotion for partial `munmap` and `mprotect`,
      copy-on-write, wiring, the page daemon's revocation, and debugger writes.

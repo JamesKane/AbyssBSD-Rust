@@ -301,8 +301,9 @@ fn alloc_locked(order: Order, class: AllocClass) -> Option<PhysAddr> {
     page.map(Pfn::addr)
 }
 
-/// A block of `order`, aligned to its size, zeroed, as single allocated
-/// pages (each freed alone, at order 0), for an object's pages: from the buddy
+/// A block of `order`, aligned to its size, its contents unspecified, as
+/// single allocated pages (each freed alone, at order 0), for an object's
+/// pages: from the buddy
 /// allocator itself, `None` if it has no such block or the free pages are
 /// below what an object may take.
 pub(crate) fn alloc_single_pages_block(order: Order) -> Option<PhysAddr> {
@@ -765,9 +766,31 @@ fn init_phys(map: &[MemoryRegion]) {
     *PHYS.lock() = Some(alloc);
 }
 
+/// Turns on reservations (`vm_reserv.c`) if the loader or command line asks,
+/// by the name of FreeBSD's tunable for large user mappings. Off until those
+/// are made: until then they cost memory and win nothing.
+pub(crate) fn reservations_from_env() {
+    let name: &[u8] = if cfg!(target_arch = "x86_64") {
+        b"vm.pmap.pg_ps_enabled"
+    } else {
+        b"vm.pmap.superpages_enabled"
+    };
+    if crate::kenv::get(name).is_some_and(|v| v == b"1") {
+        vm::object::reserv::set_enabled(true);
+        kprintln!("vm: reservations on");
+    }
+}
+
+/// Frames held unused in reservations: free to whoever needs them, once
+/// asked back.
+pub(crate) fn reserved_frames() -> u64 {
+    let held = space::RESERVED_FRAMES.sum(core::sync::atomic::Ordering::Relaxed);
+    u64::try_from(held).unwrap_or(0)
+}
+
 /// Free page frames now.
 pub(crate) fn free_frames() -> u64 {
-    PHYS.lock().as_ref().map_or(0, |a| a.stats().free)
+    PHYS.lock().as_ref().map_or(0, |a| a.stats().free) + reserved_frames()
 }
 
 /// Maps `[va, va + len)` to fresh frames in the kernel table, zeroed. On

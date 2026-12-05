@@ -110,6 +110,13 @@ fn user_page() -> Option<vm::PhysAddr> {
         return Some(pa);
     }
     super::pageout::wakeup();
+    // Unused reserved frames first: they cost nothing to take back. Not
+    // with a lock held that reclaiming might want.
+    while !sched::preemption_disabled() && vm::object::reserv::reclaim(256) > 0 {
+        if let Some(pa) = alloc_pages_for(Order::ZERO, Normal) {
+            return Some(pa);
+        }
+    }
     // A batch, so the next allocations find pages too.
     while vm::object::reclaim_clean(256) > 0 {
         if let Some(pa) = alloc_pages_for(Order::ZERO, Normal) {
@@ -119,6 +126,10 @@ fn user_page() -> Option<vm::PhysAddr> {
     super::heap_reclaim();
     alloc_pages_for(Order::ZERO, Normal)
 }
+
+/// Frames held unused in reservations: counted free, and given back when
+/// memory is short.
+pub(crate) static RESERVED_FRAMES: sync::PerCpuCounter = sync::PerCpuCounter::new();
 
 /// Pages `vm` objects hold (anonymous memory and file pages): what
 /// `vm.stats.vm.v_active_count` reports.
@@ -154,6 +165,42 @@ unsafe impl PageOps for KernelPages {
             core::sync::atomic::Ordering::Relaxed,
         );
         Some(pfn)
+    }
+
+    fn reserve_block(&self) -> Option<Pfn> {
+        let order = Order::new(u8::try_from(vm::object::reserv::ORDER).ok()?)?;
+        // Not where taking the block would itself call for the daemon.
+        if super::pageout::needed_after(order.pages()) {
+            return None;
+        }
+        let pa = alloc_single_pages_block(order)?;
+        RESERVED_FRAMES.add(
+            i64::try_from(order.pages()).unwrap_or(0),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+        Some(Pfn::containing(pa))
+    }
+
+    unsafe fn claim(&self, pfn: Pfn, from: Option<Pfn>) {
+        RESERVED_FRAMES.add(-1, core::sync::atomic::Ordering::Relaxed);
+        OBJECT_PAGES.add(1, core::sync::atomic::Ordering::Relaxed);
+        match from {
+            // SAFETY: by this method's contract an unclaimed frame of a
+            // block from `reserve_block`, so a whole page of allocated RAM
+            // that nothing else knows of, reached through the DMAP.
+            None => unsafe { core::ptr::write_bytes(Self::page(pfn), 0, PAGE_BYTES) },
+            // SAFETY: as for `alloc_copy`: `from` is a live page of an
+            // object, `pfn` a claimed frame no one else knows, both in the
+            // DMAP, and the copy goes through raw pointers.
+            Some(from) => unsafe {
+                hal::mem::copy_shared(Self::page(from), Self::page(pfn), PAGE_BYTES);
+            },
+        }
+    }
+
+    unsafe fn release_reserved(&self, pfn: Pfn) {
+        RESERVED_FRAMES.add(-1, core::sync::atomic::Ordering::Relaxed);
+        free_pages(pfn.addr(), Order::ZERO);
     }
 
     fn uncache(&self, pfn: Pfn) {

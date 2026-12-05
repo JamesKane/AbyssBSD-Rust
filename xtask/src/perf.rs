@@ -225,6 +225,12 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         None if prof => " abyss.prof".to_owned(),
         None => String::new(),
     };
+    // `ABYSS_PERF_CMDLINE`: more words for AbyssBSD's command line, to
+    // measure a switch (a tunable) against the same run without it.
+    let profiler = match std::env::var("ABYSS_PERF_CMDLINE") {
+        Ok(words) if !words.is_empty() => format!("{profiler} {words}"),
+        _ => profiler,
+    };
     let cmdline = format!("abyss.bench={suite}{profiler}");
     // The multi-user suites boot the installed root, the profiler's
     // reports going to the serial console with the results.

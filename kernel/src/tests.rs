@@ -5877,7 +5877,7 @@ mod user_memory {
         crate::mm::kmem::flush();
         let h = crate::mm::heap_stats();
         Pages {
-            free: crate::mm::phys_stats().free,
+            free: crate::mm::phys_stats().free + crate::mm::reserved_frames(),
             slab: h.slab_pages,
             magazine: h.magazine_pages,
             large: h.large_pages,
@@ -6004,6 +6004,69 @@ mod user_memory {
             drop(space);
             // Another CPU the thread ran on may hold the space until it
             // loads another: counted once every CPU has let it go.
+            let after = settled_free_pages(&s);
+            assert_eq!(after, before, "pages leaked: {before:?} then {after:?}");
+        }
+    }
+
+    ktest! {
+        /// With reservations on, a 2 MiB of anonymous memory takes its
+        /// pages from one block, each at its own place in it, zeroed as it
+        /// is claimed whatever the block held; reclaiming takes back only
+        /// what no fault has claimed; and nothing is lost.
+        fn user_memory_comes_from_reservations() {
+            use vm::object::reserv;
+            const BLOCK: u64 = reserv::PAGES * PAGE;
+            let s = cx();
+            let before = settled_free_pages(&s);
+            let was = reserv::enabled();
+            reserv::set_enabled(true);
+            let made = reserv::made();
+            let space = AddressSpace::new().unwrap();
+            enter(&space);
+            let at = VirtAddr::new(HINT.get().next_multiple_of(BLOCK));
+            let a = space.map_anonymous(&s, None, at, 4 * BLOCK, Prot::RW).unwrap().get();
+            assert_eq!(a, at.get());
+            let pa = |va: u64| space.translate(VirtAddr::new(va)).unwrap().get() & !(PAGE - 1);
+            // In no particular order.
+            for page in [7u64, 0, 511, 8] {
+                UserPtr::<u64>::new(a + page * PAGE).write(&(page + 1)).unwrap();
+            }
+            assert!(reserv::made() > made, "no reservation made");
+            let first = pa(a);
+            assert_eq!(first % BLOCK, 0);
+            for page in [7u64, 511, 8] {
+                assert_eq!(pa(a + page * PAGE), first + page * PAGE);
+            }
+            // A page never written reads zero, from its place in the block.
+            assert_eq!(read_u64(a + 9 * PAGE + 8), Ok(0));
+            assert_eq!(pa(a + 9 * PAGE), first + 9 * PAGE);
+            // The unused frames go back; what was claimed stays, and the
+            // range takes ordinary pages from then on.
+            assert!(reserv::reclaim(u64::MAX) >= reserv::PAGES - 5);
+            assert_eq!(read_u64(a + 7 * PAGE), Ok(8));
+            assert_eq!(read_u64(a + 511 * PAGE), Ok(512));
+            UserPtr::<u64>::new(a + 100 * PAGE).write(&101).unwrap();
+            assert_eq!(read_u64(a + 100 * PAGE), Ok(101));
+            // Blocks filled with ones and given back, then taken again: what
+            // a claim hands out is zeroed whatever the frame held.
+            let two = VirtAddr::new(a + 2 * BLOCK)..VirtAddr::new(a + 4 * BLOCK);
+            for round in 0..2 {
+                for page in 0..2 * reserv::PAGES {
+                    let at = two.start.get() + page * PAGE;
+                    assert_eq!(read_u64(at + 128), Ok(0), "round {round} page {page}");
+                    UserPtr::<u64>::new(at + 128).write(&u64::MAX).unwrap();
+                }
+                space.unmap(&s, two.clone()).unwrap();
+                space.map_anonymous(&s, None, two.start, 2 * BLOCK, Prot::RW).unwrap();
+            }
+            // Another block, unmapped whole: its reservation goes with it.
+            UserPtr::<u64>::new(a + BLOCK + 5 * PAGE).write(&5).unwrap();
+            space.unmap(&s, VirtAddr::new(a + BLOCK)..VirtAddr::new(a + 2 * BLOCK)).unwrap();
+            assert_eq!(read_u64(a + BLOCK + 5 * PAGE), Err(Fault));
+            leave();
+            drop(space);
+            reserv::set_enabled(was);
             let after = settled_free_pages(&s);
             assert_eq!(after, before, "pages leaked: {before:?} then {after:?}");
         }

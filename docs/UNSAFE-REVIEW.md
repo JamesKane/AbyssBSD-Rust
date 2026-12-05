@@ -3633,3 +3633,51 @@ file still hands out a page held past the end without looking at the end.
 
 - Changed sites: a no-op `unmap` on `HeapPages` (no page tables, no lent address)
 - Findings: none
+
+## The review of the reservations (2026-12-05)
+
+A review agent (Claude Sonnet 5.5) read the change that gave anonymous memory its pages from 2 MiB
+reservations (`sys/vm/src/object/reserv.rs`), once. It found no frame in two places or lost, no
+unfilled frame reaching a mapping, and no lock inversion; it found that `PageOps`'s contract did
+not cover the new methods (and that their defaults let an implementation hand out stale frames), a
+heap allocation under an object's lock on the exit path, the page daemon not seeing what it had
+reclaimed, a stale "zeroed" in a doc comment, counts that disagreed about reserved frames, a
+reclaim order that could break a block still filling, reservations on `tmpfs` files, and a test
+that did not test zeroing. Fixed by the lead and tested; the fixes were not reviewed again. Left:
+the paging thresholds do not count reserved frames as free (the daemon takes them back first when
+it wakes, so it wakes earlier than FreeBSD's would, not later); a caller allocating a user page
+under a `SpinLock`, if one exists, would reclaim with interrupts off, as `reclaim_clean` there
+already would.
+
+### sys/vm/src/object.rs
+
+- Changed sites: `unsafe trait PageOps` (`reserve_block`, `claim`, `release_reserved` and their
+  place in the contract), `insert_reserved`'s call of `claim`
+- Invariants: a block `reserve_block` returns is `PAGES` aligned allocated frames nothing else
+  holds; `claim` and `release_reserved` are unsafe, each frame taking exactly one of them once;
+  `claim` writes the whole frame before it is inserted anywhere.
+- Findings: those above, resolved
+
+### sys/vm/src/object/reserv.rs
+
+- Changed sites: `release`'s call of `release_reserved` (the file is new)
+- Invariants: a frame is unused exactly while its bit is set in its one `Reservation`; the bit is
+  cleared under the object's lock before the frame is claimed, and a `Reservation` releases the
+  set bits as it goes, consumed by value. Once claimed, a frame is never looked at here again.
+  Lock order: an object's lock, then the queue's; `reclaim` holds neither as it takes the other.
+- Findings: those above, resolved
+
+### sys/vm/src/object/tests.rs
+
+- Changed sites: the test `PageOps` (`claim`, `release_reserved`)
+- Invariants: panics on a frame claimed or released twice, or in two places.
+- Findings: none
+
+### kernel/src/mm/space.rs
+
+- Changed sites: `KernelPages` (`reserve_block`, `claim`, `release_reserved`)
+- Invariants: `claim` zeroes the whole frame or copies the whole of a live page into it through
+  the direct map, on a frame its caller alone knows of; `release_reserved` frees it once.
+  `user_page` takes reservations back only with preemption enabled, so with no object's or the
+  queue's lock held.
+- Findings: those above, resolved

@@ -41,6 +41,8 @@ use sched::Sleepable;
 use radix::{Entry, RadixMap};
 use sync::PreemptLock;
 
+pub mod reserv;
+
 use crate::Pfn;
 
 /// The bytes of a page (or part of one) that others may be changing at
@@ -213,6 +215,35 @@ pub unsafe trait PageOps: Sync {
     /// A new page holding a copy of `from`, or `None` when memory is
     /// exhausted.
     fn alloc_copy(&self, from: Pfn) -> Option<Pfn>;
+    /// [`reserv::PAGES`] frames in a row, aligned to their number, for a
+    /// reservation, held by nothing else: unused, their contents
+    /// unspecified, each until it is claimed or released. `None` if there
+    /// is no such block to be had without making memory short. One that
+    /// returns blocks implements the next two.
+    fn reserve_block(&self) -> Option<Pfn> {
+        None
+    }
+    /// Makes the unused reserved frame `pfn` a page, one [`Self::free`]
+    /// takes: all of it zeroed, or a copy of all of `from`. Its
+    /// [`Self::page_ptr`] holds from here.
+    ///
+    /// # Safety
+    ///
+    /// `pfn` is a frame of a block [`Self::reserve_block`] returned,
+    /// neither claimed nor released since, and no one else knows of it;
+    /// `from`, if any, is a live page.
+    unsafe fn claim(&self, _pfn: Pfn, _from: Option<Pfn>) {
+        unreachable!("a frame claimed that no block handed out");
+    }
+    /// Takes back the unused reserved frame `pfn`.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::claim`]'s of `pfn`: the frame is released once, and
+    /// never claimed after.
+    unsafe fn release_reserved(&self, _pfn: Pfn) {
+        unreachable!("a frame released that no block handed out");
+    }
     /// A new page that `fill` writes (all of it), or `None` when memory is
     /// exhausted.
     fn alloc_filled(&self, fill: &mut dyn FnMut(&mut [u8])) -> Option<Pfn>;
@@ -1068,6 +1099,9 @@ pub struct Object {
     /// Where [`pick_anon`] and [`pick_mapped_clean`] look next for aged
     /// pages to take.
     take_from: AtomicU64,
+    /// The colour for reservations (`pg_color`; see [`reserv`]): which
+    /// indices start a block, or that none are made.
+    color: AtomicU64,
     /// Pages a mapping may reach (`object->size` of a sized anonymous
     /// object, as POSIX shared memory's); past them a fault is `SIGBUS`.
     limit: AtomicU64,
@@ -1670,6 +1704,8 @@ struct Inner {
     /// The object this one shadows, and where this one's index 0 falls in
     /// it.
     backing: Option<(Held, PageIndex)>,
+    /// Blocks held for pages not yet there (see [`reserv`]).
+    reservations: reserv::Reservations,
     /// Pages swapped out, by index: the swap slot holding each.
     swapped: alloc::collections::BTreeMap<PageIndex, Out>,
     /// Pages in memory, read back from swap and not written since, with
@@ -1726,6 +1762,7 @@ impl Inner {
             cleaning: Vec::new(),
             walks: 0,
             backing,
+            reservations: reserv::Reservations::new(),
             swapped: alloc::collections::BTreeMap::new(),
             kept: alloc::collections::BTreeMap::new(),
             lent: alloc::collections::BTreeMap::new(),
@@ -1899,6 +1936,7 @@ impl Object {
             pages_ops: ops,
             one_mapping: AtomicBool::new(true),
             writemappings: AtomicU64::new(0),
+            color: AtomicU64::new(reserv::NEVER),
             limit: AtomicU64::new(u64::MAX),
             evict_from: AtomicU64::new(0),
             take_from: AtomicU64::new(0),
@@ -1919,6 +1957,16 @@ impl Object {
         })
     }
 
+    /// Swappable anonymous memory holding a file (a `tmpfs` file): as
+    /// [`Self::process_anonymous`], but taking no reservations, since its
+    /// size moves and its pages are filled by writes as much as by faults.
+    #[must_use]
+    pub fn file_anonymous(ops: &'static dyn PageOps) -> Arc<Self> {
+        let o = Self::anonymous(ops);
+        register_anon(&o);
+        o
+    }
+
     /// [`Self::anonymous`] for a process's own memory (`mmap` of anonymous
     /// memory): its pages may go to a swap device, which the kernel's own
     /// anonymous objects (the shared page, tmpfs and shared memory files,
@@ -1926,8 +1974,8 @@ impl Object {
     /// pointers or hands them to devices.
     #[must_use]
     pub fn process_anonymous(ops: &'static dyn PageOps) -> Arc<Self> {
-        let o = Self::anonymous(ops);
-        register_anon(&o);
+        let o = Self::file_anonymous(ops);
+        o.color.store(reserv::UNSET, Ordering::Relaxed);
         o
     }
 
@@ -2104,6 +2152,7 @@ impl Object {
             pages_ops: ops,
             one_mapping: AtomicBool::new(true),
             writemappings: AtomicU64::new(0),
+            color: AtomicU64::new(reserv::UNSET),
             limit: AtomicU64::new(u64::MAX),
             evict_from: AtomicU64::new(0),
             take_from: AtomicU64::new(0),
@@ -2140,6 +2189,7 @@ impl Object {
             pages_ops: ops,
             one_mapping: AtomicBool::new(false),
             writemappings: AtomicU64::new(0),
+            color: AtomicU64::new(reserv::NEVER),
             limit: AtomicU64::new(u64::MAX),
             evict_from: AtomicU64::new(0),
             take_from: AtomicU64::new(0),
@@ -3262,9 +3312,40 @@ impl Object {
     /// ([`Self::limit`]), looked at under the lock a truncate takes its
     /// pages out under.
     pub fn insert_new(&self, index: PageIndex, below: Option<Pfn>) -> Option<Pfn> {
-        let new = match below {
-            Some(from) => self.pages_ops.alloc_copy(from)?,
-            None => self.pages_ops.alloc_zeroed()?,
+        self.insert_frame(index, below, None)
+    }
+
+    /// [`Self::insert_new`] for a fault whose 2 MiB takes a reservation
+    /// starting at `block`, if any ([`Self::reservation_at`]): the page is
+    /// that block's own frame for `index` while it has it.
+    pub(crate) fn insert_reserved(
+        self: &Arc<Self>,
+        index: PageIndex,
+        below: Option<Pfn>,
+        block: Option<PageIndex>,
+    ) -> Option<Pfn> {
+        let reserved = block.and_then(|base| self.claim_reserved(base, index));
+        if let Some(pfn) = reserved {
+            // SAFETY: `claim_reserved` cleared the frame's unused bit under
+            // the object's lock, so no one else claims or releases it, and
+            // it is not yet anywhere another could see it; `below` is the
+            // page the fault's chain holds.
+            unsafe { self.pages_ops.claim(pfn, below) };
+        }
+        self.insert_frame(index, below, reserved)
+    }
+
+    /// Inserts `frame`, already filled, as page `index`, or a new page.
+    fn insert_frame(
+        &self,
+        index: PageIndex,
+        below: Option<Pfn>,
+        frame: Option<Pfn>,
+    ) -> Option<Pfn> {
+        let new = match (frame, below) {
+            (Some(pfn), _) => pfn,
+            (None, Some(from)) => self.pages_ops.alloc_copy(from)?,
+            (None, None) => self.pages_ops.alloc_zeroed()?,
         };
         if self.attr.load(Ordering::Acquire) != 0 {
             // Zeroed through the direct map, in the caches: out before the
@@ -3430,6 +3511,8 @@ impl Object {
             inner.cleaned(gone);
         }
         drop(inner);
+        // Nothing will fault in a block given back whole.
+        self.release_reservations(start, end);
         // One the page daemon finished writing out meanwhile.
         self.drop_swapped(start, end);
         for page in doomed.into_values() {
@@ -4289,6 +4372,7 @@ impl Drop for Object {
     fn drop(&mut self) {
         let inner = self.inner.get_mut();
         dirty_sub(inner.dirty_n);
+        reserv::release_all(core::mem::take(&mut inner.reservations), self.pages_ops);
         for page in core::mem::take(&mut inner.pages).into_values() {
             self.pages_ops.free(page.pfn);
         }

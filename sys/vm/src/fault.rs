@@ -154,6 +154,8 @@ pub fn resolve(map: &mut VmMap, va: VirtAddr, access: Access) -> Result<Outcome,
         return Err(FaultError::PastEnd);
     }
     let read_only = entry.prot.without(Prot::WRITE);
+    // Where a new page's reservation would start.
+    let block = |object: &Object| object.reservation_at(page, index, entry.range());
     // If our object is ours alone, the lookup folds away what only it
     // still reaches.
     let found = object
@@ -185,7 +187,7 @@ pub fn resolve(map: &mut VmMap, va: VirtAddr, access: Access) -> Result<Outcome,
         Found::Top(pfn) => (pfn, entry.prot),
         Found::Backing(pfn) if write => {
             let copy = object
-                .insert_new(index, Some(pfn))
+                .insert_reserved(index, Some(pfn), block(object))
                 .ok_or_else(|| not_inserted(object, index))?;
             if object.has_other_mappers() {
                 return Ok(Outcome::Shared(Evicted {
@@ -199,7 +201,7 @@ pub fn resolve(map: &mut VmMap, va: VirtAddr, access: Access) -> Result<Outcome,
         Found::Backing(pfn) => (pfn, read_only),
         Found::Absent => {
             let pfn = object
-                .insert_new(index, None)
+                .insert_reserved(index, None, block(object))
                 .ok_or_else(|| not_inserted(object, index))?;
             // A zero page in a still-shared object is shared too.
             (

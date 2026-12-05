@@ -13,7 +13,7 @@ use allocwatch::{Watched, refusing_past, watch};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{IoBuf, Object, PageIndex, PageOps, Pager, PagerError};
+use super::{IoBuf, Object, PageIndex, PageOps, Pager, PagerError, reserv};
 use crate::Pfn;
 
 #[global_allocator]
@@ -436,6 +436,9 @@ struct Memory {
     swap: Mutex<(Slots, u64)>,
     /// Each run read back: its first slot and pages.
     reads: Mutex<std::vec::Vec<(u64, usize)>>,
+    reserved: Mutex<std::collections::BTreeSet<u64>>,
+    /// Hands out blocks for reservations.
+    blocks: std::sync::atomic::AtomicBool,
 }
 
 impl Memory {
@@ -445,7 +448,14 @@ impl Memory {
             next: AtomicU64::new(1),
             swap: Mutex::default(),
             reads: Mutex::default(),
+            reserved: Mutex::default(),
+            blocks: std::sync::atomic::AtomicBool::new(false),
         }))
+    }
+
+    /// Unused reserved frames.
+    fn reserved(&self) -> usize {
+        self.reserved.lock().unwrap().len()
     }
 
     fn make(&self, f: impl FnOnce(&mut [u8; 4096])) -> Option<Pfn> {
@@ -477,6 +487,42 @@ unsafe impl PageOps for Memory {
 
     fn alloc_filled(&self, fill: &mut dyn FnMut(&mut [u8])) -> Option<Pfn> {
         self.make(|p| fill(p))
+    }
+
+    fn reserve_block(&self) -> Option<Pfn> {
+        if !self.blocks.load(Ordering::Relaxed) {
+            return None;
+        }
+        // Numbers apart from `make`'s, aligned as a block's frames are.
+        let n = self.next.fetch_add(1, Ordering::Relaxed) * super::reserv::PAGES + (1 << 40);
+        self.reserved
+            .lock()
+            .unwrap()
+            .extend(n..n + super::reserv::PAGES);
+        Some(Pfn(n))
+    }
+
+    unsafe fn claim(&self, pfn: Pfn, from: Option<Pfn>) {
+        assert!(
+            self.reserved.lock().unwrap().remove(&pfn.0),
+            "claimed twice"
+        );
+        let page = from.map_or([0; 4096], |f| {
+            **self.pages.lock().unwrap().get(&f.0).unwrap()
+        });
+        let was = self
+            .pages
+            .lock()
+            .unwrap()
+            .insert(pfn.0, std::boxed::Box::new(page));
+        assert!(was.is_none(), "a frame in two places");
+    }
+
+    unsafe fn release_reserved(&self, pfn: Pfn) {
+        assert!(
+            self.reserved.lock().unwrap().remove(&pfn.0),
+            "released twice"
+        );
     }
 
     fn free(&self, pfn: Pfn) {
@@ -860,4 +906,115 @@ fn a_lent_page_alone_is_held() {
     drop(part);
     assert_eq!(o.drop_clean(100), 1);
     assert!(o.page_here(3).is_none());
+}
+
+/// A memory that hands out blocks, reservations on, and one such test at a
+/// time: they are global, and [`reserv::reclaim`] takes from any object.
+fn reserving() -> (&'static Memory, std::sync::MutexGuard<'static, ()>) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reserv::set_enabled(true);
+    let mem = Memory::leak();
+    mem.blocks.store(true, Ordering::Relaxed);
+    (mem, guard)
+}
+
+/// A fault on page `index` of `o`, mapped so that index 0 is at `zero`, in an
+/// entry of `pages` pages from there.
+fn fault_at(o: &Arc<Object>, zero: u64, pages: u64, index: u64, below: Option<Pfn>) -> Pfn {
+    let page = crate::VirtAddr::new(zero + index * 4096);
+    let entry = crate::VirtAddr::new(zero)..crate::VirtAddr::new(zero + pages * 4096);
+    let block = o.reservation_at(page, index, entry);
+    o.insert_reserved(index, below, block).unwrap()
+}
+
+const BLOCK: u64 = reserv::PAGES * 4096;
+
+#[test]
+fn a_block_of_memory_serves_a_block_of_addresses() {
+    let (mem, _one) = reserving();
+    let o = Object::process_anonymous(mem);
+    // An entry that starts 3 pages short of a 2 MiB boundary: the colour is
+    // taken from the addresses, so the blocks are at indices 3, 515, ...
+    let zero = 7 * BLOCK - 3 * 4096;
+    let a = fault_at(&o, zero, 2000, 3, None);
+    assert_eq!(a.0 % reserv::PAGES, 0, "the block's first frame");
+    assert_eq!(fault_at(&o, zero, 2000, 514, None).0, a.0 + 511);
+    assert_eq!(fault_at(&o, zero, 2000, 10, None).0, a.0 + 7);
+    assert_eq!(mem.reserved(), 509);
+    assert_eq!(mem.live(), 3);
+    // Before the first whole block, and one that runs past the entry.
+    let b = fault_at(&o, zero, 2000, 1, None);
+    assert!(b.0 < 1 << 40);
+    assert!(fault_at(&o, zero, 2000, 1999, None).0 < 1 << 40);
+    assert_eq!(mem.reserved(), 509);
+    // A mapping that does not line up with the colour takes none.
+    assert!(fault_at(&o, zero + 4096, 2000, 600, None).0 < 1 << 40);
+    drop(o);
+    assert_eq!((mem.live(), mem.reserved()), (0, 0));
+}
+
+#[test]
+fn reclaiming_takes_only_unused_frames() {
+    let (mem, _one) = reserving();
+    let o = Object::process_anonymous(mem);
+    let a = fault_at(&o, BLOCK, 1024, 5, None);
+    let made = reserv::made();
+    assert!(made > 0);
+    assert!(reserv::reclaim(u64::MAX) >= 511);
+    assert_eq!((mem.live(), mem.reserved()), (1, 0));
+    assert_eq!(o.page_here(5), Some(a));
+    // Pages are there: no second reservation over them.
+    assert!(fault_at(&o, BLOCK, 1024, 6, None).0 < 1 << 40);
+    assert_eq!(mem.reserved(), 0);
+    drop(o);
+    assert_eq!(mem.live(), 0);
+}
+
+#[test]
+fn a_block_given_back_or_used_up_is_forgotten() {
+    let (mem, _one) = reserving();
+    let o = Object::process_anonymous(mem);
+    let first = fault_at(&o, BLOCK, 1536, 0, None);
+    for i in 1..512 {
+        assert_eq!(fault_at(&o, BLOCK, 1536, i, None).0, first.0 + i);
+    }
+    assert_eq!((mem.live(), mem.reserved()), (512, 0));
+    fault_at(&o, BLOCK, 1536, 700, None);
+    fault_at(&o, BLOCK, 1536, 1100, None);
+    assert_eq!(mem.reserved(), 1022);
+    // Part of one block, the whole of the next: only the second goes.
+    o.free_range(600, 1536);
+    assert_eq!((mem.live(), mem.reserved()), (512, 511));
+    // A frame claimed and then freed is never the reservation's again.
+    assert!(fault_at(&o, BLOCK, 1536, 700, None).0 < 1 << 40);
+    assert_eq!(mem.reserved(), 511);
+    // The block still serves the frames not claimed.
+    assert!(fault_at(&o, BLOCK, 1536, 601, None).0 >= 1 << 40);
+    assert_eq!((mem.live(), mem.reserved()), (514, 510));
+    o.free_range(512, 1024);
+    assert_eq!((mem.live(), mem.reserved()), (512, 0));
+    drop(o);
+    assert_eq!((mem.live(), mem.reserved()), (0, 0));
+}
+
+#[test]
+fn a_shadow_copies_into_its_own_block() {
+    let (mem, _one) = reserving();
+    let below = Object::process_anonymous(mem);
+    let from = fault_at(&below, BLOCK, 512, 9, None);
+    below.access(from, &mut |p| p.fill(0x5a));
+    let top = Object::shadow(Arc::clone(&below), 0);
+    let copy = fault_at(&top, BLOCK, 512, 9, Some(from));
+    assert_ne!(copy, from);
+    assert_eq!(copy.0 % reserv::PAGES, 9);
+    top.access(copy, &mut |p| {
+        assert!((0..p.len()).all(|i| p.byte(i) == 0x5a))
+    });
+    assert_eq!(mem.reserved(), 1022);
+    drop(top);
+    drop(below);
+    assert_eq!((mem.live(), mem.reserved()), (0, 0));
 }

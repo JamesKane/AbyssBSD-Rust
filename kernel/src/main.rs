@@ -196,6 +196,7 @@ fn kmain(boot_info: PhysAddr) -> ! {
     // `acpi` reads `smbios.system.maker` and its tunables as it attaches
     // (ADR-0027).
     kenv::init();
+    mm::reservations_from_env();
     random::init();
     sync::set_possible(smp::start_cpus());
     sync::set_delay_cpus(sched::online_cpus());

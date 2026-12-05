@@ -54,6 +54,11 @@ pub(crate) fn needed() -> bool {
     thresholds().paging_needed(free_count())
 }
 
+/// Whether taking `pages` more would leave the daemon wanted.
+pub(crate) fn needed_after(pages: u64) -> bool {
+    thresholds().paging_needed(free_count().saturating_sub(pages))
+}
+
 /// Free memory is below `v_free_min` (`vm_paging_min`).
 pub(crate) fn tight() -> bool {
     thresholds().below_min(free_count())
@@ -154,6 +159,17 @@ fn daemon(s: &Sleepable) {
         WANTED.store(true, Ordering::SeqCst);
         STAGE.store(3, Ordering::Relaxed);
         let t = thresholds();
+        if t.paging_needed(free_count()) {
+            // Reservations' unused frames go back before any page is
+            // looked for (`vm_reserv_reclaim_inactive`).
+            let broke = vm::object::reserv::reclaim(t.shortage(free_count()));
+            if broke > 0 {
+                // To where the count below sees them.
+                super::drain_page_cache();
+                DFREE.fetch_add(broke, Ordering::Relaxed);
+                WORKED.fetch_add(broke, Ordering::Relaxed);
+            }
+        }
         let free = free_count();
         if !t.paging_needed(free) {
             target_met = true;

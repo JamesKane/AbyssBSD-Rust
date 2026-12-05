@@ -659,7 +659,7 @@ impl DirectoryNode for TmpNode {
                 // The file holds its object, so no mapping is ever its
                 // only one: unmapping must not free the file's pages
                 // (FreeBSD clears `OBJ_ONEMAPPING` on tmpfs objects).
-                let object = vm::object::Object::process_anonymous(self.fs.pages);
+                let object = vm::object::Object::file_anonymous(self.fs.pages);
                 // Empty: it ends where it starts.
                 object.set_limit(0);
                 object.set_shared();
