@@ -848,6 +848,12 @@ After P11.3-P11.5, which all change what is measured.
      pages share is cleared when the one page a hash of address and space picks is asked about.
      Callers that count 4 KiB mappings (the test kernels' accounting) count all of a large
      leaf's. arm64 breaks before it makes, as FreeBSD's pmap does. Host tests.
+     Measured at `b0240e03` with `p4`, which should not move since nothing uses large leaves:
+     bhyve, AbyssBSD's `vm` and `proc` times within 1% of `37d6ba5d`'s. X870E, `vm` within 1.4%;
+     `proc.fork` has two levels there, about 16,350 and 17,450 ns, which both the kernel before
+     and this one land on from boot to boot (three boots each, in turn: before 16.3, 17.4, 16.3;
+     after 17.5, 17.5, 16.4), and `proc.vfork_exec` moves with it. The upper level is 1.11 of
+     stock's `fork`, and the component, 1.00 to 1.02, is the closest to the bound there.
   2. Reservations in `sys/vm`, anonymous objects first: a fault whose aligned 2 MiB lies within
      the entry, with address and object index congruent, takes its page from a reserved block
      (`alloc_block_as_pages`, whose pages free singly). A page freed or taken breaks the claim;
