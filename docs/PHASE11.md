@@ -874,18 +874,20 @@ After P11.3-P11.5, which all change what is measured.
      `vm.pmap.pg_ps_enabled=1` (arm64 `vm.pmap.superpages_enabled=1`), off by default until
      step 3 shows a gain. Counts: `vm.reserv.{made,failed,filled,freed,broken,reclaimed}`. Host tests
      and the memory and low-memory kernel tests pass on both architectures, switch off and on.
-     With the switch on and nothing yet to gain (`68d7e798`, bhyve `p4`, AbyssBSD's own times):
-     `proc.exec` 89.8 to 96.5 us (+7%), `vfork_exec` 94.2 to 100.6 (+7%), `vm.fault.anon` 807 to
-     827 ns (+2.5%), `fork`, `cow` and `mmap` unchanged. `proc` is 0.82 of stock's, 0.79 off.
-     On the X870E, where `proc` is at 1.00 to 1.02, that cost would fail the gate: it has to be
-     won back before the switch goes on by default. Not measured with it on: `swap`, the
-     footprint under a large heap, the X870E.
-
-     The first form of step 2 (`2b418b11`) left a claimed frame an ordinary page for good. With
-     the switch on, the memory tests then ended with no free 2 MiB block while most memory was
-     free (freed pages scattered through the CPUs' caches), and `p4` showed `proc.exec` 90.5 to
-     125.4 us (103.0 with the unused frames returned in runs). Hence the table and the return of
-     frames to their reservation.
+     Cost with the switch on and nothing yet to gain, AbyssBSD's own times, switch off to on.
+     At `68d7e798`, bhyve `p4`: `proc.exec` +7%, `vfork_exec` +7%. A profile put 4% of busy time
+     in taking each block as 512 single pages and checking them back in; since `1b50610b` a
+     block stays one allocation until its reservation breaks, and bhyve's costs are `exec`
+     +3.9%, `vfork_exec` +3.8%, `fault.anon` +2.6%, `fork`, `cow`, `mmap` no worse. X870E at
+     `1b50610b`, one kernel booted off and on in turn, three boots each, 3000 MHz, medians:
+     `exec` +4.3%, `vfork_exec` +3.7%, `fork` +0.7% (its two levels), `fault.anon` -6.5%,
+     `fault.cow` -11%, `mmap` +0.6%, `getpid` +0.8%. Laid on `37d6ba5d`'s ratios to stock (a
+     projection, not a run against stock), the X870E's `proc` would go from 1.00 to about 1.03,
+     outside the gate, and `vm` from 0.96 to about 0.91. About four reservations are made for
+     each program started; what is left of the cost is spread over claiming, returning and the
+     blocks themselves, and no part of steps 3 to 6 takes it back.
+     The large heap has what promotion needs: `forkheap` made some 335 reservations, filled
+     some 324, and none failed. Not measured with the switch on: `swap`, the footprint.
   3. Promotion when a reservation is full and the table's entries agree (write only if all pages
      are the object's own and dirty); demotion for partial `munmap` and `mprotect`,
      copy-on-write, wiring, the page daemon's revocation, and debugger writes.
