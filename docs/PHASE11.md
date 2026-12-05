@@ -703,7 +703,13 @@ After P11.3-P11.5, which all change what is measured.
     (72 to 75 µs) and the static program (89 to 92) did not change. Stock, one boot: 312, 72 and
     90.
 
-    Still open. Dynamic starts report one voluntary switch where stock reports two. And a
+    Dynamic starts report one voluntary switch where stock reports two: not a defect. Stock
+    15.1's second is `maybe_yield` in a new thread's first `uiomove` to user space (its
+    last-yield tick is still zero), seen with `dtrace` in the build server: one `mi_switch` per
+    start of `true`, 500 of 500, from `kern_yield` under `uiomove_faultflag`, the other counted
+    switch being the exit. AbyssBSD adds no yield to match the count.
+
+    Still open: a
     program forked from a dynamically linked parent takes about 29 faults more than one forked
     from a static parent, where on stock the difference is about 5 (`/usr/bin/true`: 123.5
     against 95.5; stock 101 against 96). The slow-core trials above and below were all run
@@ -737,12 +743,36 @@ After P11.3-P11.5, which all change what is measured.
     it, `fork` with 512 MiB written takes 283 µs against stock's 41, and a child reading 64 MiB
     2.2 ms against 0.16.
 
+    **That gap is superpages** (2026-12-05, the same machine, stock booted once with
+    `vm.pmap.pg_ps_enabled=0`; AbyssBSD has no user superpages):
+
+    | µs a fork | Stock | Stock, no superpages | AbyssBSD |
+    |---|---|---|---|
+    | small process, child exits | 30 | 29 | 31 |
+    | 4 MiB of heap written | 30 | 55 | 33 |
+    | 64 MiB | 32 | 449 | 63 |
+    | 512 MiB | 41 | 3,378 | 283 |
+    | child reads 4 MiB | 37.5 | 93 | 163 |
+    | child reads 64 MiB | 156 | 1,641 | 2,200 |
+
+    Without them AbyssBSD forks faster than stock at every size, and stock's own copy of 4 KiB
+    mappings costs about 25 ns a page. The heap benchmarks are diagnostics: whether superpages
+    are needed for the exit depends on the components, and the runs below decide it. The extra
+    faults from a dynamic parent (above) go with them.
+
     Found by kyua on the way (`posixshm_test:object_resize`) and kept: a shared memory object
     shrunk while mapped keeps the pages cut off, zeroed, and only a fault looked at its end, so
     `mmap`'s prefault and the pages mapped beside a fault could reach them; and a private
     mapping's read past the end did not get `SIGBUS` (`mapflags`, which passes on stock 15.1).
-    Still different: a mapping made before the shrink goes on reading zeros past the end in its
-    own process, where FreeBSD removes the pages from it.
+  - A mapping made before the shrink went on reading zeros past the end, where FreeBSD removes
+    the pages from every mapping (`vm_object_page_remove`) and a touch gets `SIGBUS`. Fixed
+    (`0fcc68e6`): an object cut short while held has its cut pages unmapped everywhere before
+    they are freed, a frame a transfer may still reach waiting; nothing is put back past the new
+    end; tmpfs files end where they end. Review found, besides, that `ftruncate` of an unmapped
+    shared memory object could free frames a `pread` was copying from. `mapflags` passes on
+    stock 15.1 (ZFS and tmpfs) and on both architectures; kyua's `mmap_truncate_signal` now
+    passes. An address space that the unmapping comes to hold last is dropped later
+    (`83676f84`).
   - AbyssBSD only: 43 of 249 trials had the lowest of the four readings 1.5 to 4.5 ns above
     fast, and none of stock's 252. In 42 of the 43 all four stayed under the slow threshold,
     mostly between 62 and 64 ns; the two threads differed by over 1 ns at some time in 12. The
