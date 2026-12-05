@@ -268,33 +268,6 @@ pub fn prefault(map: &VmMap, va: VirtAddr, around: u64) -> alloc::vec::Vec<Resol
     out
 }
 
-/// What a new address space maps at `pages`, where its parent has pages
-/// mapped (FreeBSD's `pmap_copy`, from `fork`): the page its own entry
-/// there holds now, to be mapped read-only as [`prefault`]'s are. The
-/// parent's tables only say where to look. Nothing for an address with no
-/// entry or object, an entry that allows no read or execution, a device's
-/// memory, or a page not held.
-#[must_use]
-pub fn resident_at(map: &VmMap, pages: &[VirtAddr]) -> alloc::vec::Vec<Resolved> {
-    pages
-        .iter()
-        .filter_map(|&page| {
-            let entry = map.entry(page)?;
-            let object = entry.object.as_ref()?;
-            let prot = entry.prot.without(Prot::WRITE);
-            if prot == Prot::NONE || object.is_device() {
-                return None;
-            }
-            Some(Resolved {
-                page,
-                pfn: held_within(object, entry.index_of(page))?,
-                prot,
-                attr: object.memattr(),
-            })
-        })
-        .collect()
-}
-
 /// The pages `object` itself holds that fall in `window` of its mapping at
 /// `start`, from its page `offset` on: at most `limit`, in address order,
 /// each to be mapped read-only as [`prefault`]'s are (FreeBSD's

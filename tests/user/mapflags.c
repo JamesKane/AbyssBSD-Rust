@@ -6,7 +6,8 @@
  * MAP_ALIGNED_SUPER, MAP_32BIT, and rtld's way of loading an object (a PROT_NONE
  * reservation, a file mapped MAP_FIXED into it, a relocated page made
  * read-only for RELRO, and bss mapped anonymous over the rest); and which
- * pages already in core a new mapping gets at once, and a child at fork.
+ * pages already in core a new mapping gets at once (never any past a
+ * shrunk object's end); and where writes after a fork go.
  *
  * Exits 0 on success; prints what failed otherwise.
  */
@@ -396,46 +397,16 @@ prefault(void)
 	shmctl(id, IPC_RMID, NULL);
 }
 
-#define	FK_PAGES	8	/* too few for a superpage to change things */
+#define	FK_PAGES	8
 
-/* The pages of [p, p + FK_PAGES) in core here, a bit each; -1 on failure. */
-static int
-core_bits(const char *p)
-{
-	char vec[FK_PAGES];
-	int bits = 0, i;
-
-	if (mincore(p, FK_PAGES * getpagesize(), vec) != 0)
-		return (-1);
-	for (i = 0; i < FK_PAGES; i++)
-		if ((vec[i] & MINCORE_INCORE) != 0)
-			bits |= 1 << i;
-	return (bits);
-}
-
-static void
-expect_core(const char *p, int want, const char *what)
-{
-	int got = core_bits(p);
-
-	if (got != want) {
-		printf("mapflags: %s: in core %#x, not %#x\n", what, got, want);
-		failed = 1;
-	}
-}
-
-/*
- * A child starts with what its parent had mapped (vmspace_fork's
- * pmap_copy), whatever the mapping's kind, and nothing else; writes then
- * go where each kind sends them.
- */
+/* Writes after a fork go where each kind of mapping sends them. */
 static void
 forked_mappings(void)
 {
 	size_t pg = getpagesize(), len = FK_PAGES * pg;
 	char path[] = "/tmp/mapflags.XXXXXX";
-	char *priv, *shared, *file, *zero, *own, c;
-	int fd, i, status, had_priv, had_shared, had_file;
+	char *priv, *shared, *file, *zero, c;
+	int fd, i, status;
 	pid_t child;
 
 	fd = mkstemp(path);
@@ -451,11 +422,8 @@ forked_mappings(void)
 	file = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	zero = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
 	    -1, 0);
-	own = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
-	    -1, 0);
 	if (priv == MAP_FAILED || shared == MAP_FAILED || file == MAP_FAILED ||
-	    zero == MAP_FAILED || own == MAP_FAILED ||
-	    minherit(zero, len, INHERIT_ZERO) != 0) {
+	    zero == MAP_FAILED || minherit(zero, len, INHERIT_ZERO) != 0) {
 		fail("mapping before fork");
 		return;
 	}
@@ -465,26 +433,13 @@ forked_mappings(void)
 			priv[i * pg] = shared[i * pg] = file[i * pg] =
 			    zero[i * pg] = 'a' + i;
 
-	/* A file system may have brought a file's other pages in too. */
-	had_priv = core_bits(priv);
-	had_shared = core_bits(shared);
-	had_file = core_bits(file);
-	if (had_priv != 0x23 || had_shared != 0x23 || (had_file & 0x23) != 0x23)
-		fail("what the parent has mapped");
-
 	fflush(stdout);
 	child = fork();
 	if (child == 0) {
 		failed = 0;
-		expect_core(priv, had_priv, "child, private");
-		expect_core(shared, had_shared, "child, shared");
-		expect_core(file, had_file, "child, shared file");
-		expect_core(zero, 0, "child, INHERIT_ZERO");
-		expect_core(own, 0, "child, untouched");
 		if (priv[5 * pg] != 'f' || shared[5 * pg] != 'f' ||
 		    file[5 * pg] != 'f' || zero[5 * pg] != 0)
 			fail("what the child reads");
-		/* Each page was mapped to be read: writing must still work. */
 		priv[0] = 'P';
 		shared[0] = 'S';
 		file[0] = 'F';
@@ -512,7 +467,6 @@ forked_mappings(void)
 	munmap(shared, len);
 	munmap(file, len);
 	munmap(zero, len);
-	munmap(own, len);
 }
 
 /* The signal a child gets reading or writing *p; 0 if the access works. */

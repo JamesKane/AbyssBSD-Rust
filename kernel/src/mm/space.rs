@@ -1332,50 +1332,7 @@ impl AddressSpace {
         let attached = self.sysv_shm.lock().clone();
         crate::sysv::shm_forked(&attached);
         *child.sysv_shm.lock() = attached;
-        child.copy_mappings(s, self);
         Ok(child)
-    }
-
-    /// Maps in this space, just forked from `parent`, what `parent` has
-    /// mapped, where this space's entry holds the page (`vmspace_fork`'s
-    /// `pmap_copy`): the child does not fault in again the pages its
-    /// parent was using. Read-only, shared mappings too (FreeBSD keeps
-    /// their write right; here a writable mapping is the fault's to make,
-    /// which marks the page dirty).
-    ///
-    /// Entries are not copied. The page daemon takes a page's mappings
-    /// away space by space, and may have passed this one by before it
-    /// existed: so `parent`'s tables give only addresses, and each page is
-    /// looked up from this space's own entries under its map's lock, with
-    /// this space already on the daemon's list.
-    fn copy_mappings(&self, s: &Sleepable, parent: &Self) {
-        const BATCH: usize = 64;
-        let map = self.map.lock(s);
-        for e in map.entries() {
-            if e.object().is_none_or(|o| o.is_device()) {
-                continue;
-            }
-            let mut from = e.start();
-            while from < e.end() {
-                // Room made first: the tables' lock is a spin lock.
-                let mut at = alloc::vec::Vec::with_capacity(BATCH);
-                parent
-                    .tables
-                    .lock()
-                    .mapped(&mut Frames, from, e.end().get() - from.get(), |va| {
-                        at.push(va);
-                        at.len() < BATCH
-                    });
-                let Some(last) = at.last() else {
-                    break;
-                };
-                from = VirtAddr::new(last.get() + PAGE_SIZE);
-                self.enter_resident(&map, fault::resident_at(&map, &at));
-                if at.len() < BATCH {
-                    break;
-                }
-            }
-        }
     }
 
     /// Resolves a fault at `va`: the map, locked, and what to map. A page
