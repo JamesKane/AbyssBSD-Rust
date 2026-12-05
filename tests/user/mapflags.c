@@ -6,7 +6,7 @@
  * MAP_ALIGNED_SUPER, MAP_32BIT, and rtld's way of loading an object (a PROT_NONE
  * reservation, a file mapped MAP_FIXED into it, a relocated page made
  * read-only for RELRO, and bss mapped anonymous over the rest); and which
- * pages already in core a new mapping gets at once.
+ * pages already in core a new mapping gets at once, and a child at fork.
  *
  * Exits 0 on success; prints what failed otherwise.
  */
@@ -14,10 +14,13 @@
 #include <sys/types.h>
 #include <sys/ipc.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/shm.h>
+#include <sys/wait.h>
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -393,6 +396,224 @@ prefault(void)
 	shmctl(id, IPC_RMID, NULL);
 }
 
+#define	FK_PAGES	8	/* too few for a superpage to change things */
+
+/* The pages of [p, p + FK_PAGES) in core here, a bit each; -1 on failure. */
+static int
+core_bits(const char *p)
+{
+	char vec[FK_PAGES];
+	int bits = 0, i;
+
+	if (mincore(p, FK_PAGES * getpagesize(), vec) != 0)
+		return (-1);
+	for (i = 0; i < FK_PAGES; i++)
+		if ((vec[i] & MINCORE_INCORE) != 0)
+			bits |= 1 << i;
+	return (bits);
+}
+
+static void
+expect_core(const char *p, int want, const char *what)
+{
+	int got = core_bits(p);
+
+	if (got != want) {
+		printf("mapflags: %s: in core %#x, not %#x\n", what, got, want);
+		failed = 1;
+	}
+}
+
+/*
+ * A child starts with what its parent had mapped (vmspace_fork's
+ * pmap_copy), whatever the mapping's kind, and nothing else; writes then
+ * go where each kind sends them.
+ */
+static void
+forked_mappings(void)
+{
+	size_t pg = getpagesize(), len = FK_PAGES * pg;
+	char path[] = "/tmp/mapflags.XXXXXX";
+	char *priv, *shared, *file, *zero, *own, c;
+	int fd, i, status, had_priv, had_shared, had_file;
+	pid_t child;
+
+	fd = mkstemp(path);
+	if (fd < 0 || ftruncate(fd, len) != 0) {
+		fail("mkstemp");
+		return;
+	}
+	unlink(path);
+	priv = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
+	    -1, 0);
+	shared = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED,
+	    -1, 0);
+	file = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	zero = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
+	    -1, 0);
+	own = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
+	    -1, 0);
+	if (priv == MAP_FAILED || shared == MAP_FAILED || file == MAP_FAILED ||
+	    zero == MAP_FAILED || own == MAP_FAILED ||
+	    minherit(zero, len, INHERIT_ZERO) != 0) {
+		fail("mapping before fork");
+		return;
+	}
+	/* Pages 0, 1 and 5 of each; the rest stay untouched. */
+	for (i = 0; i < FK_PAGES; i++)
+		if (i == 0 || i == 1 || i == 5)
+			priv[i * pg] = shared[i * pg] = file[i * pg] =
+			    zero[i * pg] = 'a' + i;
+
+	/* A file system may have brought a file's other pages in too. */
+	had_priv = core_bits(priv);
+	had_shared = core_bits(shared);
+	had_file = core_bits(file);
+	if (had_priv != 0x23 || had_shared != 0x23 || (had_file & 0x23) != 0x23)
+		fail("what the parent has mapped");
+
+	fflush(stdout);
+	child = fork();
+	if (child == 0) {
+		failed = 0;
+		expect_core(priv, had_priv, "child, private");
+		expect_core(shared, had_shared, "child, shared");
+		expect_core(file, had_file, "child, shared file");
+		expect_core(zero, 0, "child, INHERIT_ZERO");
+		expect_core(own, 0, "child, untouched");
+		if (priv[5 * pg] != 'f' || shared[5 * pg] != 'f' ||
+		    file[5 * pg] != 'f' || zero[5 * pg] != 0)
+			fail("what the child reads");
+		/* Each page was mapped to be read: writing must still work. */
+		priv[0] = 'P';
+		shared[0] = 'S';
+		file[0] = 'F';
+		priv[pg] = 'P';
+		fflush(stdout);
+		_exit(failed);
+	}
+	if (child < 0 || waitpid(child, &status, 0) != child ||
+	    !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		fail("the forked child");
+	if (priv[0] != 'a' || priv[pg] != 'b')
+		fail("a child's private write reached its parent");
+	if (shared[0] != 'S' || file[0] != 'F')
+		fail("a child's shared write did not reach its parent");
+	if (msync(file, len, MS_SYNC) != 0 || pread(fd, &c, 1, 0) != 1 ||
+	    c != 'F')
+		fail("a child's write did not reach the file");
+	/* And the parent writes again after the child. */
+	priv[0] = 'q';
+	file[0] = 'g';
+	if (priv[0] != 'q' || pread(fd, &c, 1, 0) != 1 || c != 'g')
+		fail("the parent's writes after the child");
+	close(fd);
+	munmap(priv, len);
+	munmap(shared, len);
+	munmap(file, len);
+	munmap(zero, len);
+	munmap(own, len);
+}
+
+/* The signal a child gets reading or writing *p; 0 if the access works. */
+static int
+child_access(char *p, int write)
+{
+	struct rlimit none = { 0, 0 };
+	volatile char *v = p;
+	int status;
+	pid_t child;
+
+	fflush(stdout);
+	child = fork();
+	if (child == 0) {
+		(void)setrlimit(RLIMIT_CORE, &none);
+		if (write)
+			*v = 'w';
+		else
+			(void)*v;
+		_exit(0);
+	}
+	if (child < 0 || waitpid(child, &status, 0) != child)
+		return (-1);
+	return (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+}
+
+static void
+expect_access(char *p, int write, int want, const char *what)
+{
+	int got = child_access(p, write);
+
+	if (got != want) {
+		printf("mapflags: %s: signal %d, not %d\n", what, got, want);
+		failed = 1;
+	}
+}
+
+/*
+ * A shared memory object cut short while mapped: no mapping made ahead of
+ * a fault, whether by fork, mmap or the pages beside a fault, reaches
+ * what was cut off.
+ */
+static void
+shrunk_object(void)
+{
+	size_t pg = getpagesize();
+	char *old, *p, vec[2];
+	int fd;
+
+	fd = shm_open(SHM_ANON, O_RDWR, 0600);
+	if (fd < 0 || ftruncate(fd, 2 * pg) != 0) {
+		fail("shm_open");
+		return;
+	}
+	old = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (old == MAP_FAILED) {
+		fail("mmap");
+		return;
+	}
+	old[0] = '1';
+	old[pg] = '2';
+	if (ftruncate(fd, pg) != 0) {
+		fail("ftruncate to shrink");
+		return;
+	}
+	expect_access(old + pg, 0, SIGBUS, "past the end, after fork");
+
+	p = mmap(NULL, 2 * pg, PROT_READ, MAP_SHARED | MAP_PREFAULT_READ, fd,
+	    0);
+	if (p == MAP_FAILED || mincore(p, 2 * pg, vec) != 0) {
+		fail("mmap past the end");
+		return;
+	}
+	if ((vec[1] & MINCORE_INCORE) != 0)
+		fail("past the end is mapped ahead by mmap");
+	expect_access(p + pg, 0, SIGBUS, "past the end, after mmap");
+	munmap(p, 2 * pg);
+
+	/* PROT_NONE maps nothing ahead: the fault on page 0 comes first. */
+	p = mmap(NULL, 2 * pg, PROT_NONE, MAP_SHARED, fd, 0);
+	if (p == MAP_FAILED || mprotect(p, 2 * pg, PROT_READ) != 0 ||
+	    p[0] != '1') {
+		fail("mmap to fault");
+		return;
+	}
+	expect_access(p + pg, 0, SIGBUS, "past the end, beside a fault");
+	munmap(p, 2 * pg);
+
+	/* A private mapping: a read finds the end; a write gets its copy. */
+	p = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+	if (p == MAP_FAILED) {
+		fail("private mmap past the end");
+		return;
+	}
+	expect_access(p + pg, 0, SIGBUS, "past the end, private read");
+	expect_access(p + pg, 1, 0, "past the end, private write");
+	munmap(p, 2 * pg);
+	munmap(old, 2 * pg);
+	close(fd);
+}
+
 int
 main(void)
 {
@@ -402,6 +623,8 @@ main(void)
 	low();
 	load_like_rtld();
 	prefault();
+	forked_mappings();
+	shrunk_object();
 	if (failed)
 		return (1);
 	printf("mapflags: ok\n");

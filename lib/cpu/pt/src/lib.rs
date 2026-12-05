@@ -522,6 +522,63 @@ impl<F: Format> PageTable<F> {
         }
     }
 
+    /// Calls `f` with the address of each 4 KiB mapping in
+    /// `[va, va + len)`, in address order, until it returns false. Nothing
+    /// is written, so the processor's own updates to live entries stand.
+    /// Absent tables are skipped whole; larger leaves are left out.
+    pub fn mapped(
+        &self,
+        mem: &mut impl Memory,
+        va: VirtAddr,
+        len: u64,
+        mut f: impl FnMut(VirtAddr) -> bool,
+    ) {
+        let end = va.get().saturating_add(len);
+        Self::mapped_below(mem, self.root, Level::ROOT, va.get(), end, &mut f);
+    }
+
+    /// [`Self::mapped`] within `table` (at `level`) for `[start, end)`;
+    /// false once `f` has said to stop.
+    fn mapped_below(
+        mem: &mut impl Memory,
+        table: PhysAddr,
+        level: Level,
+        start: u64,
+        end: u64,
+        f: &mut impl FnMut(VirtAddr) -> bool,
+    ) -> bool {
+        let span = level.span();
+        let mut v = start;
+        while v < end {
+            // The next boundary of this level's entries, or `end`.
+            let next = (v | (span - 1)).saturating_add(1).min(end);
+            let e = mem.frame(table)[level.index(VirtAddr::new(v))];
+            if F::is_valid(e) {
+                if level.0 == 1 {
+                    if !f(VirtAddr::new(v)) {
+                        return false;
+                    }
+                } else if F::is_table(e, level)
+                    && !Self::mapped_below(
+                        mem,
+                        F::address(e, level),
+                        Level(level.0 - 1),
+                        v,
+                        next,
+                        f,
+                    )
+                {
+                    return false;
+                }
+            }
+            if next == u64::MAX {
+                break;
+            }
+            v = next;
+        }
+        true
+    }
+
     /// Removes the 4 KiB mappings in `[va, va + len)`, skipping holes, and
     /// passes each removed one to `f`. The caller flushes the TLB.
     pub fn clear(
@@ -1070,6 +1127,48 @@ mod tests {
     #[test]
     fn aarch64_tables() {
         exercise::<aarch64::Aarch64>();
+    }
+
+    /// `mapped` gives the 4 KiB leaves of a range in order, over holes of
+    /// every size, stops when told, and leaves the tables as they were.
+    #[test]
+    fn mapped_walks_without_writing() {
+        let mut mem = VecMemory::default();
+        let mut pt = PageTable::<x86_64::X86_64>::new(&mut mem, PageSize::Size2M).unwrap();
+        let there = [0x1000, 0x3000, 0x20_0000, 0x4000_0000, 0x80_0000_0000];
+        for va in there {
+            pt.set(
+                &mut mem,
+                VirtAddr::new(va),
+                PhysAddr::new(0x1000),
+                Attrs::KERNEL_RW,
+            )
+            .unwrap();
+        }
+        // A larger leaf among them is not one.
+        pt.map(
+            &mut mem,
+            VirtAddr::new(0x60_0000),
+            PhysAddr::new(0x60_0000),
+            0x20_0000,
+            Attrs::KERNEL_RW,
+        )
+        .unwrap();
+        let before: Vec<Frame> = mem.frames.iter().map(|f| **f).collect();
+        let walk = |mem: &mut VecMemory, from: u64, len: u64, most: usize| {
+            let mut got = Vec::new();
+            pt.mapped(mem, VirtAddr::new(from), len, |va| {
+                got.push(va.get());
+                got.len() < most
+            });
+            got
+        };
+        assert_eq!(walk(&mut mem, 0, 1 << 47, 99), there);
+        assert_eq!(walk(&mut mem, 0, 1 << 47, 2), there[..2]);
+        // From a page on, and short of the next.
+        assert_eq!(walk(&mut mem, 0x2000, 0x20_0000 - 0x2000, 99), [0x3000]);
+        assert_eq!(walk(&mut mem, 0x4000, 0x1000, 99), [0u64; 0]);
+        assert!(mem.frames.iter().map(|f| **f).eq(before));
     }
 
     #[test]

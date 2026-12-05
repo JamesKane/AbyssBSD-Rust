@@ -6064,6 +6064,88 @@ mod user_memory {
         }
     }
 
+    /// A file of eight pages, each full of its number.
+    struct Numbered;
+
+    impl vm::object::Pager for Numbered {
+        fn size(&self) -> u64 {
+            8
+        }
+
+        fn fill(&self, index: u64, page: &mut [u8]) -> Result<(), vm::object::PagerError> {
+            page.fill(u8::try_from(index).unwrap());
+            Ok(())
+        }
+    }
+
+    ktest! {
+        /// The page daemon takes pages out of their object before it takes
+        /// their mappings away, space by space. A `fork` between the two
+        /// must not map them in the child, though the parent still does:
+        /// the daemon may not look at the child again, and the pages are
+        /// freed (which test kernels check no mapping survives).
+        fn fork_maps_no_page_the_daemon_has_taken() {
+            use vm::map::{Inherit, Prot};
+            let s = cx();
+            let parent = AddressSpace::new().unwrap();
+            enter(&parent);
+            let object = vm::object::Object::with_pager(
+                crate::mm::space::page_ops(),
+                alloc::sync::Arc::new(Numbered),
+            );
+            let how = crate::mm::space::Anon {
+                len: 8 * PAGE,
+                prot: Prot::READ,
+                inherit: Inherit::Copy,
+                hint: HINT,
+                ..crate::mm::space::Anon::default()
+            };
+            let a = parent
+                .map_object(&s, &how, alloc::sync::Arc::clone(&object), 0, false, None)
+                .unwrap()
+                .get();
+            for i in 0..8 {
+                assert_eq!(read_u64(a + i * PAGE), Ok(i * 0x0101_0101_0101_0101));
+            }
+
+            // As the daemon does: pages 2 and 3 out of the object, their
+            // mappings still there.
+            let mut listed = alloc::vec::Vec::new();
+            vm::object::pick_mapped_clean(usize::MAX, &mut listed, vm::object::Pick::Fresh);
+            listed.retain(|e| {
+                alloc::sync::Arc::ptr_eq(&e.object, &object) && (e.index == 2 || e.index == 3)
+            });
+            assert_eq!(listed.len(), 2);
+            let mut taken = vm::object::take_chosen(listed);
+            assert_eq!(taken.len(), 2);
+
+            let child = parent.fork(&s).unwrap();
+            for i in 0..8 {
+                let va = VirtAddr::new(a + i * PAGE);
+                if i == 2 || i == 3 {
+                    assert!(child.mapping(va).is_none(), "a page the daemon took");
+                    assert!(parent.mapping(va).is_some());
+                } else {
+                    assert_eq!(child.translate(va), parent.translate(va));
+                }
+            }
+
+            AddressSpace::order_victims(&mut taken);
+            AddressSpace::revoke_all(&s, &taken);
+            for page in taken {
+                page.free();
+            }
+            // Both read the file again.
+            enter(&child);
+            assert_eq!(read_u64(a + 2 * PAGE), Ok(0x0202_0202_0202_0202));
+            enter(&parent);
+            assert_eq!(read_u64(a + 3 * PAGE), Ok(0x0303_0303_0303_0303));
+            leave();
+            drop(child);
+            drop(parent);
+        }
+    }
+
     ktest! {
         fn fork_copies_on_write_between_spaces() {
             let s = cx();
@@ -6076,6 +6158,13 @@ mod user_memory {
             }
             let child = parent.fork(&s).unwrap();
             let shared = parent.translate(VirtAddr::new(a));
+            // Mapped in the child before it touches anything (`pmap_copy`),
+            // the parent's pages, and no longer writable there.
+            for i in 0..4 {
+                let va = VirtAddr::new(a + i * PAGE);
+                assert_eq!(child.translate(va), parent.translate(va));
+                assert!(!child.mapping(va).expect("mapped").attrs.write);
+            }
 
             enter(&child);
             assert_eq!(read_u64(a), Ok(100));

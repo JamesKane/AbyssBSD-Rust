@@ -138,8 +138,9 @@ pub fn resolve(map: &mut VmMap, va: VirtAddr, access: Access) -> Result<Outcome,
         return Err(FaultError::NotMapped);
     };
     let index = entry.index_of(page);
-    // Past the end of a sized object it maps.
-    if !entry.needs_copy && index >= object.limit() {
+    // Past the end of a sized object it maps (a write to a private
+    // mapping has its own shadow by now, which has no end).
+    if index >= object.limit() {
         return Err(FaultError::PastEnd);
     }
     let read_only = entry.prot.without(Prot::WRITE);
@@ -210,6 +211,17 @@ pub fn resolve(map: &mut VmMap, va: VirtAddr, access: Access) -> Result<Outcome,
     }))
 }
 
+/// The page at `index` of a mapping of `object` that some object of its
+/// chain holds, for mapping ahead of a fault. None past the object's end,
+/// where a fault would find none: a shared memory object cut short while
+/// mapped keeps the pages that were cut off.
+fn held_within(object: &Object, index: PageIndex) -> Option<Pfn> {
+    if index >= object.limit() {
+        return None;
+    }
+    object.resident_page(index)
+}
+
 /// Pages around a fault worth mapping with it (FreeBSD's
 /// `vm_fault_prefault`): up to `around` pages each side of `va` within its
 /// entry, in an outward spiral, that some object of the entry's chain
@@ -243,7 +255,7 @@ pub fn prefault(map: &VmMap, va: VirtAddr, around: u64) -> alloc::vec::Vec<Resol
         if addr < entry.start() || addr >= entry.end() {
             continue;
         }
-        match object.resident_page(entry.index_of(addr)) {
+        match held_within(object, entry.index_of(addr)) {
             Some(pfn) => out.push(Resolved {
                 page: addr,
                 pfn,
@@ -254,6 +266,33 @@ pub fn prefault(map: &VmMap, va: VirtAddr, around: u64) -> alloc::vec::Vec<Resol
         }
     }
     out
+}
+
+/// What a new address space maps at `pages`, where its parent has pages
+/// mapped (FreeBSD's `pmap_copy`, from `fork`): the page its own entry
+/// there holds now, to be mapped read-only as [`prefault`]'s are. The
+/// parent's tables only say where to look. Nothing for an address with no
+/// entry or object, an entry that allows no read or execution, a device's
+/// memory, or a page not held.
+#[must_use]
+pub fn resident_at(map: &VmMap, pages: &[VirtAddr]) -> alloc::vec::Vec<Resolved> {
+    pages
+        .iter()
+        .filter_map(|&page| {
+            let entry = map.entry(page)?;
+            let object = entry.object.as_ref()?;
+            let prot = entry.prot.without(Prot::WRITE);
+            if prot == Prot::NONE || object.is_device() {
+                return None;
+            }
+            Some(Resolved {
+                page,
+                pfn: held_within(object, entry.index_of(page))?,
+                prot,
+                attr: object.memattr(),
+            })
+        })
+        .collect()
 }
 
 /// The pages `object` itself holds that fall in `window` of its mapping at
@@ -282,7 +321,7 @@ pub fn resident_in(
     let index = |va: VirtAddr| offset + (va.get() - start.get()) / PAGE_SIZE;
     let end = window.end.min(entry.end());
     object
-        .held_in(index(window.start)..index(end), limit)
+        .held_in(index(window.start)..index(end).min(object.limit()), limit)
         .into_iter()
         .map(|(i, pfn)| Resolved {
             page: VirtAddr::new(start.get() + (i - offset) * PAGE_SIZE),
@@ -320,7 +359,7 @@ pub fn resident_run(
     let end = end.min(entry.end());
     let mut addr = start.align_down(PAGE_SIZE);
     while addr < end && out.len() < limit {
-        if let Some(pfn) = object.resident_page(entry.index_of(addr)) {
+        if let Some(pfn) = held_within(object, entry.index_of(addr)) {
             out.push(Resolved {
                 page: addr,
                 pfn,
