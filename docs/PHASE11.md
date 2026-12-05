@@ -705,12 +705,44 @@ After P11.3-P11.5, which all change what is measured.
 
     Still open. Dynamic starts report one voluntary switch where stock reports two. And a
     program forked from a dynamically linked parent takes about 29 faults more than one forked
-    from a static parent, where on stock the difference is about 5, before this change and after
-    (`/usr/bin/true`: 123.5 against 95.5; stock 101 against 96). One candidate, not measured:
-    FreeBSD's `fork` copies the parent's mappings into the child (`pmap_copy`), and AbyssBSD's
-    child starts with empty page tables. The slow-core trials above and below were all run
+    from a static parent, where on stock the difference is about 5 (`/usr/bin/true`: 123.5
+    against 95.5; stock 101 against 96). The slow-core trials above and below were all run
     before the `mmap` change and have not been repeated. Where each system places the images is
     below.
+
+    **Copying the parent's mappings at `fork` was tried and taken out** (`9eec2e5f`, then
+    `3f6d5bdc`). FreeBSD copies them (`pmap_copy`); AbyssBSD's child starts with empty page
+    tables. The copy gave each page the parent had mapped to the child, read-only, looked up
+    from the child's own entries (the parent's entries cannot be copied as they are: the page
+    daemon takes a page from its object before it unmaps it space by space). It removed the
+    faults and cost more than they did. X870E, 3,000 MHz, two boots each in turn, stock one:
+
+    | | Without | With the copy | Stock |
+    |---|---|---|---|
+    | `/usr/bin/true` from a dynamic parent, minor faults | 123.4 | 94.4, 95.4 | 101.7 |
+    | the same, µs a start | 264 to 268 | 275 to 278 | 305, 307 |
+    | static program from a dynamic parent, µs a start | 90 to 92 | 101 to 102 | 91, 92 |
+    | loader only from a dynamic parent, µs a start | 73 to 76 | 83 to 86 | 71, 73 |
+    | `fork` of a small process, child exits, µs | 31 | 42, 45 | 30 |
+    | with 4 MiB of heap written | 33 | 82, 85 | 30 |
+    | with 64 MiB | 63 | 695, 700 | 32 |
+    | with 512 MiB | 283 | 5,500 | 41 |
+    | 64 MiB, and the child reads it all | 2,200 | 800, 810 | 156 |
+
+    A page cost about 40 ns to copy (from the heap sizes). FreeBSD's cost hardly grows with the
+    heap; superpages, whose directory entries it copies whole, are the likely reason, not
+    measured. `pmap_copy` "is only advisory and need not do anything", so leaving it out stays
+    within FreeBSD's behaviour. A copy worth having would need to cost a few nanoseconds a page,
+    and superpages for large heaps. The same table shows a gap that is not the copy's: without
+    it, `fork` with 512 MiB written takes 283 µs against stock's 41, and a child reading 64 MiB
+    2.2 ms against 0.16.
+
+    Found by kyua on the way (`posixshm_test:object_resize`) and kept: a shared memory object
+    shrunk while mapped keeps the pages cut off, zeroed, and only a fault looked at its end, so
+    `mmap`'s prefault and the pages mapped beside a fault could reach them; and a private
+    mapping's read past the end did not get `SIGBUS` (`mapflags`, which passes on stock 15.1).
+    Still different: a mapping made before the shrink goes on reading zeros past the end in its
+    own process, where FreeBSD removes the pages from it.
   - AbyssBSD only: 43 of 249 trials had the lowest of the four readings 1.5 to 4.5 ns above
     fast, and none of stock's 252. In 42 of the 43 all four stayed under the slow threshold,
     mostly between 62 and 64 ns; the two threads differed by over 1 ns at some time in 12. The
