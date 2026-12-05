@@ -410,7 +410,10 @@ comparison now counts a case FreeBSD passes that has no result here as a failure
 
 ### P11.7 Performance
 After P11.3-P11.5, which all change what is measured.
-**Status (2026-12-03): under way, not met.**
+**Status (2026-12-05): under way, not met.** Bhyve and the X870E pass every component run
+(baselines below); X870E `p3` and `p11`, the Orange Pi and R3's items remain.
+
+**Status on 2026-12-03:**
 
 - Bhyve, first runs (`adb9dc3f`, three runs each): every component of `p2` to `p7` within the
   bound except `sendfile` (1.291, from P11.5's copy) and `dma` (1.194, from P11.5's heap buffers
@@ -824,12 +827,106 @@ After P11.3-P11.5, which all change what is measured.
     routines lie some 150 KiB from `fast_syscall_common`. As booted, stock still had slow cores
     (four of the twelve measured in one boot, CPUs 10 and 12 in another), which `hlt` cleared in
     the first: its setter is not known either.
+- **User superpages: design** (2026-12-05; not implemented). The heap numbers above and the extra
+  faults of a dynamic parent are the open differences. No gated component has been shown to need
+  them (bhyve `build` 1.003, `kbuild` 0.964, below). FreeBSD's design has two halves:
+  `vm_reserv.c` reserves a 2 MiB aligned physical block for an object's aligned 2 MiB of indices
+  and hands its pages out by offset (a population map; partly filled reservations queued, the
+  oldest broken when memory is short); the pmap promotes a full page table whose 512 entries are
+  consecutive and alike to one directory entry (`pmap_promote_pde`, keeping the table aside),
+  and demotes it before anything touches part of it (`pmap_demote_pde`); `vm_fault` maps a full
+  reservation large at once, and `pmap_copy`, `pmap_protect_pde` and `pmap_remove_pde` handle
+  the large entry whole. In steps, each complete and tested on both architectures before the
+  next:
+  1. `lib/cpu/pt`: every range operation understands a 2 MiB user leaf. Today `clear`,
+     `protect` and `age` pass large leaves by, which would be a defect once a user space holds
+     one. A range covering the leaf acts on it; part of it demotes into a table set aside at
+     promotion, so demotion cannot fail for memory. arm64 breaks before it makes, as FreeBSD's
+     pmap does. Host tests.
+  2. Reservations in `sys/vm`, anonymous objects first: a fault whose aligned 2 MiB lies within
+     the entry, with address and object index congruent, takes its page from a reserved block
+     (`alloc_block_as_pages`, whose pages free singly). A page freed or taken breaks the claim;
+     the page daemon returns the unfilled pages of the oldest reservations first.
+  3. Promotion when a reservation is full and the table's entries agree (write only if all pages
+     are the object's own and dirty); demotion for partial `munmap` and `mprotect`,
+     copy-on-write, wiring, the page daemon's revocation, and debugger writes.
+  4. `fork`: the write protection acts on large entries, and the child gets a copy of each (the
+     check against the object, under the child's map lock, that the 4 KiB copy made).
+  5. What programs see: `AT_PAGESIZESLEN`, `getpagesizes`, `mincore`'s super bit, FreeBSD's
+     `vm.pmap.pg_ps_enabled` (and arm64's `superpages_enabled`) tunables, which also give an
+     off switch for comparing.
+  6. File objects, and then the 4 KiB part of `pmap_copy`: the 29 faults are of small mappings
+     (libraries), which superpages of the heap do not remove, so the copy has to become cheap
+     (about 40 ns a page as tried, stock's about 25) and be judged by time.
+  Each step is held to the gate (`vm`, `proc`, `build`) as well as to the heap table. It is a
+  restructure of the pmap and the physical allocator's users, of weeks, not days.
 - Found on the X870E on the way, under the 30 November kernel: two files in `/var/spool/dma` held
   a link count of 2 for one name, on a root marked clean (repaired with `fsck_ffs -y`). It fits
   the lost soft-updates dependencies fixed in P11.1, which that kernel lacked; not proven. After
   a day's reboots of `320936c7` the root checked clean at 06:20, but the ESP had "next free
   cluster in FSInfo block not free", which it had not before: not yet chased. `/var/db/entropy`
   was owned by `root`, so `save-entropy` failed every 11 minutes (owner set to `operator`).
+- **Baselines at `37d6ba5d`** (2026-12-05; both machines ran that kernel), after the shrink fix.
+  AbyssBSD's time over stock 15.1's, geometric mean by component; the bound is 1.02. Bhyve: three
+  runs a side, `p11` one. X870E: three runs a side, both at 3,000 MHz
+  ([p2](../tests/perf/x870e/results/2026-12-05-37d6ba5-p2-pinned3000.txt),
+  [p4-p6](../tests/perf/x870e/results/2026-12-05-37d6ba5-p4-p6-pinned3000.txt),
+  [p7](../tests/perf/x870e/results/2026-12-05-37d6ba5-p7-pinned3000.txt)). The bhyve reports are
+  on the build server under `~/abyss/ci/perf/20261205-{105601,110920,111229,111659,112402,113658,115612}-exit/`.
+  **Every component run passes.**
+
+  | Suite | Component | Bhyve | X870E |
+  |---|---|---|---|
+  | `p2` | `callout` | 0.821 | 0.852 |
+  | `p2` | `ctxsw` | 0.352 | 0.674 |
+  | `p2` | `ipi` | 0.825 | 0.708 |
+  | `p2` | `malloc` | 0.665 | 0.702 |
+  | `p2` | `mtx` | 0.906 | 0.712 |
+  | `p2` | `page` | 0.254 | 0.373 |
+  | `p2` | `rw` | 0.656 | 0.519 |
+  | `p2` | `sx` | 0.662 | 0.543 |
+  | `p2` | `tlb` | 0.954 | 0.948 |
+  | `p2` | `wakeup` | 0.976 | 0.856 |
+  | `p3` | `aml` | 0.192 | not run |
+  | `p3` | `blk` | 0.720 | not run |
+  | `p3` | `dev` | 0.044 | not run |
+  | `p3` | `dma` | 0.935 | not run |
+  | `p3` | `gate` | 0.232 | not run |
+  | `p3` | `intr` | 0.445 | not run |
+  | `p4` | `io` | 0.969 | 0.953 |
+  | `p4` | `pipe` | 0.351 | 0.810 |
+  | `p4` | `proc` | 0.733 | 1.001 |
+  | `p4` | `sig` | 0.694 | 0.873 |
+  | `p4` | `syscall` | 1.012 | 0.957 |
+  | `p4` | `vm` | 0.463 | 0.959 |
+  | `p5` | `fs.tmpfs` | 0.832 | 0.963 |
+  | `p5` | `fs.ufs` | 0.740 | 0.797 |
+  | `p6` | `boot` | 0.160 | not run |
+  | `p6` | `event` | 0.617 | 0.742 |
+  | `p6` | `exec` | 0.791 | 0.886 |
+  | `p6` | `pty` | 0.340 | 0.544 |
+  | `p6` | `thr` | 0.539 | 0.555 |
+  | `p6` | `unix` | 0.289 | 0.517 |
+  | `p7` | `sendfile` | 0.940 | 1.002 |
+  | `p7` | `tcp` | 0.827 | 0.876 |
+  | `p7` | `udp` | 0.929 | 0.997 |
+  | `p11` | `build` | 1.003 | not run |
+  | `p11` | `fs.suj` | 0.780 | not run |
+  | `p11` | `kbuild` | 0.964 | not run |
+  | `p11` | `swap` | 0.867 | not run |
+
+  - Not run: X870E `p3` (its disk benchmarks read `nda0`, Fedora's disk there:
+    [ADR-0028](adr/0028-x870e-p10-exit-syscall-and-p3.md); R3 still asks for it); X870E `p11`
+    (the X870E scripts cover `p2` and `p4` to `p7`); `boot` on the X870E; the Orange Pi, which is
+    with the VectraOS team.
+  - X870E `syscall` is 0.957 (1.040 at P10's exit). Three boots a side of a benchmark with two
+    levels is weak evidence, and the question of the owner's ruling above stays open. The
+    slow-core trials were not repeated after the `mmap` change.
+  - Closest to the bound on the X870E: `sendfile` 1.002, `proc` 1.001 (`proc.fork` 1.077).
+  - The largest single benchmarks over, all in bhyve and in components that pass:
+    `fs.suj.par_create` 2.67, `swap.in` 2.05, `fs.tmpfs.create` 1.53 (the two levels noted
+    above), `fs.tmpfs.fsync` 1.27.
+  - After the runs, AbyssBSD's ESP and root on the X870E checked clean from stock.
 - A full run of `p11` takes about 50 minutes a system, so three runs are some five hours.
 
 - **The P11 suite** (PERFORMANCE.md §5): the AbyssBSD build, clean and incremental, on both

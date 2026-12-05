@@ -1,0 +1,60 @@
+perf on the Ryzen 9 7900X / X870E: AbyssBSD 37d6ba5d vs FreeBSD 15.1-RELEASE GENERIC (stock)
+3 FreeBSD runs, 3 AbyssBSD runs; FreeBSD 15.1 userland on both
+
+freebsd: side=freebsd freq=3000 levels=4700/5875,3000/2550 cx=C1 ident=GENERIC
+abyss: side=abyss ident=ABYSSBSD freq=5465
+
+core class workers, AbyssBSD 37d6ba5d vs FreeBSD 15.1-RELEASE GENERIC (stock), 3/3 runs
+ratio = median(AbyssBSD) / median(FreeBSD); pass <= 1.02; noisy = FreeBSD CV > 1%
+
+benchmark                     FreeBSD       AbyssBSD   ratio  95% CI              CV  verdict
+callout.armcancel          41.0 ns/op     26.1 ns/op   0.636  [0.631, 0.641]   0.8%  Win
+callout.latency.p50          836.0 ns       862.0 ns   1.031  [1.013, 1.054]   0.7%  Slower
+callout.latency.p99         1037.0 ns       978.0 ns   0.943  [0.881, 0.985]   1.5%  Noisy
+ctxsw.cross               549.1 ns/op    387.5 ns/op   0.706  [0.703, 0.712]   0.2%  Win
+ctxsw.same                273.6 ns/op    176.3 ns/op   0.644  [0.639, 0.648]   0.4%  Win
+ipi.rtt                   623.6 ns/op    441.7 ns/op   0.708  [0.707, 0.716]   0.4%  Win
+malloc.hit.t1              18.1 ns/op     11.7 ns/op   0.648  [0.647, 0.649]   0.1%  Win
+malloc.hit.t8               2.3 ns/op      1.5 ns/op   0.646  [0.646, 0.673]   0.0%  Win
+malloc.miss.t1             20.3 ns/op     13.3 ns/op   0.655  [0.640, 0.922]   1.5%  Noisy
+malloc.miss.t8              3.6 ns/op      3.2 ns/op   0.887  [0.877, 0.904]   0.7%  Win
+mtx.t1                      5.9 ns/op      5.8 ns/op   0.994  [0.993, 1.004]   0.5%  Pass
+mtx.t2                      9.2 ns/op      6.9 ns/op   0.750  [0.718, 0.775]   1.7%  Noisy
+mtx.t4                     11.5 ns/op      6.9 ns/op   0.601  [0.541, 0.603]   5.1%  Noisy
+mtx.t8                     12.7 ns/op      7.3 ns/op   0.574  [0.558, 0.609]   3.0%  Noisy
+page.hit.t1                25.7 ns/op      8.8 ns/op   0.343  [0.321, 0.347]   4.3%  Noisy
+page.hit.t8                 3.2 ns/op      1.1 ns/op   0.343  [0.332, 0.343]   2.0%  Noisy
+page.miss.t1               25.4 ns/op     11.2 ns/op   0.442  [0.370, 0.451]   3.5%  Noisy
+rw.rd.t1                    6.9 ns/op      4.8 ns/op   0.694  [0.693, 0.696]   0.0%  Win
+rw.rd.t2                   39.0 ns/op     12.0 ns/op   0.307  [0.306, 0.309]   0.3%  Win
+rw.rd.t4                   46.6 ns/op     14.1 ns/op   0.303  [0.300, 0.303]   0.1%  Win
+rw.rd.t8                   98.5 ns/op     22.6 ns/op   0.229  [0.229, 0.230]   0.1%  Win
+rw.wr.t1                    5.8 ns/op      6.0 ns/op   1.022  [1.004, 1.038]   1.0%  Noisy
+rw.wr.t2                    8.5 ns/op      6.8 ns/op   0.804  [0.784, 0.835]   0.6%  Win
+rw.wr.t4                   12.1 ns/op      7.9 ns/op   0.648  [0.641, 0.673]   0.9%  Win
+rw.wr.t8                   11.4 ns/op      7.6 ns/op   0.668  [0.657, 0.711]   3.4%  Noisy
+sx.rd.t1                    6.9 ns/op      4.9 ns/op   0.706  [0.706, 0.707]   0.0%  Win
+sx.rd.t2                   39.0 ns/op     18.8 ns/op   0.483  [0.470, 0.487]   0.4%  Win
+sx.rd.t4                   46.9 ns/op     15.4 ns/op   0.328  [0.324, 0.330]   0.2%  Win
+sx.rd.t8                  101.3 ns/op     24.0 ns/op   0.237  [0.237, 0.237]   0.0%  Win
+sx.wr.t1                    5.9 ns/op      6.0 ns/op   1.024  [1.021, 1.024]   0.1%  Slower
+sx.wr.t2                    8.5 ns/op      6.5 ns/op   0.762  [0.752, 0.781]   1.4%  Noisy
+sx.wr.t4                   12.6 ns/op      7.6 ns/op   0.600  [0.593, 0.608]   1.0%  Win
+sx.wr.t8                   12.6 ns/op      7.6 ns/op   0.607  [0.603, 0.622]   1.4%  Noisy
+tlb.shootdown            1652.0 ns/op   1566.6 ns/op   0.948  [0.946, 0.954]   0.2%  Win
+wakeup.latency.p50           951.0 ns       811.0 ns   0.853  [0.853, 0.871]   1.2%  Noisy
+wakeup.latency.p99          1001.0 ns       861.0 ns   0.860  [0.852, 0.878]   1.5%  Noisy
+
+geometric mean ratio 0.609; 1 pass, 19 win, 2 slower, 14 noisy, 0 missing
+
+components (gate: geometric mean <= 1.02):
+callout                  3 benchmarks   0.852  pass
+ctxsw                    2 benchmarks   0.674  pass
+ipi                      1 benchmarks   0.708  pass
+malloc                   4 benchmarks   0.702  pass
+mtx                      4 benchmarks   0.712  pass
+page                     3 benchmarks   0.373  pass
+rw                       8 benchmarks   0.519  pass
+sx                       8 benchmarks   0.543  pass
+tlb                      1 benchmarks   0.948  pass
+wakeup                   2 benchmarks   0.856  pass
