@@ -153,9 +153,12 @@ impl pt::Memory for Frames<'_> {
         unsafe { self.mem.free(pa.get(), PAGE) };
     }
 
-    // Only a demotion breaks a leaf, and a domain's tables are changed by
-    // `map` and `unmap` alone, which do not demote.
-    fn invalidate_broken(&mut self, _va: VirtAddr) {}
+    fn invalidate_broken(&mut self, _va: VirtAddr) {
+        // Only a demotion breaks a leaf, and a domain's tables are changed
+        // by `map` and `unmap` alone, which do not demote. One that did
+        // would owe the unit an invalidation here.
+        debug_assert!(false, "a domain's leaf was demoted");
+    }
 }
 
 /// A translation domain.

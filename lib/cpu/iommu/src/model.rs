@@ -230,9 +230,12 @@ impl pt::Memory for SparseMemory {
         }
     }
 
-    // Only a demotion breaks a leaf, and no range operation that demotes
-    // is used on these tables.
-    fn invalidate_broken(&mut self, _va: pt::VirtAddr) {}
+    fn invalidate_broken(&mut self, _va: pt::VirtAddr) {
+        // Only a demotion breaks a leaf. No range operation that demotes
+        // is used on these tables; one that were would owe the unit an
+        // invalidation here.
+        debug_assert!(false, "an SMMU leaf was demoted");
+    }
 }
 
 /// The model's identity and behavior.
