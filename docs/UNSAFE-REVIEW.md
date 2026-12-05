@@ -3574,3 +3574,62 @@ The fixes after the second round are the lead's, tested.
   allocated, and no `access` reference to the same page is formed while one is still to be
   used (no test does).
 - Findings: those above
+
+## The review of the shrink change (2026-12-05)
+
+A review agent (Claude Sonnet 5.5) read the change that made cut-off pages leave every mapping
+(`Object::cut`, `PageOps::unmap`), twice: the first round found 5 defects (one of them old: a
+`ftruncate` of an unmapped shared memory object could free frames a `pread` was copying from), a
+forged `Sleepable`, and smaller points; the second found a regression in a fix (UFS throwing away
+zeroed pages that had to reach the disk), a lost fence and a hole punch that could do nothing.
+Fixed, tested, the second round's fixes read by the lead alone. Left as they are: `revoke_all`
+may drop a last `Arc` of an address space under the file's lock; a clean page the page daemon has
+taken and not yet unmapped is not seen by a cut that runs meanwhile; and `lend_page` on a pager
+file still hands out a page held past the end without looking at the end.
+
+### kernel/src/mm/space.rs
+
+- Changed sites: `unsafe impl PageOps for KernelPages` (`unmap`)
+- Invariants: `unmap` forwards the caller's `Sleepable` to `revoke_all`, which takes each map's
+  lock and flushes before it returns. `revoke_all`'s callers (the page daemon, the copy-on-write
+  fault of a shared shadow, an object cut short) hold no map lock.
+- Findings: those above, resolved
+
+### sys/vm/src/object.rs
+
+- Changed sites: `unsafe trait PageOps` (`unmap` and its place in the contract)
+- Invariants: pages cut from a held object leave it under its lock, are unmapped through
+  `PageOps::unmap`, then freed; one a transfer or a loan may still reach is kept as an orphan,
+  freed when the last transfer's guard goes and no loan holds it, or with the object. This
+  replaces "`truncate` keeps pages of an object others hold" in `PageRun`'s invariant: the run's
+  `io` count or its loan now keeps the frame. A loan found over is followed by an acquire fence.
+- Findings: those above, resolved
+
+### sys/vm/src/object/tests.rs
+
+- Changed sites: `unsafe impl PageOps` for `Frames` and `Memory` (a no-op `unmap`), the token
+  helper `sleeper`; the access counter is gone
+- Invariants: host doubles with no page tables; `sleeper` on a host test thread. `Frames::free`
+  does nothing, so no test with it would catch a frame freed early.
+- Findings: none
+
+### sys/vm/src/map/tests.rs
+
+- Changed sites: a no-op `unmap` on the host `PageOps` doubles, the token helper `sleeper`
+- Invariants: no page tables, the double that lends addresses included; a host thread may sleep.
+- Findings: none
+
+### sys/vfs/src/tests.rs
+
+- Changed sites: a no-op `unmap` on `HeapPages`, which has no page tables and lends no address
+- Findings: none
+
+### sys/drm/src/tests.rs
+
+- Changed sites: a no-op `unmap` on `HeapPages` (no page tables, no lent address)
+- Findings: none
+
+### drivers/gpu/arm/linlondp/src/card_tests.rs
+
+- Changed sites: a no-op `unmap` on `HeapPages` (no page tables, no lent address)
+- Findings: none

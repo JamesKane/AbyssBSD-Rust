@@ -12,15 +12,18 @@
  * Exits 0 on success; prints what failed otherwise.
  */
 
+#include <sys/param.h>
 #include <sys/types.h>
 #include <sys/ipc.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/shm.h>
 #include <sys/wait.h>
 
 #include <errno.h>
 #include <fcntl.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -568,6 +571,157 @@ shrunk_object(void)
 	close(fd);
 }
 
+static sigjmp_buf fault_jump;
+
+static void
+fault_caught(int sig)
+{
+	siglongjmp(fault_jump, sig);
+}
+
+/* This process's own read of *p: the byte, or minus the signal it gets. */
+static int
+own_read(const char *p)
+{
+	struct sigaction sa, old_bus, old_segv;
+	int got;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = fault_caught;
+	sigaction(SIGBUS, &sa, &old_bus);
+	sigaction(SIGSEGV, &sa, &old_segv);
+	got = sigsetjmp(fault_jump, 1);
+	if (got == 0)
+		got = *(const volatile char *)p;
+	else
+		got = -got;
+	sigaction(SIGBUS, &old_bus, NULL);
+	sigaction(SIGSEGV, &old_segv, NULL);
+	return (got);
+}
+
+static void
+expect_read(const char *p, int want, const char *kind, const char *what)
+{
+	int got = own_read(p);
+
+	if (got != want) {
+		printf("mapflags: %s, %s: read %d, not %d\n", kind, what, got,
+		    want);
+		failed = 1;
+	}
+}
+
+/*
+ * Mappings made before an object is cut short lose the pages past its new
+ * end (vm_object_page_remove); a private copy already taken stays.  Past
+ * the end through a private copy's shadow, a file on a disk still ends
+ * (its pager says so) and shared memory reads as zeros: shadowed is which.
+ */
+static void
+shrunk_under_mappings(int fd, const char *kind, int shadowed)
+{
+	size_t pg = getpagesize(), len = 3 * pg;
+	char *shared, *seen, *wrote0, *wrote1;
+
+	if (ftruncate(fd, len) != 0) {
+		fail("ftruncate");
+		return;
+	}
+	shared = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	seen = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+	wrote0 = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+	wrote1 = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+	if (shared == MAP_FAILED || seen == MAP_FAILED ||
+	    wrote0 == MAP_FAILED || wrote1 == MAP_FAILED) {
+		fail("mmap");
+		return;
+	}
+	shared[0] = '0';
+	shared[pg] = '1';
+	shared[2 * pg] = '2';
+	if (seen[pg] != '1')
+		fail("a private mapping's read");
+	wrote0[0] = 'w';	/* it has a copy of its own, of page 0 */
+	wrote1[pg] = 'x';	/* and this one, of page 1 */
+	if (ftruncate(fd, pg) != 0) {
+		fail("ftruncate to shrink");
+		return;
+	}
+	expect_read(shared + pg, -SIGBUS, kind, "shared, written before");
+	expect_read(shared + 2 * pg, -SIGBUS, kind, "shared, further on");
+	expect_read(shared, '0', kind, "shared, before the end");
+	expect_read(seen + pg, -SIGBUS, kind, "private, read before");
+	expect_read(wrote0, 'w', kind, "private, own copy before the end");
+	expect_read(wrote0 + pg, shadowed, kind,
+	    "private with a copy, past the end");
+	expect_read(wrote1 + pg, 'x', kind, "private, own copy past the end");
+	/* Grown again, what was cut off reads as zeros everywhere. */
+	if (ftruncate(fd, len) != 0) {
+		fail("ftruncate to grow");
+		return;
+	}
+	expect_read(shared + 2 * pg, 0, kind, "shared, grown again");
+	expect_read(seen + pg, 0, kind, "private, grown again");
+	shared[2 * pg] = 'n';
+	expect_read(seen + 2 * pg, 'n', kind, "private sees a new write");
+	munmap(shared, len);
+	munmap(seen, len);
+	munmap(wrote0, len);
+	munmap(wrote1, len);
+}
+
+static void
+shrunk_mappings(void)
+{
+	char path[1024];
+	const char *dir = getenv("MAPFLAGS_DIR");
+	struct statfs fs;
+	int fd;
+
+	fd = shm_open(SHM_ANON, O_RDWR, 0600);
+	if (fd < 0) {
+		fail("shm_open");
+		return;
+	}
+	shrunk_under_mappings(fd, "shm", 0);
+	close(fd);
+	snprintf(path, sizeof(path), "%s/mapflags.XXXXXX",
+	    dir != NULL ? dir : "/tmp");
+	fd = mkstemp(path);
+	if (fd < 0 || fstatfs(fd, &fs) != 0) {
+		fail("mkstemp");
+		return;
+	}
+	unlink(path);
+	/* tmpfs keeps a file in swap-backed memory, and ends as it does. */
+	shrunk_under_mappings(fd, "file",
+	    strcmp(fs.f_fstypename, "tmpfs") == 0 ? 0 : -SIGBUS);
+	close(fd);
+	/* And past the end of a file that was never longer. */
+	snprintf(path, sizeof(path), "%s/mapflags.XXXXXX",
+	    dir != NULL ? dir : "/tmp");
+	fd = mkstemp(path);
+	if (fd < 0 || write(fd, "s", 1) != 1) {
+		fail("a short file");
+		return;
+	}
+	unlink(path);
+	{
+		size_t pg = getpagesize();
+		char *p = mmap(NULL, 2 * pg, PROT_READ, MAP_SHARED, fd, 0);
+
+		if (p == MAP_FAILED) {
+			fail("mmap past a short file's end");
+			return;
+		}
+		expect_read(p, 's', "file", "a short file's byte");
+		expect_read(p + pg, -SIGBUS, "file", "past a short file's end");
+		munmap(p, 2 * pg);
+	}
+	close(fd);
+}
+
 int
 main(void)
 {
@@ -579,6 +733,7 @@ main(void)
 	prefault();
 	forked_mappings();
 	shrunk_object();
+	shrunk_mappings();
 	if (failed)
 		return (1);
 	printf("mapflags: ok\n");

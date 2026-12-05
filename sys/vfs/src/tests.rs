@@ -92,6 +92,8 @@ impl HeapPages {
 
 // SAFETY: no `page_ptr` of its own: the default lends no address.
 unsafe impl vm::object::PageOps for HeapPages {
+    fn unmap(&self, _s: &sched::Sleepable, _cut: &[vm::object::Evicted]) {}
+
     fn alloc_zeroed(&self) -> Option<vm::Pfn> {
         Some(self.insert(alloc::boxed::Box::new([0; 4096])))
     }
@@ -577,7 +579,7 @@ fn tmpfs_pages_holes_and_freeing() {
     ops::setattr(&s, &f, &size(100), &Cred::root(), false).unwrap();
     let all = read_all(&f);
     assert!(all[..50].iter().all(|&b| b == 7) && all[50..].iter().all(|&b| b == 0));
-    // A holder of the object (a mapping) keeps the pages past the end.
+    // Another holder of the object keeps nothing of what is cut off.
     let object = f.object(&s).unwrap();
     // The file holds it too, so unmapping a mapping of it (a program's
     // text) must not free the file's pages.
@@ -585,7 +587,7 @@ fn tmpfs_pages_holes_and_freeing() {
     write_all(&f, 8192, b"x");
     assert_eq!(pages.live(), 2);
     ops::setattr(&s, &f, &size(10), &Cred::root(), false).unwrap();
-    assert_eq!(pages.live(), 2);
+    assert_eq!(pages.live(), 1);
     drop(object);
     // The pages go with the file.
     drop(f);

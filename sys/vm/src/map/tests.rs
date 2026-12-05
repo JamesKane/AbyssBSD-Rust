@@ -60,6 +60,8 @@ impl Pages {
 
 // SAFETY: no `page_ptr` of its own: the default lends no address.
 unsafe impl PageOps for Pages {
+    fn unmap(&self, _s: &sched::Sleepable, _cut: &[crate::object::Evicted]) {}
+
     fn alloc_zeroed(&self) -> Option<Pfn> {
         Some(self.alloc(0))
     }
@@ -204,6 +206,11 @@ impl Proc {
     fn depth(&self, page: u64) -> usize {
         self.map.entry(va(page)).unwrap().object().unwrap().depth()
     }
+}
+
+fn sleeper() -> sched::Sleepable {
+    // SAFETY: a host test thread may sleep.
+    unsafe { sched::Sleepable::assume() }
 }
 
 fn page_of(v: VirtAddr) -> u64 {
@@ -853,6 +860,8 @@ impl HeldPages {
 // SAFETY: `page_ptr` returns the start of the page's own boxed bytes,
 // which stay where they are until the page is freed.
 unsafe impl PageOps for HeldPages {
+    fn unmap(&self, _s: &sched::Sleepable, _cut: &[crate::object::Evicted]) {}
+
     fn alloc_zeroed(&self) -> Option<Pfn> {
         Some(self.alloc(Box::new([0; 4096])))
     }
@@ -1036,6 +1045,8 @@ struct Blocks {
 
 // SAFETY: no `page_ptr` of its own: the default lends no address.
 unsafe impl PageOps for Blocks {
+    fn unmap(&self, _s: &sched::Sleepable, _cut: &[crate::object::Evicted]) {}
+
     fn alloc_zeroed(&self) -> Option<Pfn> {
         None
     }
@@ -1337,7 +1348,7 @@ fn icache_synced_bit_follows_the_contents() {
     // gone.
     object.set_icache_synced(3, pfn[3]);
     let held = Arc::clone(&object);
-    held.truncate(3);
+    held.truncate(&sleeper(), 3);
     assert!(!object.icache_synced(3, pfn[3]));
     drop(held);
 
@@ -1598,21 +1609,18 @@ fn dirty_pages_that_go_leave_the_count() {
     object.mark_dirty_run(2, 5);
     object.mark_mapped_writable(7);
     assert_eq!(dirty_here() - before, 6);
-    object.truncate(4);
+    object.truncate(&sleeper(), 4);
     assert_eq!(object.resident(), 4);
     assert_eq!(object.dirty_pages(), 2);
     assert_eq!(dirty_here() - before, 2);
     assert!(object.is_dirty(3) && !object.is_dirty(4));
-    // Cut off while someone else holds the object: kept, zeroed, clean,
-    // and no longer held dirty by a mapping.
+    // Cut off while someone else holds the object: gone all the same, and
+    // no longer held dirty by a mapping.
     let held = Arc::clone(&object);
     object.mark_mapped_writable(3);
-    held.truncate(3);
-    assert_eq!(object.resident(), 4);
+    held.truncate(&sleeper(), 3);
+    assert_eq!(object.resident(), 3);
     assert_eq!(object.dirty_pages(), 1);
-    assert!(!object.is_dirty(3));
-    object.mark_dirty(3);
-    object.sync(3, 4).unwrap();
     assert!(!object.is_dirty(3));
     drop(held);
     assert_eq!(dirty_here() - before, 1);
@@ -1620,11 +1628,11 @@ fn dirty_pages_that_go_leave_the_count() {
     object.mark_dirty_run(0, 2);
     assert_eq!(dirty_here() - before, 3);
     object.free_range(1, 3);
-    assert_eq!(object.resident(), 2);
+    assert_eq!(object.resident(), 1);
     assert_eq!(object.dirty_pages(), 1);
     assert_eq!(dirty_here() - before, 1);
     // Cut to nothing.
-    object.truncate(0);
+    object.truncate(&sleeper(), 0);
     assert_eq!(object.dirty_pages(), 0);
     assert_eq!(dirty_here() - before, 0);
     // An object dropped with dirty pages.
@@ -1694,4 +1702,37 @@ fn an_object_that_writes_nothing_back_counts_no_dirty_pages() {
     assert_eq!(object.dirty_pages(), 0);
     assert_eq!(dirty_here() - before, 0);
     assert_eq!(Arc::clone(&object).drop_clean(usize::MAX), 2);
+}
+
+/// A transfer under way keeps the frames of pages cut off meanwhile, even
+/// with no other reference to the object; they go when it ends.
+#[test]
+fn a_cut_leaves_a_transfer_its_frames() {
+    let pages = Pages::new();
+    let object = crate::object::Object::anonymous(pages);
+    for i in 0..4 {
+        object.get_or_insert(i, None).unwrap();
+    }
+    let io = object.io();
+    let other = object.io();
+    object.truncate(&sleeper(), 1);
+    assert_eq!((object.resident(), pages.live()), (1, 4));
+    drop(io);
+    assert_eq!(pages.live(), 4, "one transfer is still under way");
+    drop(other);
+    assert_eq!(pages.live(), 1);
+    drop(object);
+    assert_eq!(pages.live(), 0);
+}
+
+/// Nothing is put past an object's end, by a fault that looked at the end
+/// before it moved or by anyone else.
+#[test]
+fn nothing_is_put_past_the_end() {
+    let pages = Pages::new();
+    let object = crate::object::Object::anonymous(pages);
+    object.set_limit(2);
+    assert!(object.get_or_insert(1, None).is_some());
+    assert!(object.get_or_insert(2, None).is_none());
+    assert_eq!(pages.live(), 1);
 }

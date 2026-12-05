@@ -769,7 +769,7 @@ impl Shared {
             st.unwritten.clear();
             cell.publish(&st);
             if let Some(o) = object {
-                vfs::pagecache::resize(&o, old, st.ip.size);
+                vfs::pagecache::resize(s, &o, old, st.ip.size);
                 drop(st);
                 o.drop_clean(usize::MAX);
             }
@@ -1548,7 +1548,7 @@ impl Node for UfsNode {
             if let Some(o) = &self.object {
                 // Pages past the new end go first (FreeBSD's
                 // `vnode_pager_setsize`), then the blocks.
-                vfs::pagecache::resize(o, old, size);
+                vfs::pagecache::resize(s, o, old, size);
             }
             // No block goes under a write.
             self.cell.writing.wait_all(s);
@@ -1586,6 +1586,17 @@ impl Node for UfsNode {
                 // old one already grown into a new place. Dropped, that
                 // block's pages would never be carried over or zeroed, and a
                 // retry would find it grown and say nothing of it.
+                // A read that began before the new size may have put a page
+                // past it, from blocks not yet cut: cut again now that none
+                // can, and before the new space goes into pages, some of
+                // which lie past the end and must reach the disk as zeros.
+                if r.is_ok()
+                    && size < old
+                    && let Some(o) = &self.object
+                {
+                    self.cell.publish(&st);
+                    vfs::pagecache::resize(s, o, old, size);
+                }
                 if let Some(o) = &self.object {
                     // Written though the call failed: its pointers moved.
                     st.dirty |= !new.moved.is_empty();
@@ -1719,7 +1730,7 @@ impl Node for UfsNode {
         st.data_gen = st.data_gen.wrapping_add(1);
         if st.ip.nlink == 0 && st.ip.mode != 0 {
             if let Some(o) = &self.object {
-                o.truncate(0);
+                o.truncate(s, 0);
             }
             // No block goes under a write.
             self.cell.writing.wait_all(s);
@@ -1751,7 +1762,7 @@ impl Node for UfsNode {
             // file go with its truncation).
             let unreachable = self.cell.lock(s).ip.effnlink == 0 && Arc::strong_count(o) == 1;
             if unreachable {
-                o.truncate(0);
+                o.truncate(s, 0);
             } else if shared.writable() {
                 let _ = o.sync(0, u64::MAX);
             }
@@ -2139,7 +2150,7 @@ impl vfs::RegularNode for UfsNode {
         }
         // Past the old end, what lies between reads as zeros.
         if offset > old_size {
-            vfs::pagecache::resize(&object, old_size, offset);
+            vfs::pagecache::resize(s, &object, old_size, offset);
         }
         // Pages past the old end start from zeros (new blocks' pages are
         // in already); so do pages the write covers whole.

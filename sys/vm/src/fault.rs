@@ -101,6 +101,16 @@ pub enum Outcome {
     Shared(Evicted),
 }
 
+/// Why `object` took no page at `index`: cut short since the fault's look
+/// at its end, or no memory.
+fn not_inserted(object: &Object, index: PageIndex) -> FaultError {
+    if index >= object.limit() {
+        FaultError::PastEnd
+    } else {
+        FaultError::OutOfMemory
+    }
+}
+
 /// Resolves a fault at `va` for `access`.
 pub fn resolve(map: &mut VmMap, va: VirtAddr, access: Access) -> Result<Outcome, FaultError> {
     let pages = map.pages;
@@ -176,7 +186,7 @@ pub fn resolve(map: &mut VmMap, va: VirtAddr, access: Access) -> Result<Outcome,
         Found::Backing(pfn) if write => {
             let copy = object
                 .insert_new(index, Some(pfn))
-                .ok_or(FaultError::OutOfMemory)?;
+                .ok_or_else(|| not_inserted(object, index))?;
             if object.has_other_mappers() {
                 return Ok(Outcome::Shared(Evicted {
                     object: Arc::clone(object),
@@ -190,7 +200,7 @@ pub fn resolve(map: &mut VmMap, va: VirtAddr, access: Access) -> Result<Outcome,
         Found::Absent => {
             let pfn = object
                 .insert_new(index, None)
-                .ok_or(FaultError::OutOfMemory)?;
+                .ok_or_else(|| not_inserted(object, index))?;
             // A zero page in a still-shared object is shared too.
             (
                 pfn,
@@ -213,8 +223,7 @@ pub fn resolve(map: &mut VmMap, va: VirtAddr, access: Access) -> Result<Outcome,
 
 /// The page at `index` of a mapping of `object` that some object of its
 /// chain holds, for mapping ahead of a fault. None past the object's end,
-/// where a fault would find none: a shared memory object cut short while
-/// mapped keeps the pages that were cut off.
+/// where a fault would find none.
 fn held_within(object: &Object, index: PageIndex) -> Option<Pfn> {
     if index >= object.limit() {
         return None;

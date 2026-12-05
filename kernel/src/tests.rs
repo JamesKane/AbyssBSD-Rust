@@ -6939,8 +6939,26 @@ mod user_memory {
                 cd / && umount /mnt && mount -t ufs -o acls DEV /mnt && cd /mnt/full || exit 26; \
                 intact f && intact g || exit 27; \
                 cd /mnt && rm -r full && sync && sleep 3 || exit 28; ";
+        // A cut past the direct blocks, mid-block or inside a hole, leaves
+        // nothing of what the block held before to read back once the file
+        // grows over it again, the cache gone. The disk's free space holds
+        // random bytes from `full_checks`.
+        let cut_checks = "mkdir /mnt/cut && cd /mnt/cut || exit 31; \
+                zeros() { [ \"$(dd if=$1 bs=4k skip=$2 count=$3 2>/dev/null | md5 -q)\" = \
+                    \"$(dd if=/dev/zero bs=4k count=$3 2>/dev/null | md5 -q)\" ]; }; \
+                dd if=/dev/random of=m bs=32k count=20 2>/dev/null && sync && \
+                dd if=/dev/null of=m bs=1 seek=589924 2>/dev/null && \
+                dd if=/dev/null of=m bs=32k seek=21 2>/dev/null && sync || exit 32; \
+                zeros m 145 7 || exit 33; \
+                dd if=/dev/null of=h bs=32k seek=32 2>/dev/null && \
+                dd if=/dev/null of=h bs=1 seek=655460 2>/dev/null && sync && \
+                echo x | dd of=h bs=1 seek=671744 conv=notrunc 2>/dev/null && sync || exit 34; \
+                zeros h 161 3 || exit 35; \
+                cd / && umount /mnt && mount -t ufs -o acls DEV /mnt && cd /mnt/cut || exit 36; \
+                zeros m 145 7 || exit 37; zeros h 161 3 || exit 38; \
+                cd /mnt && rm -r cut && sync || exit 39; ";
         let script_text = alloc::string::String::from("newfs NEWFS DEV > /dev/null || exit 1; \
-                mount -t ufs -o acls DEV /mnt || exit 2; cd /mnt || exit 2; FULL SOFT \
+                mount -t ufs -o acls DEV /mnt || exit 2; cd /mnt || exit 2; FULL CUTS SOFT \
                 mkdir -p a/b c && echo hello > a/b/f && dd if=/rescue/rescue of=big bs=64k count=80 2>/dev/null && \
                 ln a/b/f hard && ln -s a/b/f soft && mv big c/big && \
                 [ \"$(cat soft)\" = hello ] && [ \"$(cat hard)\" = hello ] || exit 3; \
@@ -6976,6 +6994,7 @@ mod user_memory {
                 [ \"$(md5 -q /mnt/c/big)\" = \"$(dd if=/rescue/rescue bs=64k count=80 2>/dev/null | md5 -q)\" ] || exit 13; \
                 umount /mnt || exit 14; exit 7")
                 .replace("FULL", full_checks)
+                .replace("CUTS", cut_checks)
                 .replace("SOFT", soft_checks)
                 .replace("NEWFS", if soft { "-U" } else { "-u" })
                 .replace("OPS", &alloc::format!("{ops}"))

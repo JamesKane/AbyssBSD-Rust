@@ -193,7 +193,7 @@ impl Shm {
             return Err(Errno::EPERM);
         }
         if grow && end > st.size {
-            self.resize(&mut st, end)?;
+            self.resize(s, &mut st, end)?;
         }
         if offset >= st.size {
             return Ok((0, offset));
@@ -211,7 +211,7 @@ impl Shm {
     }
 
     /// Sets the size, as the seals allow (`shm_dotruncate_locked`).
-    fn resize(&self, st: &mut State, len: u64) -> Result<(), Errno> {
+    fn resize(&self, s: &Sleepable, st: &mut State, len: u64) -> Result<(), Errno> {
         if len == st.size {
             return Ok(());
         }
@@ -223,8 +223,15 @@ impl Shm {
         if st.seals & seal != 0 {
             return Err(Errno::EPERM);
         }
-        vfs::pagecache::resize(&self.object, st.size, len);
-        self.object.set_limit(len.div_ceil(PAGE_SIZE));
+        // A new end is set before what is past it goes, so no fault puts a
+        // page back there; and a longer one only once the old last page's
+        // tail is zeros.
+        let end = len.div_ceil(PAGE_SIZE);
+        if len < st.size {
+            self.object.set_limit(end);
+        }
+        vfs::pagecache::resize(s, &self.object, st.size, len);
+        self.object.set_limit(end);
         st.size = len;
         st.ctime = super::now();
         st.mtime = st.ctime;
@@ -233,7 +240,7 @@ impl Shm {
 
     /// `ftruncate`.
     pub(crate) fn truncate(&self, s: &Sleepable, len: u64) -> Result<(), Errno> {
-        self.resize(&mut self.st.lock(s), len)
+        self.resize(s, &mut self.st.lock(s), len)
     }
 
     /// `posix_fallocate`: grows to cover `[offset, offset + len)`.
@@ -241,7 +248,7 @@ impl Shm {
         let end = offset.checked_add(len).ok_or(Errno::EFBIG)?;
         let mut st = self.st.lock(s);
         if end > st.size {
-            self.resize(&mut st, end)
+            self.resize(s, &mut st, end)
                 .map_err(|e| if e == Errno::ENOMEM { Errno::ENOSPC } else { e })?;
         }
         Ok(())
@@ -383,7 +390,7 @@ impl Shm {
                 first
             };
             if whole_from < last {
-                self.object.deallocate(whole_from, last);
+                self.object.deallocate(s, whole_from, last);
             }
             if tail != 0 {
                 zero(last, 0, tail);
@@ -490,7 +497,7 @@ pub(crate) fn open(
         }
         access(&st, cred, fflags)?;
         if oflags & O_TRUNC != 0 && fflags & FWRITE != 0 {
-            shm.resize(&mut st, 0)?;
+            shm.resize(s, &mut st, 0)?;
         }
         st.seals |= add;
         drop(st);

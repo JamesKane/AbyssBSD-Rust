@@ -28,6 +28,8 @@ struct HeapPages {
 #[allow(unsafe_code)]
 // SAFETY: no `page_ptr` of its own: the default lends no address.
 unsafe impl vm::object::PageOps for HeapPages {
+    fn unmap(&self, _s: &sched::Sleepable, _cut: &[vm::object::Evicted]) {}
+
     fn alloc_zeroed(&self) -> Option<vm::Pfn> {
         let n = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         self.pages.lock().unwrap().insert(n, Box::new([0; 4096]));

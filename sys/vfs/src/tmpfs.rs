@@ -460,7 +460,7 @@ impl Node for TmpNode {
         crate::node::Perm::from(&self.attr)
     }
 
-    fn setattr(&mut self, _s: &Sleepable, a: &SetAttr) -> Result<(), Errno> {
+    fn setattr(&mut self, s: &Sleepable, a: &SetAttr) -> Result<(), Errno> {
         self.settle();
         let t = now();
         if let Some(size) = a.size {
@@ -472,7 +472,7 @@ impl Node for TmpNode {
             }
             // `tmpfs_reg_resize`.
             self.fs.may_grow(size, *cur)?;
-            pagecache::resize(object, *cur, size);
+            resize(s, object, *cur, size);
             usage(&self.fs, size, *cur);
             *cur = size;
             self.attr.mtime = t;
@@ -536,6 +536,19 @@ impl Node for TmpNode {
     }
 }
 
+/// The file's object, from `old` bytes to `new`: it ends where the file
+/// does (`tmpfs_reg_resize` sets the object's size), so a mapping past the
+/// end gets `SIGBUS`. A new end is set before what is past it goes, and a
+/// longer one only once the old last page's tail is zeros.
+fn resize(s: &Sleepable, object: &Arc<vm::object::Object>, old: u64, new: u64) {
+    let end = new.div_ceil(4096);
+    if new < old {
+        object.set_limit(end);
+    }
+    pagecache::resize(s, object, old, new);
+    object.set_limit(end);
+}
+
 /// Moves the usage count from a file of `old` bytes to one of `new`: in
 /// pages, as `tmpfs_reg_resize` counts.
 fn usage(fs: &Shared, new: u64, old: u64) {
@@ -568,11 +581,20 @@ impl RegularNode for TmpNode {
         }
         // Past the end: what lies between reads as zeros (resize zeroes
         // the rest of the old last page).
-        if offset > *size {
-            pagecache::resize(object, *size, offset);
+        if end > *size {
+            resize(s, object, *size, end);
         }
-        let n = pagecache::write(s, object, offset, uio)?;
-        let new = (*size).max(offset + n as u64);
+        let n = pagecache::write(s, object, offset, uio);
+        // A write that failed leaves the file's size as it was.
+        let new = match n {
+            Ok(wrote) => (*size).max(offset + wrote as u64),
+            Err(_) => *size,
+        };
+        // What the write did not reach is not the file's.
+        if end > new {
+            resize(s, object, end, new);
+        }
+        let n = n?;
         // The mount's count moves only when the file grows (`tmpfs_write`
         // accounts in `tmpfs_reg_resize` alone).
         if new != *size {
@@ -638,6 +660,8 @@ impl DirectoryNode for TmpNode {
                 // only one: unmapping must not free the file's pages
                 // (FreeBSD clears `OBJ_ONEMAPPING` on tmpfs objects).
                 let object = vm::object::Object::process_anonymous(self.fs.pages);
+                // Empty: it ends where it starts.
+                object.set_limit(0);
                 object.set_shared();
                 (Data::Regular(object, 0), 1, 0)
             }

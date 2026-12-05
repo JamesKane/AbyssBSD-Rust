@@ -433,13 +433,14 @@ pub fn write_fresh(
 }
 
 /// The file shrinks or grows from `old` to `new` bytes: pages wholly past
-/// the end go (if no mapping still holds the object), and the part of the
-/// last page past the end is zeroed, so growing again reads zeros.
-pub fn resize(object: &Arc<Object>, old: u64, new: u64) {
-    let _io = object.io();
+/// the end go, out of its mappings too (`vnode_pager_setsize`; with no map
+/// lock held), and the part of the last page past the end is
+/// zeroed, so growing again reads zeros.
+pub fn resize(s: &Sleepable, object: &Arc<Object>, old: u64, new: u64) {
     if new < old {
-        object.truncate(new.div_ceil(PAGE));
+        object.truncate(s, new.div_ceil(PAGE));
     }
+    let _io = object.io();
     let within = offset_in_page(new.min(old));
     if within != 0
         && let Ok(Some(pfn)) = object.page_here_or_swapped(new.min(old) / PAGE)

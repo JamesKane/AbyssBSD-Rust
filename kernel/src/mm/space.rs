@@ -137,6 +137,10 @@ unsafe impl PageOps for KernelPages {
         Some(pfn)
     }
 
+    fn unmap(&self, s: &sched::Sleepable, cut: &[vm::object::Evicted]) {
+        AddressSpace::revoke_all(s, cut);
+    }
+
     fn alloc_block(&self, order: u32) -> Option<Pfn> {
         let order = Order::new(u8::try_from(order).ok()?)?;
         let pa = alloc_single_pages_block(order)?;
@@ -804,8 +808,8 @@ impl AddressSpace {
     /// Removes every mapping of `victims`' pages from every address space
     /// and flushes, so that the pages can be freed: they are out of their
     /// objects already, so no fault finds them again. Waits for each map's
-    /// lock in turn, so only a thread holding none may call it (the page
-    /// daemon). Wiring does not hold a file's page here: `mlock` of a file
+    /// lock in turn, so only a thread holding none may call it: the page
+    /// daemon, a fault with its map unlocked, an object being cut short. Wiring does not hold a file's page here: `mlock` of a file
     /// is accounting only (see [`Wired`]) until it faults pages in.
     /// `victims` is in [`Self::order_victims`]'s order.
     pub(crate) fn revoke_all(s: &Sleepable, victims: &[vm::object::Evicted]) {

@@ -41,7 +41,6 @@ lib/libc/sys/brk_test:mlockfuture                       # brk and sbrk are not i
 lib/libc/sys/sendfile_test:hdtr_positive_v6             # timing: it binds hdtr_positive_v4's port (both test AF_INET, one seed), and fails if the two run at once
 lib/libc/sys/mincore_test:mincore_resid                 # mincore: ENOSYS for some ranges, ENOMEM not reported; not examined further
 lib/libc/sys/mmap_test:mmap_err                         # mmap: an invalid request is not EINVAL here; not examined further
-lib/libc/sys/mmap_test:mmap_truncate_signal             # touching a mapping past a truncated file's end gives no SIGBUS
 lib/libc/sys/wait_test:wait6_exited                     # wait6: P_ALL without options is not EINVAL, and an exited child's status differs; not examined further
 lib/libc/sys/wait_test:wait6_invalid                    # wait6: P_ALL without options is not EINVAL, and an exited child's status differs; not examined further
 lib/libc/sys/access_test:access_text                    # access(W_OK) of a running program's file is not ETXTBSY

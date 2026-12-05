@@ -680,7 +680,7 @@ impl Node for MsdosNode {
             }
             let old = u64::from(st.entry.size);
             if let Some(o) = &self.object {
-                vfs::pagecache::resize(o, old, size);
+                vfs::pagecache::resize(s, o, old, size);
             }
             let mut al = shared.alloc.lock(s);
             shared
@@ -689,6 +689,13 @@ impl Node for MsdosNode {
                 .map_err(errno)?;
             drop(al);
             self.cell.size.store(size, Ordering::Release);
+            // A read that began before the new size may have put a page
+            // past it: none can from here.
+            if size < old
+                && let Some(o) = &self.object
+            {
+                vfs::pagecache::resize(s, o, old, size);
+            }
             let t = time::to_fat(now().0, now().1);
             st.entry.mtime = FatTime { hundredths: 0, ..t };
             st.entry.attr |= ATTR_ARCHIVE;
@@ -761,7 +768,7 @@ impl Node for MsdosNode {
         let mut st = self.cell.state.lock(s);
         if st.removed && self.kind == FatKind::File && st.entry.start != 0 {
             if let Some(o) = &self.object {
-                o.truncate(0);
+                o.truncate(s, 0);
             }
             let mut al = shared.alloc.lock(s);
             let _ = shared.fat.resize(s, &mut al, &mut st.entry, 0, false);
@@ -854,7 +861,7 @@ impl vfs::RegularNode for MsdosNode {
             }
         }
         if offset > old {
-            vfs::pagecache::resize(&object, old, offset);
+            vfs::pagecache::resize(s, &object, old, offset);
         }
         let written = vfs::pagecache::write(s, &object, offset, uio);
         let mut st = self.cell.state.lock(s);

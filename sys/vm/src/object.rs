@@ -31,10 +31,12 @@
 //! Behavior reference: sys/vm/vm_object.c (shadow chains and collapse).
 
 use alloc::boxed::Box;
+use alloc::collections::LinkedList;
 use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
+use sched::Sleepable;
 
 use radix::{Entry, RadixMap};
 use sync::PreemptLock;
@@ -201,6 +203,10 @@ impl<'a> PageBytes<'a> {
 /// whole page `pfn`, the same and valid for reads and writes for as long
 /// as the page is allocated (from the `alloc` that returned it to its
 /// `free`).
+///
+/// It frees pages on the strength of [`PageOps::unmap`]: on its return no
+/// page table or translation cache of the implementation's reaches any of
+/// the frames it was given.
 pub unsafe trait PageOps: Sync {
     /// A zeroed page, or `None` when memory is exhausted.
     fn alloc_zeroed(&self) -> Option<Pfn>;
@@ -212,6 +218,11 @@ pub unsafe trait PageOps: Sync {
     fn alloc_filled(&self, fill: &mut dyn FnMut(&mut [u8])) -> Option<Pfn>;
     /// Returns a page that no page table maps any more.
     fn free(&self, pfn: Pfn);
+    /// Removes every mapping of `cut`, pages of one object in index order
+    /// that are out of it, from every address space, and flushes: they are
+    /// to be freed, so on return no page table or translation cache may
+    /// reach them. Takes address-space map locks: the caller holds none.
+    fn unmap(&self, s: &Sleepable, cut: &[Evicted]);
     /// `2^order` consecutive zeroed pages, the first aligned to the block's
     /// size, each of which is freed alone ([`PageOps::free`]); `None` where
     /// the system has no such block (or no way to make one), and the caller
@@ -240,7 +251,8 @@ pub struct PagerError;
 
 /// Where a pager object's pages come from, and where dirty ones go.
 pub trait Pager: Send + Sync {
-    /// The object's size in pages; a page past it does not exist.
+    /// The object's size in pages; a page past it does not exist. Read
+    /// under the object's spin lock: it must not sleep or take a lock.
     fn size(&self) -> PageIndex;
     /// Writes page `index`'s contents into `page` (a whole page, zero
     /// past the end of the data). May sleep.
@@ -1017,6 +1029,8 @@ pub struct Object {
     /// Page-cache transfers and write-backs under way, which hold page
     /// frames outside the lock: reclaiming leaves the object alone.
     io: AtomicUsize,
+    /// Frames in [`Inner::orphans`].
+    orphaned: AtomicUsize,
     /// A pager object's file system still holds its reference (see
     /// [`Object::disown`]).
     owned: AtomicBool,
@@ -1136,6 +1150,12 @@ impl Drop for SparePage {
     }
 }
 
+/// A frame cut out of an object ([`Inner::orphans`]).
+struct Orphan {
+    pfn: Pfn,
+    loan: Option<Arc<()>>,
+}
+
 /// A transfer through an object's pages: its frames stay put until the
 /// guard goes.
 #[derive(Debug)]
@@ -1143,7 +1163,11 @@ pub struct IoGuard<'a>(&'a Object);
 
 impl Drop for IoGuard<'_> {
     fn drop(&mut self) {
-        self.0.io.fetch_sub(1, Ordering::SeqCst);
+        if self.0.io.fetch_sub(1, Ordering::SeqCst) == 1
+            && self.0.orphaned.load(Ordering::SeqCst) != 0
+        {
+            self.0.reap_orphans();
+        }
     }
 }
 
@@ -1152,9 +1176,10 @@ impl Drop for IoGuard<'_> {
 /// held, and either it is counted as under I/O, so none of its pages is
 /// freed, or (for one page lent for as long as a socket likes,
 /// [`Object::lend_page`], FreeBSD's wired page) that page alone is held.
-/// A page of an object others hold is kept, zeroed if cut off, until the
-/// object goes. A page written meanwhile goes out as it is when the device reads
-/// it, and is dirty again for a later write.
+/// A page cut off an object while it is lent, or while another transfer
+/// may be reading it, keeps its frame (an orphan, no longer a page of the
+/// object) at least that long ([`Inner::orphans`]). A page written meanwhile goes out as it is
+/// when the device reads it, and is dirty again for a later write.
 pub struct PageRun {
     ranges: Vec<(core::ptr::NonNull<u8>, usize)>,
     object: Arc<Object>,
@@ -1274,12 +1299,17 @@ fn held(lent: &alloc::collections::BTreeMap<PageIndex, Arc<()>>, index: PageInde
     let Some(hold) = lent.get(&index) else {
         return false;
     };
+    !loan_over(hold)
+}
+
+/// Whether nobody else holds the loan `hold`. If so, what the last holder
+/// read of the page comes before whatever follows this.
+fn loan_over(hold: &Arc<()>) -> bool {
     if Arc::strong_count(hold) > 1 {
-        return true;
+        return false;
     }
-    // What the last holder read of the page comes before its next use.
     fence(Ordering::Acquire);
-    false
+    true
 }
 
 // SAFETY: each range is part of a page the run's object holds and keeps
@@ -1652,6 +1682,13 @@ struct Inner {
     /// reclaimed, swapped out nor freed. An entry nobody else holds stays
     /// for the next loan, until its page goes.
     lent: alloc::collections::BTreeMap<PageIndex, Arc<()>>,
+    /// Frames of pages cut out of the object while something may still
+    /// have been reading them (a loan's hold with each such page): no
+    /// longer pages of it. Looked at again when the last guard of a
+    /// transfer on the object goes, and freed then if no loan holds them;
+    /// all of them go with the object. (A loan's end alone, or a run counted
+    /// in `io`, frees none by itself.)
+    orphans: LinkedList<Orphan>,
 }
 
 impl Inner {
@@ -1692,6 +1729,7 @@ impl Inner {
             swapped: alloc::collections::BTreeMap::new(),
             kept: alloc::collections::BTreeMap::new(),
             lent: alloc::collections::BTreeMap::new(),
+            orphans: LinkedList::new(),
         }
     }
 
@@ -1872,6 +1910,7 @@ impl Object {
             pager: None,
             owned: AtomicBool::new(false),
             io: AtomicUsize::new(0),
+            orphaned: AtomicUsize::new(0),
             ra_next: AtomicU64::new(0),
             ra_window: AtomicU64::new(1),
             ahead: PreemptLock::new(VecDeque::new()),
@@ -2076,6 +2115,7 @@ impl Object {
             pager: None,
             owned: AtomicBool::new(false),
             io: AtomicUsize::new(0),
+            orphaned: AtomicUsize::new(0),
             ra_next: AtomicU64::new(0),
             ra_window: AtomicU64::new(1),
             ahead: PreemptLock::new(VecDeque::new()),
@@ -2111,6 +2151,7 @@ impl Object {
             pager: Some(pager),
             owned: AtomicBool::new(true),
             io: AtomicUsize::new(0),
+            orphaned: AtomicUsize::new(0),
             ra_next: AtomicU64::new(0),
             ra_window: AtomicU64::new(1),
             ahead: PreemptLock::new(VecDeque::new()),
@@ -2979,7 +3020,12 @@ impl Object {
                 }
                 break;
             };
-            let pfn = self.insert_filled(i, new);
+            let Some(pfn) = self.insert_filled(i, new) else {
+                if first.is_none() {
+                    return Err(LookupError::PastEnd);
+                }
+                continue;
+            };
             first.get_or_insert(pfn);
         }
         first.map(Some).ok_or(LookupError::OutOfMemory)
@@ -2997,7 +3043,9 @@ impl Object {
             self.pages_ops.free(new);
             return Err(LookupError::Io);
         }
-        Ok(Some(self.insert_filled(index, new)))
+        self.insert_filled(index, new)
+            .map(Some)
+            .ok_or(LookupError::PastEnd)
     }
 
     /// Fills the `run` pages from `index` on with one transfer into fresh
@@ -3040,8 +3088,9 @@ impl Object {
         let mut first = None;
         let committed = fill.commit(&mut || {
             for (i, &new) in (index..).zip(&pfns) {
-                let pfn = self.insert_filled(i, new);
-                first.get_or_insert(pfn);
+                if let Some(pfn) = self.insert_filled(i, new) {
+                    first.get_or_insert(pfn);
+                }
             }
         });
         if !committed {
@@ -3137,20 +3186,27 @@ impl Object {
     }
 
     /// Inserts a page just filled at `index`, unless a racing fill got
-    /// there first (then that page wins and this one is freed).
-    fn insert_filled(&self, index: PageIndex, new: Pfn) -> Pfn {
+    /// there first (then that page wins and this one is freed). `None`,
+    /// the page freed, if the pager's data ends before it by now: a
+    /// truncate overtook the read.
+    fn insert_filled(&self, index: PageIndex, new: Pfn) -> Option<Pfn> {
         let mut inner = self.inner.lock();
+        if self.pager.as_ref().is_some_and(|p| index >= p.size()) {
+            drop(inner);
+            self.pages_ops.free(new);
+            return None;
+        }
         // The look and the insert under one hold of the lock.
         match inner.pages.entry(index) {
             Entry::Occupied(held) => {
                 let pfn = held.get().pfn;
                 drop(inner);
                 self.pages_ops.free(new);
-                pfn
+                Some(pfn)
             }
             Entry::Vacant(slot) => {
                 slot.insert(Page::new(new));
-                new
+                Some(new)
             }
         }
     }
@@ -3202,7 +3258,9 @@ impl Object {
     }
 
     /// [`Self::get_or_insert`] for a page the caller just found missing
-    /// here: no first look.
+    /// here: no first look. `None` too past the object's end
+    /// ([`Self::limit`]), looked at under the lock a truncate takes its
+    /// pages out under.
     pub fn insert_new(&self, index: PageIndex, below: Option<Pfn>) -> Option<Pfn> {
         let new = match below {
             Some(from) => self.pages_ops.alloc_copy(from)?,
@@ -3214,6 +3272,11 @@ impl Object {
             self.pages_ops.uncache(new);
         }
         let mut inner = self.inner.lock();
+        if index >= self.limit() {
+            drop(inner);
+            self.pages_ops.free(new);
+            return None;
+        }
         // The look and the insert under one hold of the lock.
         match inner.pages.entry(index) {
             Entry::Occupied(held) => {
@@ -3318,9 +3381,15 @@ impl Object {
     /// have removed every mapping of the range first, or a freed frame is
     /// reused under its mapping.
     pub fn free_range(&self, start: PageIndex, end: PageIndex) {
+        self.try_free_range(start, end);
+    }
+
+    /// [`Self::free_range`], saying whether it did: not while a transfer
+    /// is under way.
+    fn try_free_range(&self, start: PageIndex, end: PageIndex) -> bool {
         // Pages lent to a transfer stay; they go with the object.
         if self.io.load(Ordering::SeqCst) != 0 {
-            return;
+            return false;
         }
         self.drop_swapped(start, end);
         let mut inner = self.inner.lock();
@@ -3329,7 +3398,7 @@ impl Object {
         // lock, so one that began since the test above is seen here, and a
         // later one finds the pages gone.
         if self.io.load(Ordering::SeqCst) != 0 {
-            return;
+            return false;
         }
         let tail = inner.pages.split_off(&start);
         let mut keep = tail;
@@ -3366,6 +3435,7 @@ impl Object {
         for page in doomed.into_values() {
             self.pages_ops.free(page.pfn);
         }
+        true
     }
 
     /// Page `index` of this object, read from its pager if need be (may
@@ -3903,9 +3973,17 @@ impl Object {
         loop {
             let pfn = match self.page_or_fill(index, true) {
                 Ok(Some(pfn)) => pfn,
-                Ok(None) | Err(LookupError::PastEnd) => self
-                    .get_or_insert(index, None)
-                    .ok_or(LookupError::OutOfMemory)?,
+                // Cut short meanwhile: the caller reads it the usual way,
+                // which stops at the end.
+                Err(LookupError::PastEnd) if self.pager.is_some() => return Ok(None),
+                Ok(None) | Err(LookupError::PastEnd) => {
+                    self.get_or_insert(index, None)
+                        .ok_or(if index >= self.limit() {
+                            LookupError::PastEnd
+                        } else {
+                            LookupError::OutOfMemory
+                        })?
+                }
                 Err(e) => return Err(e),
             };
             let Some(p) = self.pages_ops.page_ptr(pfn) else {
@@ -3935,58 +4013,15 @@ impl Object {
         self.inner.lock().redirty(start, end);
     }
 
-    /// Zeroes every page held from `from` on, in batches, without
-    /// allocating: there may be more of them than a list has room for.
-    fn zero_from(&self, mut from: PageIndex) {
-        // Holds the pages in place while their numbers are out of the lock.
-        let _io = self.io();
-        loop {
-            let mut batch = [Pfn(0); DROP_BATCH];
-            let mut n = 0;
-            let mut next = None;
-            for (i, p) in self.inner.lock().pages.range(from..).take(DROP_BATCH) {
-                batch[n] = p.pfn;
-                n += 1;
-                next = i.checked_add(1);
-            }
-            for &pfn in &batch[..n] {
-                self.pages_ops.access(pfn, &mut |page| page.fill(0));
-            }
-            match next {
-                Some(i) if n == DROP_BATCH => from = i,
-                _ => break,
-            }
-        }
-    }
-
-    /// Cuts the object to `pages` pages: those past it go, if nothing but
-    /// the caller holds the object (no mapping can still reach them, since
-    /// every map entry and shadow holds a reference). Otherwise they stay,
-    /// zeroed, until the object goes (no page table is searched for them
-    /// here): what was cut off never reads back if the file grows again.
-    pub fn truncate(self: &Arc<Self>, pages: PageIndex) {
+    /// Cuts the object to `pages` pages: those past it go
+    /// (`vm_object_page_remove`), out of every mapping first if the object
+    /// is mapped.
+    pub fn truncate(self: &Arc<Self>, s: &Sleepable, pages: PageIndex) {
         let mut inner = self.inner.lock();
-        if Arc::strong_count(self) > 1 {
-            // Kept for whoever still holds the object, but zeroed: should
-            // the file grow again, they must read as zeros, not as what
-            // was cut off.
-            // Rewritten in place: no longer synced for execution. Past the
-            // end there is nothing to write back: clean, and no mapping's
-            // write keeps one dirty.
-            let mut cleaned = 0;
-            for (_, p) in inner.pages.range_mut(pages..) {
-                p.synced = false;
-                cleaned += usize::from(p.dirty);
-                p.dirty = false;
-                p.mapped_writable = false;
-            }
-            inner.cleaned(cleaned);
-            // What went to the swap device past the end reads as zeros again.
+        // A transfer needs no reference of its own to be reading a page.
+        if Arc::strong_count(self) > 1 || self.io.load(Ordering::SeqCst) != 0 {
             drop(inner);
-            let _io = self.io();
-            self.wait_paging(pages, PageIndex::MAX);
-            self.drop_swapped(pages, PageIndex::MAX);
-            self.zero_from(pages);
+            self.cut(s, pages, PageIndex::MAX);
             return;
         }
         let doomed = inner.pages.split_off(&pages);
@@ -4004,33 +4039,125 @@ impl Object {
         }
     }
 
-    /// Gives up pages `[start, end)` (`vm_object_page_remove`): freed if
-    /// nothing but its owner holds the object, else zeroed in place, as
-    /// [`truncate`](Self::truncate) does, for the mappings that may still
-    /// reach them.
-    pub fn deallocate(self: &Arc<Self>, start: PageIndex, end: PageIndex) {
-        if Arc::strong_count(self) == 1 {
-            self.free_range(start, end);
-            return;
+    /// Gives up pages `[start, end)` (`vm_object_page_remove`), as
+    /// [`truncate`](Self::truncate) does those past the end: they read as
+    /// zeros from now.
+    pub fn deallocate(self: &Arc<Self>, s: &Sleepable, start: PageIndex, end: PageIndex) {
+        // A transfer may begin between any two looks.
+        if Arc::strong_count(self) != 1 || !self.try_free_range(start, end) {
+            self.cut(s, start, end);
         }
-        // Held until the pages are zeroed: the page daemon takes none.
+    }
+
+    /// Takes pages `[start, end)` out of an object others hold, removes
+    /// every mapping of them ([`PageOps::unmap`]) and frees them, a batch
+    /// at a time: there may be more of them than a list has room for. One
+    /// pass in index order: a page a fault puts back behind it stays (past
+    /// a new end none can be put). A page lent to a transfer, or taken out
+    /// while another transfer is under way, becomes an orphan. Takes the
+    /// locks of the maps that hold the object: call with none of them held.
+    fn cut(self: &Arc<Self>, s: &Sleepable, start: PageIndex, end: PageIndex) {
+        // Held to the end: the page daemon takes none.
         let _io = self.io();
         self.wait_paging(start, end);
         self.drop_swapped(start, end);
-        let kept: Vec<Pfn> = self
-            .inner
-            .lock()
-            .pages
-            .range_mut(start..end)
-            .map(|(_, p)| {
-                // Rewritten in place: no longer synced for execution.
-                p.synced = false;
-                p.pfn
-            })
-            .collect();
-        for pfn in kept {
-            self.pages_ops.access(pfn, &mut |p| p.fill(0));
+        let mut out: Vec<Evicted> = Vec::with_capacity(DROP_BATCH);
+        let mut loans: [Option<Arc<()>>; DROP_BATCH] = [const { None }; DROP_BATCH];
+        let mut stays = [false; DROP_BATCH];
+        let mut from = start;
+        while from < end {
+            {
+                let mut inner = self.inner.lock();
+                // Looked at under the lock: a transfer takes its guard
+                // before it looks its pages up under it.
+                let busy = self.io.load(Ordering::SeqCst) > 1;
+                let mut at = [0; DROP_BATCH];
+                let mut n = 0;
+                for (i, _) in inner.pages.range(from..end).take(DROP_BATCH) {
+                    at[n] = i;
+                    n += 1;
+                }
+                let mut dirty = 0;
+                for &index in &at[..n] {
+                    let Some(page) = inner.pages.remove(&index) else {
+                        continue;
+                    };
+                    let k = out.len();
+                    // Its loan goes with it, not to a later page there.
+                    loans[k] = inner.lent.remove(&index).filter(|hold| !loan_over(hold));
+                    stays[k] = busy || loans[k].is_some();
+                    dirty += usize::from(page.dirty);
+                    out.push(Evicted {
+                        object: Arc::clone(self),
+                        index,
+                        pfn: page.pfn,
+                    });
+                }
+                if dirty != 0 {
+                    inner.cleaned(dirty);
+                }
+            }
+            let Some(last) = out.last() else {
+                break;
+            };
+            from = last.index.saturating_add(1);
+            // Mapped, or no longer: a mapping made from here on finds the
+            // pages gone.
+            if self.is_mapped() {
+                self.pages_ops.unmap(s, &out);
+            }
+            let mut kept = LinkedList::new();
+            let mut n = 0;
+            for (k, page) in out.drain(..).enumerate() {
+                if stays[k] {
+                    kept.push_back(Orphan {
+                        pfn: page.pfn,
+                        loan: loans[k].take(),
+                    });
+                    n += 1;
+                } else {
+                    page.free();
+                }
+            }
+            self.keep_orphans(kept, n);
         }
+        // One the page daemon finished writing out meanwhile.
+        self.drop_swapped(start, end);
+    }
+
+    /// Adds `n` orphans, made outside the lock (joining lists allocates
+    /// nothing).
+    fn keep_orphans(&self, mut orphans: LinkedList<Orphan>, n: usize) {
+        if n == 0 {
+            return;
+        }
+        let mut inner = self.inner.lock();
+        inner.orphans.append(&mut orphans);
+        self.orphaned.fetch_add(n, Ordering::SeqCst);
+    }
+
+    /// Frees the orphans no loan holds, if no transfer is under way.
+    fn reap_orphans(&self) {
+        let list = {
+            let mut inner = self.inner.lock();
+            if self.io.load(Ordering::SeqCst) != 0 {
+                return;
+            }
+            core::mem::take(&mut inner.orphans)
+        };
+        let mut held = LinkedList::new();
+        let (mut kept, mut gone) = (0, 0);
+        for orphan in list {
+            if orphan.loan.as_ref().is_some_and(|l| !loan_over(l)) {
+                held.push_back(orphan);
+                kept += 1;
+            } else {
+                self.pages_ops.free(orphan.pfn);
+                gone += 1;
+            }
+        }
+        self.orphaned.fetch_sub(kept + gone, Ordering::SeqCst);
+        self.keep_orphans(held, kept);
     }
 
     /// Pages this object holds itself.
@@ -4164,6 +4291,9 @@ impl Drop for Object {
         dirty_sub(inner.dirty_n);
         for page in core::mem::take(&mut inner.pages).into_values() {
             self.pages_ops.free(page.pfn);
+        }
+        for orphan in core::mem::take(&mut inner.orphans) {
+            self.pages_ops.free(orphan.pfn);
         }
         if let Some(swap) = swap_space() {
             for out in core::mem::take(&mut inner.swapped).into_values() {

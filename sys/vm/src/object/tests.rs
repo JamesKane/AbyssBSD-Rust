@@ -24,7 +24,6 @@ static ALLOCATOR: Watched = Watched;
 /// (nothing here reads through the pointer).
 struct Frames {
     next: AtomicU64,
-    accesses: AtomicU64,
     fixed: bool,
 }
 
@@ -32,14 +31,8 @@ impl Frames {
     fn leak(fixed: bool) -> &'static Self {
         Box::leak(Box::new(Self {
             next: AtomicU64::new(1),
-            accesses: AtomicU64::new(0),
             fixed,
         }))
-    }
-
-    /// How many times a page's bytes were reached.
-    fn accessed(&self) -> u64 {
-        self.accesses.load(Ordering::Relaxed)
     }
 
     fn take(&self) -> Option<Pfn> {
@@ -51,6 +44,8 @@ impl Frames {
 // a page's: the tests that set it only count and compare what is lent,
 // and none reads or writes through it.
 unsafe impl PageOps for Frames {
+    fn unmap(&self, _s: &sched::Sleepable, _cut: &[crate::object::Evicted]) {}
+
     fn alloc_zeroed(&self) -> Option<Pfn> {
         self.take()
     }
@@ -66,7 +61,6 @@ unsafe impl PageOps for Frames {
     fn free(&self, _pfn: Pfn) {}
 
     fn access(&self, _pfn: Pfn, f: &mut dyn FnMut(crate::object::PageBytes<'_>)) {
-        self.accesses.fetch_add(1, Ordering::Relaxed);
         f(crate::object::PageBytes::over(&mut [0; 4096]));
     }
 
@@ -197,6 +191,11 @@ fn dirty(
     o
 }
 
+fn sleeper() -> sched::Sleepable {
+    // SAFETY: a host test thread may sleep.
+    unsafe { sched::Sleepable::assume() }
+}
+
 /// Most a write-back of many pages may ask for at once. A list of all of
 /// them would be 1.6 MB.
 const MOST: usize = 64 * 1024;
@@ -283,18 +282,17 @@ fn sync_without_room_for_a_copy_writes_page_by_page() {
     assert!(w.times.values().all(|&n| n == 1));
 }
 
-/// Cutting an object something else holds zeroes the pages past the cut,
-/// however many, with no list of them.
+/// Cutting an object something else holds gives back the pages past the
+/// cut, however many, a batch at a time.
 #[test]
 fn truncating_a_held_object_makes_no_large_request() {
     let pager = Recorder::new(256, 1, None);
     let frames = Frames::leak(false);
     let o = dirty(frames, &pager, 0, MANY);
     let held = Arc::clone(&o);
-    let before = frames.accessed();
-    let largest = watch(|| o.truncate(100));
+    let largest = watch(|| o.truncate(&sleeper(), 100));
     assert!(largest <= MOST, "asked for {largest} bytes");
-    assert_eq!(frames.accessed() - before, MANY - 100);
+    assert_eq!(held.resident(), 100);
     assert_eq!(held.dirty_pages(), 100);
 }
 
@@ -466,6 +464,8 @@ impl Memory {
 // SAFETY: `page_ptr` lends the address of the page's box, which stays
 // where it is until the page is freed.
 unsafe impl PageOps for Memory {
+    fn unmap(&self, _s: &sched::Sleepable, _cut: &[crate::object::Evicted]) {}
+
     fn alloc_zeroed(&self) -> Option<Pfn> {
         self.make(|_| {})
     }
@@ -610,7 +610,7 @@ fn anonymous_pages_swap_out_and_come_back() {
         p.write(&[7]);
     });
     // Cutting the object gives the slots of what went past back.
-    o.truncate(1);
+    o.truncate(&sleeper(), 1);
     assert_eq!(mem.swap.lock().unwrap().0.len(), 1, "page 0 is still out");
     drop(o);
     assert_eq!(mem.swap.lock().unwrap().0.len(), 0);
@@ -726,7 +726,7 @@ fn a_page_read_back_holds_its_slot_until_written() {
     assert_eq!((o.resident(), slots().len()), (4, 0));
     assert_eq!(swap_out(mem, &o), 4);
     o.fill_for_fault(0).unwrap();
-    o.truncate(2);
+    o.truncate(&sleeper(), 2);
     assert_eq!(slots().len(), 2);
     drop(o);
     assert_eq!(slots().len(), 0);
