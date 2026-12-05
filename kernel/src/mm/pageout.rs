@@ -162,7 +162,8 @@ fn daemon(s: &Sleepable) {
         if t.paging_needed(free_count()) {
             // Reservations' unused frames go back before any page is
             // looked for (`vm_reserv_reclaim_inactive`).
-            let broke = vm::object::reserv::reclaim(t.shortage(free_count()));
+            let broke =
+                vm::object::reserv::reclaim(&super::space::KernelPages, t.shortage(free_count()));
             if broke > 0 {
                 DFREE.fetch_add(broke, Ordering::Relaxed);
                 WORKED.fetch_add(broke, Ordering::Relaxed);

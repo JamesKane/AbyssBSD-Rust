@@ -31,6 +31,7 @@ use bootproto::{BootInfo, MemoryKind, MemoryRegion};
 use hal::MAX_CPUS;
 use pt::{Attrs, Frame, PageTable};
 use sync::SpinLock;
+use vm::object::reserv;
 use vm::pageout::{AllocClass, Thresholds};
 use vm::phys::{self, DomainId, PageMagazine, PhysAllocator, Segment, VmPage};
 use vm::vmem::{Vmem, VmemError};
@@ -360,6 +361,13 @@ pub(crate) fn free_single_pages_run(pa: PhysAddr, count: u64) {
 /// Returns a block from [`alloc_pages`]. A bad free is a kernel bug.
 pub(crate) fn free_pages(pa: PhysAddr, order: Order) {
     let pfn = Pfn::containing(pa);
+    // An object's page in a reservation goes back to it (`KernelPages::free`),
+    // never straight here.
+    #[cfg(feature = "ktest")]
+    assert!(
+        !reservation_table().is_some_and(|t| t.covers(pfn)),
+        "{pfn:?} freed past its reservation"
+    );
     if order == Order::ZERO && !hal::interrupt::active() {
         let cached = with_page_cache(|m| {
             if m.push(pfn).is_ok() {
@@ -480,11 +488,19 @@ pub(crate) mod mapped {
     }
 }
 
-/// How many free blocks of each order the objects' zone has, for a test's
-/// failure message.
+/// How many reservations' worth of memory is free in blocks large enough
+/// for one, in the objects' zone.
 #[cfg(feature = "ktest")]
-pub(crate) fn zone_blocks() -> Option<impl core::fmt::Debug> {
-    PHYS.lock().as_ref().map(|a| a.free_blocks(USER_ZONE))
+pub(crate) fn free_blocks_of_a_reservation() -> u64 {
+    PHYS.lock().as_ref().map_or(0, |a| {
+        let order = reserv::ORDER as usize;
+        a.free_blocks(USER_ZONE)
+            .iter()
+            .enumerate()
+            .skip(order)
+            .map(|(o, n)| n << (o - order))
+            .sum()
+    })
 }
 
 /// Frame counts from the buddy allocator; cached pages count as free.
@@ -786,17 +802,42 @@ fn init_phys(map: &[MemoryRegion]) {
     *PHYS.lock() = Some(alloc);
 }
 
-/// Turns on reservations (`vm_reserv.c`) if the loader or command line asks,
-/// by the name of FreeBSD's tunable for large user mappings. Off until those
-/// are made: until then they cost memory and win nothing.
+/// The places for the objects' reservations, one for each 2 MiB of RAM, if
+/// they are to be made.
+static RESERVATIONS: core::sync::atomic::AtomicPtr<reserv::Table> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// The table [`reservations_from_env`] made.
+pub(crate) fn reservation_table() -> Option<&'static reserv::Table> {
+    // SAFETY: null, or the table `reservations_from_env` leaked, stored once
+    // and never freed.
+    unsafe { RESERVATIONS.load(Ordering::Acquire).as_ref() }
+}
+
+/// Turns reservations (`vm_reserv.c`) on if the loader or command line asks,
+/// by the name of FreeBSD's tunable for large user mappings, and makes their
+/// table; a test kernel makes it in any case. Off unless asked for until
+/// large mappings are made: until then they cost memory and win nothing.
 pub(crate) fn reservations_from_env() {
     let name: &[u8] = if cfg!(target_arch = "x86_64") {
         b"vm.pmap.pg_ps_enabled"
     } else {
         b"vm.pmap.superpages_enabled"
     };
-    if crate::kenv::get(name).is_some_and(|v| v == b"1") {
-        vm::object::reserv::set_enabled(true);
+    let on = crate::kenv::get(name).is_some_and(|v| v == b"1");
+    if !on && !cfg!(feature = "ktest") {
+        return;
+    }
+    // Taken first: making the table allocates.
+    let ranges: alloc::vec::Vec<_> = PHYS.lock().as_ref().map_or_else(Default::default, |a| {
+        let mut all = alloc::vec::Vec::with_capacity(64);
+        all.extend(a.segments().map(|s| s.start..s.end).take(64));
+        all
+    });
+    let table = alloc::boxed::Box::new(reserv::Table::new(ranges));
+    RESERVATIONS.store(alloc::boxed::Box::into_raw(table), Ordering::Release);
+    if on {
+        reserv::set_enabled(true);
         kprintln!("vm: reservations on");
     }
 }

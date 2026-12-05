@@ -6015,27 +6015,15 @@ mod user_memory {
         /// is claimed whatever the block held; reclaiming takes back only
         /// what no fault has claimed; and nothing is lost.
         fn user_memory_comes_from_reservations() {
+            use crate::mm::space::KernelPages;
             use vm::object::reserv;
             const BLOCK: u64 = reserv::PAGES * PAGE;
             let s = cx();
             let before = settled_free_pages(&s);
-            // Single pages in the CPUs' caches may lie in every 2 MiB that
-            // is otherwise free: back to the buddy allocator, to merge.
-            let drain: Vec<_> = (0..u32::try_from(sched::online_cpus()).unwrap())
-                .map(|cpu| {
-                    sched::Builder::new("drain")
-                        .bind(hal::CpuId(cpu))
-                        .spawn(|_| crate::mm::drain_page_cache())
-                        .unwrap()
-                })
-                .collect();
-            for d in drain {
-                d.join(&s);
-            }
-            sched::reap_zombies();
             let was = reserv::enabled();
             reserv::set_enabled(true);
-            let made = reserv::made();
+            let table = crate::mm::reservation_table().unwrap();
+            let made = table.stats().made;
             let space = AddressSpace::new().unwrap();
             enter(&space);
             let at = VirtAddr::new(HINT.get().next_multiple_of(BLOCK));
@@ -6046,12 +6034,7 @@ mod user_memory {
             for page in [7u64, 0, 511, 8] {
                 UserPtr::<u64>::new(a + page * PAGE).write(&(page + 1)).unwrap();
             }
-            assert!(
-                reserv::made() > made,
-                "no reservation made: {} free in the zone, blocks {:?}",
-                crate::mm::free_count(),
-                crate::mm::zone_blocks(),
-            );
+            assert!(table.stats().made > made, "no reservation made");
             let first = pa(a);
             assert_eq!(first % BLOCK, 0);
             for page in [7u64, 511, 8] {
@@ -6062,7 +6045,7 @@ mod user_memory {
             assert_eq!(pa(a + 9 * PAGE), first + 9 * PAGE);
             // The unused frames go back; what was claimed stays, and the
             // range takes ordinary pages from then on.
-            assert!(reserv::reclaim(u64::MAX) >= reserv::PAGES - 5);
+            assert!(reserv::reclaim(&KernelPages, u64::MAX) >= reserv::PAGES - 5);
             assert_eq!(read_u64(a + 7 * PAGE), Ok(8));
             assert_eq!(read_u64(a + 511 * PAGE), Ok(512));
             UserPtr::<u64>::new(a + 100 * PAGE).write(&101).unwrap();
@@ -6079,6 +6062,15 @@ mod user_memory {
                 space.unmap(&s, two.clone()).unwrap();
                 space.map_anonymous(&s, None, two.start, 2 * BLOCK, Prot::RW).unwrap();
             }
+            // A block all of whose pages are freed goes back whole, at once:
+            // nothing of it waits in a CPU's cache.
+            let freed = table.stats().freed;
+            let whole = || crate::mm::free_blocks_of_a_reservation();
+            UserPtr::<u64>::new(a + 2 * BLOCK + 3 * PAGE).write(&3).unwrap();
+            let held = whole();
+            space.unmap(&s, two.clone()).unwrap();
+            assert!(table.stats().freed > freed, "the block was not freed");
+            assert!(whole() > held, "{held} blocks held, {} after", whole());
             // Another block, unmapped whole: its reservation goes with it.
             UserPtr::<u64>::new(a + BLOCK + 5 * PAGE).write(&5).unwrap();
             space.unmap(&s, VirtAddr::new(a + BLOCK)..VirtAddr::new(a + 2 * BLOCK)).unwrap();

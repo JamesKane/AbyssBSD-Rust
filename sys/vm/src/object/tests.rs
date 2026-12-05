@@ -439,6 +439,8 @@ struct Memory {
     reserved: Mutex<std::collections::BTreeSet<u64>>,
     /// Hands out blocks for reservations.
     blocks: std::sync::atomic::AtomicBool,
+    table: std::sync::OnceLock<reserv::Table>,
+    spare: Mutex<std::vec::Vec<u64>>,
 }
 
 impl Memory {
@@ -450,6 +452,8 @@ impl Memory {
             reads: Mutex::default(),
             reserved: Mutex::default(),
             blocks: std::sync::atomic::AtomicBool::new(false),
+            table: std::sync::OnceLock::new(),
+            spare: Mutex::default(),
         }))
     }
 
@@ -489,12 +493,19 @@ unsafe impl PageOps for Memory {
         self.make(|p| fill(p))
     }
 
+    fn reservations(&self) -> Option<&reserv::Table> {
+        self.table.get()
+    }
+
     fn reserve_block(&self) -> Option<Pfn> {
         if !self.blocks.load(Ordering::Relaxed) {
             return None;
         }
-        // Numbers apart from `make`'s, aligned as a block's frames are.
-        let n = self.next.fetch_add(1, Ordering::Relaxed) * super::reserv::PAGES + (1 << 40);
+        // The last block given back whole first, as a buddy allocator may;
+        // else numbers apart from `make`'s, aligned as a block's frames are.
+        let n = self.spare.lock().unwrap().pop().unwrap_or_else(|| {
+            self.next.fetch_add(1, Ordering::Relaxed) * super::reserv::PAGES + (1 << 40)
+        });
         self.reserved
             .lock()
             .unwrap()
@@ -523,10 +534,23 @@ unsafe impl PageOps for Memory {
         for n in first.0..first.0 + count {
             assert!(reserved.remove(&n), "released twice");
         }
+        if count == reserv::PAGES {
+            self.spare.lock().unwrap().push(first.0);
+        }
     }
 
     fn free(&self, pfn: Pfn) {
         assert!(self.pages.lock().unwrap().remove(&pfn.0).is_some());
+        // SAFETY: a page being freed, just taken out of the pages.
+        match self.table.get().map(|t| unsafe { t.unclaim(pfn) }) {
+            None | Some(reserv::Unclaimed::Ordinary) => {}
+            Some(reserv::Unclaimed::Kept) => assert!(self.reserved.lock().unwrap().insert(pfn.0)),
+            Some(reserv::Unclaimed::Emptied(first)) => {
+                assert!(self.reserved.lock().unwrap().insert(pfn.0));
+                // SAFETY: the reservation is forgotten with none claimed.
+                unsafe { self.release_reserved(first, reserv::PAGES) };
+            }
+        }
     }
 
     fn access(&self, pfn: Pfn, f: &mut dyn FnMut(crate::object::PageBytes<'_>)) {
@@ -908,17 +932,21 @@ fn a_lent_page_alone_is_held() {
     assert!(o.page_here(3).is_none());
 }
 
-/// A memory that hands out blocks, reservations on, and one such test at a
-/// time: they are global, and [`reserv::reclaim`] takes from any object.
-fn reserving() -> (&'static Memory, std::sync::MutexGuard<'static, ()>) {
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let guard = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+/// Where [`Memory`]'s blocks are numbered from.
+const BLOCKS: u64 = 1 << 40;
+
+/// A memory that hands out blocks, reservations on (for the whole process:
+/// no other memory here hands out blocks).
+fn reserving() -> &'static Memory {
     reserv::set_enabled(true);
     let mem = Memory::leak();
     mem.blocks.store(true, Ordering::Relaxed);
-    (mem, guard)
+    mem.table
+        .set(reserv::Table::new([
+            Pfn(BLOCKS)..Pfn(BLOCKS + 64 * reserv::PAGES)
+        ]))
+        .unwrap();
+    mem
 }
 
 /// A fault on page `index` of `o`, mapped so that index 0 is at `zero`, in an
@@ -934,7 +962,7 @@ const BLOCK: u64 = reserv::PAGES * 4096;
 
 #[test]
 fn a_block_of_memory_serves_a_block_of_addresses() {
-    let (mem, _one) = reserving();
+    let mem = reserving();
     let o = Object::process_anonymous(mem);
     // An entry that starts 3 pages short of a 2 MiB boundary: the colour is
     // taken from the addresses, so the blocks are at indices 3, 515, ...
@@ -958,24 +986,24 @@ fn a_block_of_memory_serves_a_block_of_addresses() {
 
 #[test]
 fn reclaiming_takes_only_unused_frames() {
-    let (mem, _one) = reserving();
+    let mem = reserving();
     let o = Object::process_anonymous(mem);
     let a = fault_at(&o, BLOCK, 1024, 5, None);
-    let made = reserv::made();
-    assert!(made > 0);
-    assert!(reserv::reclaim(u64::MAX) >= 511);
+    assert_eq!(mem.table.get().unwrap().stats().made, 1);
+    assert_eq!(reserv::reclaim(mem, u64::MAX), 511);
     assert_eq!((mem.live(), mem.reserved()), (1, 0));
     assert_eq!(o.page_here(5), Some(a));
     // Pages are there: no second reservation over them.
-    assert!(fault_at(&o, BLOCK, 1024, 6, None).0 < 1 << 40);
+    assert!(fault_at(&o, BLOCK, 1024, 6, None).0 < BLOCKS);
     assert_eq!(mem.reserved(), 0);
     drop(o);
     assert_eq!(mem.live(), 0);
 }
 
 #[test]
-fn a_block_given_back_or_used_up_is_forgotten() {
-    let (mem, _one) = reserving();
+fn a_freed_page_goes_back_to_its_block_and_an_empty_block_goes_whole() {
+    let mem = reserving();
+    let table = mem.table.get().unwrap();
     let o = Object::process_anonymous(mem);
     let first = fault_at(&o, BLOCK, 1536, 0, None);
     for i in 1..512 {
@@ -984,25 +1012,43 @@ fn a_block_given_back_or_used_up_is_forgotten() {
     assert_eq!((mem.live(), mem.reserved()), (512, 0));
     fault_at(&o, BLOCK, 1536, 700, None);
     fault_at(&o, BLOCK, 1536, 1100, None);
-    assert_eq!(mem.reserved(), 1022);
-    // Part of one block, the whole of the next: only the second goes.
+    assert_eq!((mem.live(), mem.reserved()), (514, 1022));
+    // A page freed from a full block, and the same again: the same frame.
+    o.free_range(7, 8);
+    assert_eq!((mem.live(), mem.reserved()), (513, 1023));
+    assert_eq!(fault_at(&o, BLOCK, 1536, 7, None).0, first.0 + 7);
+    // Part of one block, the whole of the next: both are empty then.
     o.free_range(600, 1536);
-    assert_eq!((mem.live(), mem.reserved()), (512, 511));
-    // A frame claimed and then freed is never the reservation's again.
-    assert!(fault_at(&o, BLOCK, 1536, 700, None).0 < 1 << 40);
-    assert_eq!(mem.reserved(), 511);
-    // The block still serves the frames not claimed.
-    assert!(fault_at(&o, BLOCK, 1536, 601, None).0 >= 1 << 40);
-    assert_eq!((mem.live(), mem.reserved()), (514, 510));
-    o.free_range(512, 1024);
     assert_eq!((mem.live(), mem.reserved()), (512, 0));
+    assert_eq!(table.stats().freed, 2);
+    // A new block serves the range again.
+    assert!(fault_at(&o, BLOCK, 1536, 700, None).0 >= BLOCKS);
+    assert_eq!(mem.reserved(), 511);
     drop(o);
+    assert_eq!((mem.live(), mem.reserved()), (0, 0));
+    assert_eq!(table.stats().freed, 4);
+    assert_eq!(table.stats().broken, 0);
+}
+
+#[test]
+fn an_object_that_goes_breaks_what_its_pages_left() {
+    let mem = reserving();
+    let table = mem.table.get().unwrap();
+    // A page that moves into the shadow above, as a collapse does it.
+    let below = Object::process_anonymous(mem);
+    let a = fault_at(&below, BLOCK, 512, 9, None);
+    let top = Object::shadow(below, 0);
+    top.collapse();
+    assert_eq!(top.page_here(9), Some(a), "moved");
+    assert_eq!(table.stats().broken, 1);
+    assert_eq!((mem.live(), mem.reserved()), (1, 0));
+    drop(top);
     assert_eq!((mem.live(), mem.reserved()), (0, 0));
 }
 
 #[test]
 fn a_shadow_copies_into_its_own_block() {
-    let (mem, _one) = reserving();
+    let mem = reserving();
     let below = Object::process_anonymous(mem);
     let from = fault_at(&below, BLOCK, 512, 9, None);
     below.access(from, &mut |p| p.fill(0x5a));
@@ -1016,5 +1062,42 @@ fn a_shadow_copies_into_its_own_block() {
     assert_eq!(mem.reserved(), 1022);
     drop(top);
     drop(below);
+    assert_eq!((mem.live(), mem.reserved()), (0, 0));
+}
+
+#[test]
+fn a_block_that_comes_back_serves_one_range_only() {
+    let mem = reserving();
+    let table = mem.table.get().unwrap();
+    let o = Object::process_anonymous(mem);
+    let first = fault_at(&o, BLOCK, 1024, 0, None);
+    o.free_range(0, 1);
+    assert_eq!(table.stats().freed, 1);
+    // The same block, now for the second range: the first's old note of it
+    // claims nothing there.
+    assert_eq!(fault_at(&o, BLOCK, 1024, 512, None), first);
+    let other = fault_at(&o, BLOCK, 1024, 3, None);
+    assert_ne!(other.0 / reserv::PAGES, first.0 / reserv::PAGES);
+    assert_eq!(fault_at(&o, BLOCK, 1024, 515, None).0, first.0 + 3);
+    drop(o);
+    assert_eq!((mem.live(), mem.reserved()), (0, 0));
+}
+
+#[test]
+fn reclaiming_passes_full_reservations_by() {
+    let mem = reserving();
+    let table = mem.table.get().unwrap();
+    let o = Object::process_anonymous(mem);
+    for i in 0..512 {
+        fault_at(&o, BLOCK, 1024, i, None);
+    }
+    fault_at(&o, BLOCK, 1024, 700, None);
+    assert_eq!(reserv::reclaim(mem, 1), 511);
+    assert_eq!(table.stats().reclaimed, 1, "the full one stays");
+    assert_eq!(reserv::reclaim(mem, 1), 0);
+    // A page freed from it makes it one to take from again.
+    o.free_range(5, 6);
+    assert_eq!(reserv::reclaim(mem, 1), 1);
+    drop(o);
     assert_eq!((mem.live(), mem.reserved()), (0, 0));
 }

@@ -223,15 +223,22 @@ pub unsafe trait PageOps: Sync {
     fn reserve_block(&self) -> Option<Pfn> {
         None
     }
+    /// Where the reservations of the blocks it hands out are kept: the same
+    /// table each time, and this memory's alone. [`Self::free`] gives each
+    /// page to [`reserv::Table::unclaim`] first, and does as that says.
+    fn reservations(&self) -> Option<&reserv::Table> {
+        None
+    }
     /// Makes the unused reserved frame `pfn` a page, one [`Self::free`]
     /// takes: all of it zeroed, or a copy of all of `from`. Its
     /// [`Self::page_ptr`] holds from here.
     ///
     /// # Safety
     ///
-    /// `pfn` is a frame of a block [`Self::reserve_block`] returned,
-    /// neither claimed nor released since, and no one else knows of it;
-    /// `from`, if any, is a live page.
+    /// `pfn` is a frame of a block [`Self::reserve_block`] returned, unused:
+    /// not released, and not claimed, or freed since it was and taken back
+    /// ([`reserv::Table::unclaim`]); no one else knows of it. `from`, if
+    /// any, is a live page.
     unsafe fn claim(&self, _pfn: Pfn, _from: Option<Pfn>) {
         unreachable!("a frame claimed that no block handed out");
     }
@@ -239,8 +246,8 @@ pub unsafe trait PageOps: Sync {
     ///
     /// # Safety
     ///
-    /// As [`Self::claim`]'s of each of them: a frame is released once, and
-    /// never claimed after.
+    /// As [`Self::claim`]'s of each of them: unused frames, released once,
+    /// and neither claimed nor released again.
     unsafe fn release_reserved(&self, _first: Pfn, _count: u64) {
         unreachable!("a frame released that no block handed out");
     }
@@ -1102,6 +1109,8 @@ pub struct Object {
     /// The colour for reservations (`pg_color`; see [`reserv`]): which
     /// indices start a block, or that none are made.
     color: AtomicU64,
+    /// The name its reservations carry, zero until it makes one.
+    reserver: AtomicU64,
     /// Pages a mapping may reach (`object->size` of a sized anonymous
     /// object, as POSIX shared memory's); past them a fault is `SIGBUS`.
     limit: AtomicU64,
@@ -1704,8 +1713,8 @@ struct Inner {
     /// The object this one shadows, and where this one's index 0 falls in
     /// it.
     backing: Option<(Held, PageIndex)>,
-    /// Blocks held for pages not yet there (see [`reserv`]).
-    reservations: reserv::Reservations,
+    /// The blocks this object has reserved (see [`reserv`]).
+    reserved: reserv::Blocks,
     /// Pages swapped out, by index: the swap slot holding each.
     swapped: alloc::collections::BTreeMap<PageIndex, Out>,
     /// Pages in memory, read back from swap and not written since, with
@@ -1762,7 +1771,7 @@ impl Inner {
             cleaning: Vec::new(),
             walks: 0,
             backing,
-            reservations: reserv::Reservations::new(),
+            reserved: reserv::Blocks::new(),
             swapped: alloc::collections::BTreeMap::new(),
             kept: alloc::collections::BTreeMap::new(),
             lent: alloc::collections::BTreeMap::new(),
@@ -1937,6 +1946,7 @@ impl Object {
             one_mapping: AtomicBool::new(true),
             writemappings: AtomicU64::new(0),
             color: AtomicU64::new(reserv::NEVER),
+            reserver: AtomicU64::new(0),
             limit: AtomicU64::new(u64::MAX),
             evict_from: AtomicU64::new(0),
             take_from: AtomicU64::new(0),
@@ -2153,6 +2163,7 @@ impl Object {
             one_mapping: AtomicBool::new(true),
             writemappings: AtomicU64::new(0),
             color: AtomicU64::new(reserv::UNSET),
+            reserver: AtomicU64::new(0),
             limit: AtomicU64::new(u64::MAX),
             evict_from: AtomicU64::new(0),
             take_from: AtomicU64::new(0),
@@ -2190,6 +2201,7 @@ impl Object {
             one_mapping: AtomicBool::new(false),
             writemappings: AtomicU64::new(0),
             color: AtomicU64::new(reserv::NEVER),
+            reserver: AtomicU64::new(0),
             limit: AtomicU64::new(u64::MAX),
             evict_from: AtomicU64::new(0),
             take_from: AtomicU64::new(0),
@@ -3326,10 +3338,10 @@ impl Object {
     ) -> Option<Pfn> {
         let reserved = block.and_then(|base| self.claim_reserved(base, index));
         if let Some(pfn) = reserved {
-            // SAFETY: `claim_reserved` cleared the frame's unused bit under
-            // the object's lock, so no one else claims or releases it, and
-            // it is not yet anywhere another could see it; `below` is the
-            // page the fault's chain holds.
+            // SAFETY: `claim_reserved` marked the frame claimed under its
+            // block's lock, so no one else claims or releases it, and it is
+            // not yet anywhere another could see it; `below` is the page the
+            // fault's chain holds.
             unsafe { self.pages_ops.claim(pfn, below) };
         }
         self.insert_frame(index, below, reserved)
@@ -3511,8 +3523,6 @@ impl Object {
             inner.cleaned(gone);
         }
         drop(inner);
-        // Nothing will fault in a block given back whole.
-        self.release_reservations(start, end);
         // One the page daemon finished writing out meanwhile.
         self.drop_swapped(start, end);
         for page in doomed.into_values() {
@@ -4372,7 +4382,6 @@ impl Drop for Object {
     fn drop(&mut self) {
         let inner = self.inner.get_mut();
         dirty_sub(inner.dirty_n);
-        reserv::release_all(core::mem::take(&mut inner.reservations), self.pages_ops);
         for page in core::mem::take(&mut inner.pages).into_values() {
             self.pages_ops.free(page.pfn);
         }
@@ -4387,6 +4396,10 @@ impl Drop for Object {
                 swap.free(slot);
             }
         }
+        // After the pages: a block all of whose pages came back is freed
+        // whole by then.
+        self.break_reservations();
+        let inner = self.inner.get_mut();
         // Long chains would recurse through `Drop`; unlink them one at a
         // time instead, stopping at an object someone else still holds.
         let mut next = inner.backing.take();

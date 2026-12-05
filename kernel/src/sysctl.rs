@@ -107,6 +107,39 @@ pub(crate) fn init() {
             }),
         )
         .expect("vm.max_user_wired");
+        let reserv = t
+            .add_node(v, Number::Auto, "reserv", "Reservation info")
+            .expect("vm.reserv");
+        // `vm.reserv.{freed,broken,reclaimed}` as FreeBSD's; `made` and
+        // `failed` besides.
+        type Count = fn(&vm::object::reserv::Stats) -> u64;
+        let counts: [(&str, &str, Count); 5] = [
+            ("made", "Reservations made", |s| s.made),
+            ("failed", "Faults that found no block", |s| s.failed),
+            ("freed", "Cumulative number of freed reservations", |s| {
+                s.freed
+            }),
+            ("broken", "Cumulative number of broken reservations", |s| {
+                s.broken + s.reclaimed
+            }),
+            (
+                "reclaimed",
+                "Cumulative number of reclaimed reservations",
+                |s| s.reclaimed,
+            ),
+        ];
+        for (name, about, get) in counts {
+            t.add_value(
+                reserv,
+                Number::Auto,
+                name,
+                about,
+                Value::Ulong(alloc::boxed::Box::new(move || {
+                    crate::mm::reservation_table().map_or(0, |t| get(&t.stats()))
+                })),
+            )
+            .expect("vm.reserv");
+        }
         let stats = t
             .add_node(v, Number::Auto, "stats", "VM meter stats")
             .expect("vm.stats");

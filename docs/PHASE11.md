@@ -855,30 +855,31 @@ After P11.3-P11.5, which all change what is measured.
      after 17.5, 17.5, 16.4), and `proc.vfork_exec` moves with it. The upper level is 1.11 of
      stock's `fork`, and the component, 1.00 to 1.02, is the closest to the bound there.
   2. **Done** (2026-12-05; off unless asked for). Reservations in `sys/vm`
-     (`object/reserv.rs`), a process's anonymous objects and shadows. Anonymous memory needs no
-     aligned placement (`vm_map_find` drops `VMFS_OPTIMAL_SPACE` with no object yet): an object
-     is coloured by the address of its first fault (`vm_object_color`), so that a block of
+     (`object/reserv.rs`), for a process's anonymous objects and shadows. Anonymous memory needs
+     no aligned placement (`vm_map_find` drops `VMFS_OPTIMAL_SPACE` with no object yet): an
+     object is coloured by the address of its first fault (`vm_object_color`), so that a block of
      indices lines up with 2 MiB of addresses wherever the mapping lies. Mappings of 2 MiB or
      more of existing objects are what get aligned addresses (`pmap_align_superpage`; step 6). A
      fault whose 2 MiB, by colour, lies within the entry claims its frame from the block, zeroed
-     or copied then, not before. A claimed frame is an ordinary page from then on and the
-     reservation never looks at it again, even once it is freed; so step 3 must require all 512
-     pages to sit at their own frames (`pfn == base + k`) before it promotes. Unused frames go
-     back when the object goes, when the whole of their range is unmapped, and, the longest
-     unfilled first, when the page daemon wakes or a page cannot be had. No reservation is made
-     where taking the block would wake the daemon, over a range that already holds a page, or
-     for `tmpfs` files. The switch is FreeBSD's tunable, `vm.pmap.pg_ps_enabled=1` (arm64
-     `vm.pmap.superpages_enabled=1`), off by default until step 3 shows a gain. Host tests and
-     the memory and low-memory kernel tests pass on both architectures, switch off and on.
-     Cost with the switch on and nothing yet to gain, bhyve `p4` (AbyssBSD's own times):
-     `vm.fault.anon` 807 ns off, 813 on; `vm.fault.cow` and `vm.mmap` within 3%. `proc.exec` first
-     went 90.5 to 125.4 us and `vfork_exec` 95.0 to 129.1, the unused frames of each program's
-     reservations going back one at a time; given back in runs, as `vm_reserv_break`, 103.0 and
-     108.5 (fork 19.3 to 20.2). `proc` stays within the gate (0.864 against stock in the same
-     run), but step 3 must win this back before the switch goes on by default. Not measured with
-     it on: `swap`, the footprint under a large heap, the X870E. Frames in the CPUs' page caches
-     can leave no 2 MiB block free although most memory is (seen in the kernel tests, switch
-     on); a reservation then is not made and the fault takes a single page.
+     or copied then, not before. As FreeBSD's `vm_reserv_array`, a reservation is found by its
+     physical block (a table per segment), so freeing a page finds it whichever object holds the
+     page: the frame goes back to the reservation, and a block none of whose frames is claimed is
+     freed whole. The reservation is broken, its unused frames going to the buddy allocator in
+     runs, when its object goes with frames still claimed elsewhere (a collapse moves pages and
+     breaks it, where FreeBSD's `vm_reserv_rename` moves it), or when the page daemon wakes or a
+     page cannot be had, those longest unchanged first; full ones are not on that list. No
+     reservation is made where taking the block would wake the daemon, over a range that already
+     holds a page, or for `tmpfs` files. Step 3 must require all 512 pages to sit at their own
+     frames (`pfn == base + k`) before it promotes. The switch is FreeBSD's tunable,
+     `vm.pmap.pg_ps_enabled=1` (arm64 `vm.pmap.superpages_enabled=1`), off by default until
+     step 3 shows a gain. Counts: `vm.reserv.{made,failed,freed,broken,reclaimed}`. Host tests
+     and the memory and low-memory kernel tests pass on both architectures, switch off and on.
+
+     The first form of step 2 (`2b418b11`) left a claimed frame an ordinary page for good. With
+     the switch on, the memory tests then ended with no free 2 MiB block while most memory was
+     free (freed pages scattered through the CPUs' caches), and `p4` showed `proc.exec` 90.5 to
+     125.4 us (103.0 with the unused frames returned in runs). Hence the table and the return of
+     frames to their reservation.
   3. Promotion when a reservation is full and the table's entries agree (write only if all pages
      are the object's own and dirty); demotion for partial `munmap` and `mprotect`,
      copy-on-write, wiring, the page daemon's revocation, and debugger writes.

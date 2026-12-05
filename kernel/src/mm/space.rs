@@ -33,6 +33,8 @@ use vm::map::{Entry, MapError, Prot, VmMap};
 use vm::object::{MemAttr, PageOps};
 use vm::{Order, PAGE_SIZE, Pfn};
 
+use vm::object::reserv;
+
 use super::{
     Format, Frames, alloc_pages_for, alloc_single_pages_block, free_pages, free_single_pages_run,
 };
@@ -53,7 +55,7 @@ pub(crate) const USER_START: u64 = PAGE_SIZE;
 pub(crate) const USER_END: u64 = arch::user::USER_END;
 
 /// The kernel's physical pages, as `vm` objects use them.
-struct KernelPages;
+pub(crate) struct KernelPages;
 
 impl KernelPages {
     fn page(pfn: Pfn) -> *mut u8 {
@@ -114,7 +116,7 @@ fn user_page() -> Option<vm::PhysAddr> {
     super::pageout::wakeup();
     // Unused reserved frames first: they cost nothing to take back. Not
     // with a lock held that reclaiming might want.
-    while !sched::preemption_disabled() && vm::object::reserv::reclaim(256) > 0 {
+    while !sched::preemption_disabled() && reserv::reclaim(&KernelPages, 256) > 0 {
         if let Some(pa) = alloc_pages_for(Order::ZERO, Normal) {
             return Some(pa);
         }
@@ -170,7 +172,7 @@ unsafe impl PageOps for KernelPages {
     }
 
     fn reserve_block(&self) -> Option<Pfn> {
-        let order = Order::new(u8::try_from(vm::object::reserv::ORDER).ok()?)?;
+        let order = Order::new(u8::try_from(reserv::ORDER).ok()?)?;
         // Not where taking the block would itself call for the daemon.
         if super::pageout::needed_after(order.pages()) {
             return None;
@@ -245,10 +247,31 @@ unsafe impl PageOps for KernelPages {
         Some(pfn)
     }
 
+    fn reservations(&self) -> Option<&reserv::Table> {
+        super::reservation_table()
+    }
+
     fn free(&self, pfn: Pfn) {
         OBJECT_PAGES.add(-1, core::sync::atomic::Ordering::Relaxed);
         super::mapped::freeing(pfn.addr());
-        free_pages(pfn.addr(), Order::ZERO);
+        let kept = self
+            .reservations()
+            // SAFETY: an object's page being freed (`PageOps::free`'s
+            // contract), unmapped and out of its object; it is freed as the
+            // answer says and not touched otherwise.
+            .map_or(reserv::Unclaimed::Ordinary, |t| unsafe { t.unclaim(pfn) });
+        match kept {
+            reserv::Unclaimed::Ordinary => free_pages(pfn.addr(), Order::ZERO),
+            reserv::Unclaimed::Kept => {
+                RESERVED_FRAMES.add(1, core::sync::atomic::Ordering::Relaxed);
+            }
+            reserv::Unclaimed::Emptied(first) => {
+                RESERVED_FRAMES.add(1, core::sync::atomic::Ordering::Relaxed);
+                // SAFETY: the reservation is forgotten with none of its
+                // frames claimed: all of its block is unused, and ours.
+                unsafe { self.release_reserved(first, reserv::PAGES) };
+            }
+        }
     }
 
     fn access(&self, pfn: Pfn, f: &mut dyn FnMut(vm::object::PageBytes<'_>)) {
