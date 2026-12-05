@@ -419,8 +419,9 @@ pub const SGROWSIZ: u64 = 128 << 10;
 pub struct Forked {
     /// The child's map.
     pub child: VmMap,
-    /// Ranges of the parent that are now copy-on-write: the parent's page
-    /// tables must stop allowing writes there.
+    /// Ranges of the parent that just became copy-on-write and may be
+    /// mapped writable: the parent's page tables must stop allowing writes
+    /// there.
     pub write_protect: Vec<Range<VirtAddr>>,
 }
 
@@ -923,11 +924,15 @@ impl VmMap {
                 Inherit::Copy => {
                     if let Some(object) = &e.object {
                         object.set_shared();
-                        e.needs_copy = true;
-                        e.cow = true;
-                        if e.prot.contains(Prot::WRITE) {
+                        // One still to copy can write no page: whatever
+                        // maps it writable takes the copy first
+                        // (`vm_map_copy_entry` protects only entries
+                        // without `MAP_ENTRY_NEEDS_COPY`).
+                        if !e.needs_copy && e.prot.contains(Prot::WRITE) {
                             write_protect.push(e.range());
                         }
+                        e.needs_copy = true;
+                        e.cow = true;
                     }
                     // A private copy writes nobody's object.
                     let copy = Entry {

@@ -265,6 +265,46 @@ fn fork_copies_on_write() {
 }
 
 #[test]
+fn a_fork_protects_only_entries_written_since_the_last() {
+    let pages = Pages::new();
+    let mut parent = Proc::new(pages);
+    parent.mmap(0, 4);
+    parent.write(0, 1).unwrap();
+    assert_eq!(parent.map.fork().write_protect, [range(0, 4)]);
+    // Still copy-on-write: no mapping of it can write.
+    assert_eq!(parent.map.fork().write_protect, []);
+    // The test took the map's forks itself: its mappings go by hand.
+    parent.ptes.clear();
+    parent.write(0, 2).unwrap();
+    assert_eq!(parent.map.fork().write_protect, [range(0, 4)]);
+}
+
+#[test]
+fn every_fork_keeps_what_its_parent_held_then() {
+    let pages = Pages::new();
+    let mut parent = Proc::new(pages);
+    parent.mmap(0, 4);
+    parent.write(0, 1).unwrap();
+    let mut first = parent.fork();
+    parent.write(0, 2).unwrap();
+    // Two forks with nothing written between, then rights taken away and
+    // given back, then another.
+    let mut second = parent.fork();
+    let mut third = parent.fork();
+    parent.mprotect(0, 4, Prot::READ).unwrap();
+    parent.mprotect(0, 4, Prot::RW).unwrap();
+    let mut fourth = parent.fork();
+    parent.write(0, 3).unwrap();
+    assert_eq!(first.read(0), Ok(1));
+    assert_eq!(second.read(0), Ok(2));
+    assert_eq!(third.read(0), Ok(2));
+    assert_eq!(fourth.read(0), Ok(2));
+    assert_eq!(parent.read(0), Ok(3));
+    drop((first, second, third, fourth, parent));
+    assert_eq!(pages.live(), 0);
+}
+
+#[test]
 fn a_zero_page_faulted_after_fork_stays_shared_until_written() {
     let pages = Pages::new();
     let mut parent = Proc::new(pages);
