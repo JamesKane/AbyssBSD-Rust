@@ -229,6 +229,10 @@ impl pt::Memory for SparseMemory {
             f.fill(0);
         }
     }
+
+    // Only a demotion breaks a leaf, and no range operation that demotes
+    // is used on these tables.
+    fn invalidate_broken(&mut self, _va: pt::VirtAddr) {}
 }
 
 /// The model's identity and behavior.

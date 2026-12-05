@@ -86,6 +86,8 @@ pub const fn is_page(entry: u64) -> bool {
 pub enum Smmu {}
 
 impl Format for Smmu {
+    const BREAK_BEFORE_MAKE: bool = true;
+
     fn table(next: PhysAddr) -> u64 {
         (next.get() & ADDR_MASK) | VALID | TABLE_OR_PAGE
     }
@@ -335,8 +337,10 @@ mod tests {
             Err(UnmapError::LargePage(va + 0x1000))
         );
         pt.clear(&mut mem, va, len, |_, _| {});
-        // The blocks are left by clear (4 KiB leaves only); the tail went.
-        assert!(pt.translate(&mut mem, va + 0x1000).is_some());
+        // `clear` takes the 2 MiB block and the pages, and leaves the
+        // 1 GiB one.
+        assert_eq!(pt.translate(&mut mem, va + 0x1000), None);
+        assert!(pt.translate(&mut mem, va + 0x20_1000).is_some());
         assert_eq!(pt.translate(&mut mem, va + len - 1), None);
     }
 

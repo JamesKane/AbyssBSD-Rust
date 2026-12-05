@@ -52,6 +52,10 @@ impl pt::Memory for Frames<'_> {
     fn free_frame(&mut self, _pa: PhysAddr) {
         // The loader only builds tables; nothing it maps is torn down.
     }
+
+    fn invalidate_broken(&mut self, _va: VirtAddr) {
+        // Nor changed: these tables are not loaded while they are built.
+    }
 }
 
 /// The built hierarchy and where the console devices ended up.

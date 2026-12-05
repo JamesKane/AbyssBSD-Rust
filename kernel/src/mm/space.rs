@@ -1341,6 +1341,7 @@ impl AddressSpace {
                     ..a
                 },
                 |_| changed = true,
+                |va, pa| super::mapped::remove(va.get(), pa),
             );
         }
         if changed {
@@ -1367,6 +1368,7 @@ impl AddressSpace {
                     len,
                     |a| Attrs { write: false, ..a },
                     |va| changed.push(va),
+                    |va, pa| super::mapped::remove(va.get(), pa),
                 );
             }
         }

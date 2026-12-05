@@ -38,6 +38,8 @@ pub const MAIR: u64 = 0xff | (0x04 << 8) | (0x44 << 16);
 pub enum Aarch64 {}
 
 impl Format for Aarch64 {
+    const BREAK_BEFORE_MAKE: bool = true;
+
     fn table(next: PhysAddr) -> u64 {
         (next.get() & ADDR_MASK) | VALID | TABLE_OR_PAGE
     }

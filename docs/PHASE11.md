@@ -838,9 +838,10 @@ After P11.3-P11.5, which all change what is measured.
   reservation large at once, and `pmap_copy`, `pmap_protect_pde` and `pmap_remove_pde` handle
   the large entry whole. In steps, each complete and tested on both architectures before the
   next:
-  1. `lib/cpu/pt`: every range operation understands a 2 MiB user leaf. Today `clear`,
-     `protect` and `age` pass large leaves by, which would be a defect once a user space holds
-     one. A range covering the leaf acts on it; `clear` or `protect` of part of it demotes
+  1. **Done** (2026-12-05; no user space holds a large leaf yet). `lib/cpu/pt`: every range
+     operation understands a 2 MiB user leaf. `clear`, `protect` and `age` passed large leaves
+     by, which would be a defect once a user space holds one. A range covering the leaf acts on
+     it; `clear` or `protect` of part of it demotes
      first, into a table set aside at promotion or else a new one; with no memory for one, the
      whole mapping goes and faults back in (`pmap_demote_pde_abort`; only a wired mapping must
      keep its table). Aging never demotes: as `pmap_ts_referenced`, the referenced bit the 512

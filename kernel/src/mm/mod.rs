@@ -509,6 +509,15 @@ impl pt::Memory for Frames {
     fn free_frame(&mut self, pa: PhysAddr) {
         free_pages(pa, Order::ZERO);
     }
+
+    fn invalidate_broken(&mut self, va: VirtAddr) {
+        #[cfg(target_arch = "aarch64")]
+        // Every address space's, so the table's own need not be known.
+        arch::mmu::flush_page(va);
+        // x86 replaces entries without this.
+        #[cfg(target_arch = "x86_64")]
+        let _ = va;
+    }
 }
 
 // SAFETY: `kernel.ld` defines these symbols at the image's section

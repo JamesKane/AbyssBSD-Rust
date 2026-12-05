@@ -30,6 +30,8 @@ pub const PAT: u64 = 0x0007_0106_0007_0106;
 pub enum X86_64 {}
 
 impl Format for X86_64 {
+    const BREAK_BEFORE_MAKE: bool = false;
+
     fn table(next: PhysAddr) -> u64 {
         // Rights are decided by the leaf, so tables grant everything.
         (next.get() & ADDR_MASK) | PRESENT | WRITE | USER

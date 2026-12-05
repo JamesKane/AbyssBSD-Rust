@@ -152,6 +152,10 @@ impl pt::Memory for Frames<'_> {
         // of the tables; the unit no longer walks it (the domain is gone).
         unsafe { self.mem.free(pa.get(), PAGE) };
     }
+
+    // Only a demotion breaks a leaf, and a domain's tables are changed by
+    // `map` and `unmap` alone, which do not demote.
+    fn invalidate_broken(&mut self, _va: VirtAddr) {}
 }
 
 /// A translation domain.

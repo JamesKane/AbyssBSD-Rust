@@ -160,6 +160,10 @@ impl Attrs {
 
 /// An architecture's page-table entry encoding.
 pub trait Format {
+    /// Whether a valid entry may only become one of another block size
+    /// through an invalid entry, with its translations flushed between
+    /// (Arm's break-before-make).
+    const BREAK_BEFORE_MAKE: bool;
     /// A pointer to a next-level table.
     fn table(next: PhysAddr) -> u64;
     /// A leaf mapping `pa` with `attrs`.
@@ -191,6 +195,10 @@ pub trait Memory {
     fn frame(&mut self, pa: PhysAddr) -> &mut Frame;
     /// Returns a table frame [`PageTable::free_tables`] took out of use.
     fn free_frame(&mut self, pa: PhysAddr);
+    /// The leaf that maps `va` was just made invalid on the way to being
+    /// replaced ([`Format::BREAK_BEFORE_MAKE`]): no CPU's TLB holds a
+    /// translation of it once this returns.
+    fn invalidate_broken(&mut self, va: VirtAddr);
 }
 
 /// Why a mapping failed.
@@ -463,6 +471,10 @@ impl<F: Format> PageTable<F> {
         if !F::is_canonical(va) {
             return Err(MapError::BadAddress(va));
         }
+        // One page of a 2 MiB mapping changes: the rest keeps small ones.
+        if !self.demote(mem, va) {
+            return Err(MapError::OutOfMemory);
+        }
         let table = self
             .leaf_table(mem, va, true)?
             .ok_or(MapError::OutOfMemory)?;
@@ -476,16 +488,125 @@ impl<F: Format> PageTable<F> {
         Ok(old)
     }
 
-    /// Calls `f` with each 4 KiB leaf in `[va, va + len)` and its virtual
-    /// address; `f` returns the new entry (0 to clear it). Absent tables
-    /// are skipped whole at every level, so a sparse range costs what is
-    /// mapped in it, and larger leaves are left alone.
+    /// The level-2 table and index of the 2 MiB leaf that maps `va`, if
+    /// one does.
+    fn large_slot(&self, mem: &mut impl Memory, va: VirtAddr) -> Option<(PhysAddr, usize)> {
+        let mut table = self.root;
+        let mut level = Level::ROOT;
+        loop {
+            let i = level.index(va);
+            let e = mem.frame(table)[i];
+            if !F::is_valid(e) {
+                return None;
+            }
+            if !F::is_table(e, level) {
+                return (level.0 == 2).then_some((table, i));
+            }
+            if level.0 == 2 {
+                return None;
+            }
+            table = F::address(e, level);
+            level = Level(level.0 - 1);
+        }
+    }
+
+    /// Replaces the 2 MiB leaf that maps `va`, if one does, with a table
+    /// of 512 small leaves that map the same, referenced if it was
+    /// (`pmap_demote_pde`). False if there was one and no frame for the
+    /// table: the leaf is as it was. The caller flushes `va`'s
+    /// translation along with whatever it changes.
+    #[must_use]
+    pub fn demote(&mut self, mem: &mut impl Memory, va: VirtAddr) -> bool {
+        let Some((table, i)) = self.large_slot(mem, va) else {
+            return true;
+        };
+        let Some(small) = mem.alloc_frame() else {
+            return false;
+        };
+        let e = mem.frame(table)[i];
+        let level = PageSize::Size2M.level();
+        let (base, attrs) = (F::address(e, level), F::attrs(e, level));
+        let referenced = F::referenced(e);
+        for (n, slot) in (0u64..).zip(mem.frame(small).iter_mut()) {
+            let leaf = F::leaf(base + n * PageSize::Size4K.bytes(), PageSize::Size4K, attrs);
+            *slot = F::with_referenced(leaf, referenced);
+        }
+        if F::BREAK_BEFORE_MAKE {
+            mem.frame(table)[i] = 0;
+            mem.invalidate_broken(va);
+        }
+        mem.frame(table)[i] = F::table(small);
+        true
+    }
+
+    /// Takes out the whole 2 MiB leaf that maps `va`, passing each of its
+    /// 512 pages to `removed`: what is left when there is no frame to
+    /// demote it with (`pmap_demote_pde_abort`). The pages fault back in.
+    fn remove_large(
+        &mut self,
+        mem: &mut impl Memory,
+        va: VirtAddr,
+        removed: &mut impl FnMut(VirtAddr, PhysAddr),
+    ) {
+        let Some((table, i)) = self.large_slot(mem, va) else {
+            return;
+        };
+        let e = core::mem::take(&mut mem.frame(table)[i]);
+        let start = va.align_down(PageSize::Size2M.bytes());
+        Self::each_page(F::address(e, PageSize::Size2M.level()), start, removed);
+    }
+
+    /// `f` with each small page of the 2 MiB mapping of `base` at `start`.
+    fn each_page(base: PhysAddr, start: VirtAddr, f: &mut impl FnMut(VirtAddr, PhysAddr)) {
+        let small = PageSize::Size4K.bytes();
+        for n in 0..ENTRIES as u64 {
+            f(start + n * small, base + n * small);
+        }
+    }
+
+    /// Makes `[va, va + len)` cover each 2 MiB leaf it touches whole or
+    /// not at all, for an operation that `changes` (or not) a leaf of the
+    /// attributes given: only the ranges' ends can be inside one. A leaf
+    /// that cannot be demoted goes, its pages passed to `removed`.
+    fn split_ends(
+        &mut self,
+        mem: &mut impl Memory,
+        va: VirtAddr,
+        len: u64,
+        changes: impl Fn(Attrs) -> bool,
+        removed: &mut impl FnMut(VirtAddr, PhysAddr),
+    ) {
+        let large = PageSize::Size2M.bytes();
+        let end = va.get().saturating_add(len);
+        if len == 0 {
+            return;
+        }
+        for edge in [va.get(), end] {
+            if edge.is_multiple_of(large) {
+                continue;
+            }
+            let at = VirtAddr::new(edge);
+            let Some((table, i)) = self.large_slot(mem, at) else {
+                continue;
+            };
+            let e = mem.frame(table)[i];
+            if changes(F::attrs(e, PageSize::Size2M.level())) && !self.demote(mem, at) {
+                self.remove_large(mem, at, removed);
+            }
+        }
+    }
+
+    /// Calls `f` with each leaf in `[va, va + len)`, its virtual address
+    /// and size; `f` returns the new entry (0 to clear it). A 2 MiB leaf
+    /// the range only partly covers comes with its own first address.
+    /// Absent tables are skipped whole at every level, so a sparse range
+    /// costs what is mapped in it; 1 GiB leaves are left alone.
     fn each_leaf(
         &mut self,
         mem: &mut impl Memory,
         va: VirtAddr,
         len: u64,
-        mut f: impl FnMut(VirtAddr, u64) -> u64,
+        mut f: impl FnMut(VirtAddr, u64, PageSize) -> u64,
     ) {
         let end = va.get().saturating_add(len);
         Self::walk(mem, self.root, Level::ROOT, va.get(), end, &mut f);
@@ -498,10 +619,9 @@ impl<F: Format> PageTable<F> {
         level: Level,
         start: u64,
         end: u64,
-        f: &mut impl FnMut(VirtAddr, u64) -> u64,
+        f: &mut impl FnMut(VirtAddr, u64, PageSize) -> u64,
     ) {
-        let shift = 12 + 9 * (u32::from(level.0) - 1);
-        let span = 1u64 << shift;
+        let span = level.span();
         let mut v = start;
         while v < end {
             // The next boundary of this level's entries, or `end`.
@@ -510,9 +630,12 @@ impl<F: Format> PageTable<F> {
             let e = mem.frame(table)[i];
             if F::is_valid(e) {
                 if level.0 == 1 {
-                    mem.frame(table)[i] = f(VirtAddr::new(v), e);
+                    mem.frame(table)[i] = f(VirtAddr::new(v), e, PageSize::Size4K);
                 } else if F::is_table(e, level) {
                     Self::walk(mem, F::address(e, level), Level(level.0 - 1), v, next, f);
+                } else if level.0 == 2 {
+                    let first = VirtAddr::new(v & !(span - 1));
+                    mem.frame(table)[i] = f(first, e, PageSize::Size2M);
                 }
             }
             if next == u64::MAX {
@@ -522,8 +645,10 @@ impl<F: Format> PageTable<F> {
         }
     }
 
-    /// Removes the 4 KiB mappings in `[va, va + len)`, skipping holes, and
-    /// passes each removed one to `f`. The caller flushes the TLB.
+    /// Removes the mappings in `[va, va + len)`, skipping holes, and
+    /// passes each removed 4 KiB page to `f`: all 512 of a 2 MiB mapping
+    /// the range covers. One it covers in part is demoted first, or, with
+    /// no frame for that, removed whole. The caller flushes the TLB.
     pub fn clear(
         &mut self,
         mem: &mut impl Memory,
@@ -531,18 +656,26 @@ impl<F: Format> PageTable<F> {
         len: u64,
         mut f: impl FnMut(VirtAddr, PhysAddr),
     ) {
-        self.each_leaf(mem, va, len, |v, e| {
-            f(v, F::address(e, Level(1)));
+        self.split_ends(mem, va, len, |_| true, &mut f);
+        self.each_leaf(mem, va, len, |v, e, size| {
+            let pa = F::address(e, size.level());
+            match size {
+                PageSize::Size4K => f(v, pa),
+                _ => Self::each_page(pa, v, &mut f),
+            }
             0
         });
     }
 
-    /// Reads and clears the referenced bit of each 4 KiB mapping in
+    /// Reads and clears the referenced bit of each 4 KiB page mapped in
     /// `[va, va + len)` (`pmap_ts_referenced`): `f` gets the address, the
     /// page's physical address, and whether it was referenced since the
-    /// last time. Nothing is flushed: as FreeBSD does on x86, a TLB entry
-    /// that still holds the old bit hides the next access until it is
-    /// evicted, which ageing tolerates.
+    /// last time. The pages of a 2 MiB mapping share one bit, which is
+    /// cleared only when the range holds the one page of it that the
+    /// address and the table's root pick, and the mapping is never
+    /// demoted for this. Nothing is flushed: as FreeBSD does on x86, a TLB
+    /// entry that still holds the old bit hides the next access until it
+    /// is evicted, which ageing tolerates.
     pub fn age(
         &mut self,
         mem: &mut impl Memory,
@@ -550,15 +683,40 @@ impl<F: Format> PageTable<F> {
         len: u64,
         mut f: impl FnMut(VirtAddr, PhysAddr, bool),
     ) {
-        self.each_leaf(mem, va, len, |v, e| {
-            f(v, F::address(e, Level(1)), F::referenced(e));
-            F::with_referenced(e, false)
+        let end = va.get().saturating_add(len);
+        let root = self.root.get() >> 12;
+        self.each_leaf(mem, va, len, |v, e, size| {
+            let pa = F::address(e, size.level());
+            let referenced = F::referenced(e);
+            if size == PageSize::Size4K {
+                f(v, pa, referenced);
+                return F::with_referenced(e, false);
+            }
+            let small = PageSize::Size4K.bytes();
+            let picked = ((v.get() >> 21) ^ root) % ENTRIES as u64;
+            let mut clear = false;
+            let first = va.get().max(v.get());
+            let last = end.min(v.get() + size.bytes());
+            for at in (first..last).step_by(4096) {
+                let n = (at - v.get()) / small;
+                f(VirtAddr::new(at), pa + n * small, referenced);
+                clear |= n == picked;
+            }
+            if clear {
+                F::with_referenced(e, false)
+            } else {
+                e
+            }
         });
     }
 
-    /// Rewrites the attributes of the 4 KiB mappings in `[va, va + len)`
-    /// with `f`, calling `changed` for each mapping that changed. The
-    /// caller flushes the TLB.
+    /// Rewrites the attributes of the mappings in `[va, va + len)` with
+    /// `f`, calling `changed` for each mapping that changed (once, with
+    /// its first address, for a 2 MiB one the range covers). A 2 MiB
+    /// mapping covered in part, whose attributes `f` would change, is
+    /// demoted first; with no frame for that it is removed whole, its
+    /// pages passed to `removed` (and `changed`). The caller flushes the
+    /// TLB.
     pub fn protect(
         &mut self,
         mem: &mut impl Memory,
@@ -566,15 +724,24 @@ impl<F: Format> PageTable<F> {
         len: u64,
         f: impl Fn(Attrs) -> Attrs,
         mut changed: impl FnMut(VirtAddr),
+        mut removed: impl FnMut(VirtAddr, PhysAddr),
     ) {
-        self.each_leaf(mem, va, len, |v, e| {
-            let old = F::attrs(e, Level(1));
+        self.split_ends(mem, va, len, |a| f(a) != a, &mut |v, pa| {
+            changed(v);
+            removed(v, pa);
+        });
+        let end = va.get().saturating_add(len);
+        self.each_leaf(mem, va, len, |v, e, size| {
+            let old = F::attrs(e, size.level());
             let new = f(old);
-            if new == old {
+            // (A partly covered 2 MiB leaf still here is one `f` leaves
+            // as it is.)
+            let whole = size == PageSize::Size4K || (v >= va && v.get() + size.bytes() <= end);
+            if new == old || !whole {
                 return e;
             }
             changed(v);
-            F::leaf(F::address(e, Level(1)), PageSize::Size4K, new)
+            F::leaf(F::address(e, size.level()), size, new)
         });
     }
 
@@ -756,6 +923,7 @@ mod tests {
         frames: Vec<Box<Frame>>,
         pub(crate) limit: Option<usize>,
         freed: usize,
+        broken: Vec<u64>,
     }
 
     impl Memory for VecMemory {
@@ -769,6 +937,10 @@ mod tests {
 
         fn frame(&mut self, pa: PhysAddr) -> &mut Frame {
             &mut self.frames[usize::try_from(pa.get() / 4096 - 1).unwrap()]
+        }
+
+        fn invalidate_broken(&mut self, va: VirtAddr) {
+            self.broken.push(va.get());
         }
 
         fn free_frame(&mut self, pa: PhysAddr) {
@@ -864,6 +1036,7 @@ mod tests {
             0x10_0000,
             |a| Attrs { write: false, ..a },
             |v| changed.push(v.get()),
+            |_, _| panic!("nothing to remove"),
         );
         assert_eq!(
             changed,
@@ -900,6 +1073,210 @@ mod tests {
         assert!(!Aarch64::is_canonical(VirtAddr::new(0x0001_0000_0000_0000)));
         assert!(X86_64::is_canonical(VirtAddr::new(0xffff_8000_0000_0000)));
         assert!(!X86_64::is_canonical(VirtAddr::new(0xffff_0000_0000_0000)));
+    }
+
+    const LARGE: u64 = 2 << 20;
+
+    /// Two 2 MiB user mappings side by side, and one small page after them.
+    fn large_mappings<F: Format>() -> (VecMemory, PageTable<F>, VirtAddr) {
+        let mut mem = VecMemory::default();
+        let mut pt = PageTable::<F>::new(&mut mem, PageSize::Size2M).unwrap();
+        let user = Attrs {
+            write: true,
+            exec: false,
+            user: true,
+            global: false,
+            cache: Cache::WriteBack,
+        };
+        let va = VirtAddr::new(0x4000_0000);
+        pt.map(&mut mem, va, PhysAddr::new(0x80_0000), 2 * LARGE, user)
+            .unwrap();
+        pt.map(
+            &mut mem,
+            va + 2 * LARGE,
+            PhysAddr::new(0x1000),
+            0x1000,
+            user,
+        )
+        .unwrap();
+        assert_eq!(pt.translate(&mut mem, va).unwrap().size, PageSize::Size2M);
+        (mem, pt, va)
+    }
+
+    fn size_at<F: Format>(
+        pt: &PageTable<F>,
+        mem: &mut VecMemory,
+        va: VirtAddr,
+    ) -> Option<PageSize> {
+        pt.translate(mem, va).map(|t| t.size)
+    }
+
+    fn clears_large<F: Format>() {
+        // Covered whole: every page reported, nothing demoted.
+        let (mut mem, mut pt, va) = large_mappings::<F>();
+        let used = pt.frames_used(&mut mem);
+        let mut gone = Vec::new();
+        pt.clear(&mut mem, va, LARGE, |v, pa| gone.push((v.get(), pa.get())));
+        assert_eq!(gone.len(), 512);
+        assert_eq!(
+            gone[511],
+            (va.get() + LARGE - 0x1000, 0x80_0000 + LARGE - 0x1000)
+        );
+        assert_eq!(size_at(&pt, &mut mem, va), None);
+        assert_eq!(size_at(&pt, &mut mem, va + LARGE), Some(PageSize::Size2M));
+        assert_eq!(pt.frames_used(&mut mem), used);
+        assert!(mem.broken.is_empty());
+
+        // Covered in part, across the two: both demoted.
+        let (mut mem, mut pt, va) = large_mappings::<F>();
+        let mut gone = Vec::new();
+        pt.clear(&mut mem, va + LARGE - 0x2000, 0x4000, |v, pa| {
+            gone.push((v.get(), pa.get()));
+        });
+        assert_eq!(gone.len(), 4);
+        assert_eq!(
+            gone[0],
+            (va.get() + LARGE - 0x2000, 0x80_0000 + LARGE - 0x2000)
+        );
+        let t = pt.translate(&mut mem, va + 0x5000).unwrap();
+        assert_eq!((t.pa.get(), t.size), (0x80_5000, PageSize::Size4K));
+        assert!(t.attrs.write && t.attrs.user);
+        assert_eq!(pt.resident(&mut mem, va, 3 * LARGE), 2 * 512 - 4 + 1);
+        assert_eq!(mem.broken.len(), if F::BREAK_BEFORE_MAKE { 2 } else { 0 });
+
+        // No frame to demote with: the whole mapping goes, all reported.
+        let (mut mem, mut pt, va) = large_mappings::<F>();
+        mem.limit = Some(mem.frames.len());
+        let mut gone = Vec::new();
+        pt.clear(&mut mem, va + 0x3000, 0x1000, |v, _| gone.push(v.get()));
+        assert_eq!(gone.len(), 512);
+        assert_eq!(size_at(&pt, &mut mem, va), None);
+        assert_eq!(size_at(&pt, &mut mem, va + LARGE), Some(PageSize::Size2M));
+    }
+
+    fn protects_large<F: Format>() {
+        let ro = |a| Attrs { write: false, ..a };
+        // Covered whole: one change, still large.
+        let (mut mem, mut pt, va) = large_mappings::<F>();
+        let mut changed = Vec::new();
+        pt.protect(
+            &mut mem,
+            va,
+            2 * LARGE,
+            ro,
+            |v| changed.push(v.get()),
+            |_, _| panic!("nothing to remove"),
+        );
+        assert_eq!(changed, [va.get(), va.get() + LARGE]);
+        let t = pt.translate(&mut mem, va + 0x1234).unwrap();
+        assert_eq!(
+            (t.size, t.attrs.write, t.pa.get()),
+            (PageSize::Size2M, false, 0x80_1234)
+        );
+
+        // Covered in part with nothing to change: left large.
+        pt.protect(
+            &mut mem,
+            va + 0x1000,
+            0x1000,
+            ro,
+            |_| panic!("no change"),
+            |_, _| panic!("nothing to remove"),
+        );
+        assert_eq!(size_at(&pt, &mut mem, va), Some(PageSize::Size2M));
+
+        // Covered in part: demoted, only the range changed.
+        let (mut mem, mut pt, va) = large_mappings::<F>();
+        let mut changed = Vec::new();
+        pt.protect(
+            &mut mem,
+            va + 0x1000,
+            0x2000,
+            ro,
+            |v| changed.push(v.get()),
+            |_, _| panic!("nothing to remove"),
+        );
+        assert_eq!(changed, [va.get() + 0x1000, va.get() + 0x2000]);
+        for (page, write) in [(0, true), (1, false), (2, false), (3, true)] {
+            let t = pt.translate(&mut mem, va + page * 0x1000).unwrap();
+            assert_eq!((t.size, t.attrs.write), (PageSize::Size4K, write));
+        }
+
+        // No frame: removed whole.
+        let (mut mem, mut pt, va) = large_mappings::<F>();
+        mem.limit = Some(mem.frames.len());
+        let (mut changed, mut gone) = (0, 0);
+        pt.protect(
+            &mut mem,
+            va + 0x1000,
+            0x1000,
+            ro,
+            |_| changed += 1,
+            |_, _| gone += 1,
+        );
+        assert_eq!((changed, gone), (512, 512));
+        assert_eq!(size_at(&pt, &mut mem, va), None);
+    }
+
+    fn ages_and_sets_large<F: Format>() {
+        let (mut mem, mut pt, va) = large_mappings::<F>();
+        let picked = ((va.get() >> 21) ^ (pt.root().get() >> 12)) % 512;
+        let other = va + ((picked + 1) % 512) * 0x1000;
+        // Asked about another page: read, and the shared bit stays.
+        for _ in 0..2 {
+            let mut seen = Vec::new();
+            pt.age(&mut mem, other, 0x1000, |v, pa, r| {
+                seen.push((v, pa.get(), r))
+            });
+            assert_eq!(seen, [(other, 0x80_0000 + (other.get() - va.get()), true)]);
+        }
+        // About the one picked: cleared, for all of them; still large.
+        for want in [true, false] {
+            let mut seen = Vec::new();
+            pt.age(&mut mem, va + picked * 0x1000, 0x1000, |_, _, r| {
+                seen.push(r)
+            });
+            assert_eq!(seen, [want]);
+        }
+        let mut seen = Vec::new();
+        pt.age(&mut mem, other, 0x1000, |_, _, r| seen.push(r));
+        assert_eq!(seen, [false]);
+        assert_eq!(size_at(&pt, &mut mem, va), Some(PageSize::Size2M));
+
+        // Setting one page demotes; the others map as before, still
+        // unreferenced.
+        let user = pt.translate(&mut mem, va).unwrap().attrs;
+        let old = pt
+            .set(&mut mem, va + 0x7000, PhysAddr::new(0x55_5000), user)
+            .unwrap()
+            .unwrap();
+        assert_eq!((old.pa.get(), old.size), (0x80_7000, PageSize::Size4K));
+        assert_eq!(
+            pt.translate(&mut mem, va + 0x8000).unwrap().pa.get(),
+            0x80_8000
+        );
+        let mut seen = Vec::new();
+        pt.age(&mut mem, va + 0x8000, 0x1000, |_, _, r| seen.push(r));
+        assert_eq!(seen, [false]);
+
+        // With no frame, `set` fails and leaves the mapping.
+        let (mut mem, mut pt, va) = large_mappings::<F>();
+        mem.limit = Some(mem.frames.len());
+        assert_eq!(
+            pt.set(&mut mem, va, PhysAddr::new(0x1000), user),
+            Err(MapError::OutOfMemory)
+        );
+        assert_eq!(size_at(&pt, &mut mem, va), Some(PageSize::Size2M));
+    }
+
+    #[test]
+    fn large_user_mappings_both_formats() {
+        clears_large::<crate::x86_64::X86_64>();
+        clears_large::<crate::aarch64::Aarch64>();
+        protects_large::<crate::x86_64::X86_64>();
+        protects_large::<crate::aarch64::Aarch64>();
+        ages_and_sets_large::<crate::x86_64::X86_64>();
+        ages_and_sets_large::<crate::aarch64::Aarch64>();
     }
 
     #[test]
