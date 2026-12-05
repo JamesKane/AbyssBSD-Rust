@@ -3655,6 +3655,11 @@ two; the fixes were not reviewed again. Left: a `SpinLock` holder allocating a u
 is one, would reclaim with interrupts off, as `reclaim_clean` there already would; the paging
 thresholds do not count reserved frames as free (the daemon takes them back first when it wakes).
 
+After the second round the lead changed a reservation's block to stay one buddy allocation while
+it lasts (`release_block` for one emptied, `split_block` under the block's lock as one breaks,
+before a free of its claimed frames can find no reservation): taking and returning 512 single
+pages was 4% of `exec`'s time. Not reviewed.
+
 ### sys/vm/src/object.rs
 
 - Changed sites: `unsafe trait PageOps` (`reserve_block`, `reservations`, `claim`,

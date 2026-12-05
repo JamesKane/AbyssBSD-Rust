@@ -14,9 +14,12 @@
 //! `vm_reserv_depopulate`), not to the buddy allocator; once none is claimed
 //! the block is freed whole, which is what keeps 2 MiB blocks to be had.
 //!
-//! A reservation is **broken** (`vm_reserv_break`: its unused frames go back
-//! through [`PageOps::release_reserved`], its claimed ones are ordinary pages
-//! from then on) when the object that made it goes with some still claimed
+//! The block stays one block to the allocator while the reservation lasts,
+//! taken and freed whole.
+//!
+//! A reservation is **broken** (`vm_reserv_break`: its block is split, the
+//! unused frames go back through [`PageOps::release_reserved`], and the
+//! claimed ones are ordinary pages from then on) when the object that made it goes with some still claimed
 //! (pages moved to another object, or lent), or by [`reclaim`] when memory is
 //! short, those longest unchanged first.
 //!
@@ -69,6 +72,8 @@ pub struct Stats {
     pub made: u64,
     /// Faults that wanted one and got no block.
     pub failed: u64,
+    /// Times one had its last unused frame claimed.
+    pub filled: u64,
     /// Freed whole as their last claimed frame came back (`vm.reserv.freed`).
     pub freed: u64,
     /// Broken with frames still claimed, as their object went.
@@ -81,6 +86,7 @@ pub struct Stats {
 struct Counts {
     made: AtomicU64,
     failed: AtomicU64,
+    filled: AtomicU64,
     freed: AtomicU64,
     broken: AtomicU64,
     reclaimed: AtomicU64,
@@ -253,8 +259,8 @@ pub enum Unclaimed {
     /// A reservation's unused frame again.
     Kept,
     /// As [`Unclaimed::Kept`], and it was the reservation's last claimed one:
-    /// the reservation is forgotten, and the caller releases all [`PAGES`]
-    /// frames from this one on.
+    /// the reservation is forgotten, and the caller releases the block from
+    /// this frame on ([`PageOps::release_block`]).
     Emptied(Pfn),
 }
 
@@ -309,6 +315,7 @@ impl Table {
         Stats {
             made: get(&self.counts.made),
             failed: get(&self.counts.failed),
+            filled: get(&self.counts.filled),
             freed: get(&self.counts.freed),
             broken: get(&self.counts.broken),
             reclaimed: get(&self.counts.reclaimed),
@@ -389,6 +396,7 @@ impl Table {
         if held.count == PAGES {
             // Nothing to take back from a full one.
             self.queue.lock().remove(place);
+            self.counts.filled.fetch_add(1, Ordering::Relaxed);
         } else {
             held.changed(place, &self.queue);
         }
@@ -455,6 +463,10 @@ impl Table {
             }
             let held = slot.take()?;
             self.queue.lock().remove(place);
+            // Before the frees of its claimed frames find no reservation.
+            // SAFETY: the block the reservation, which goes here, was made
+            // of: neither split nor released.
+            unsafe { ops.split_block(self.block(place)) };
             self.active[place].store(false, Ordering::Release);
             held
         };
@@ -601,7 +613,7 @@ impl Object {
             Err(other) => {
                 // SAFETY: the block is as `reserve_block` handed it out: no
                 // reservation was made of it, and no one else knows of it.
-                unsafe { self.pages_ops.release_reserved(first, PAGES) };
+                unsafe { self.pages_ops.release_block(first) };
                 other
             }
         }

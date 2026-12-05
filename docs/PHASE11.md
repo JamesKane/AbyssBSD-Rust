@@ -872,7 +872,7 @@ After P11.3-P11.5, which all change what is measured.
      holds a page, or for `tmpfs` files. Step 3 must require all 512 pages to sit at their own
      frames (`pfn == base + k`) before it promotes. The switch is FreeBSD's tunable,
      `vm.pmap.pg_ps_enabled=1` (arm64 `vm.pmap.superpages_enabled=1`), off by default until
-     step 3 shows a gain. Counts: `vm.reserv.{made,failed,freed,broken,reclaimed}`. Host tests
+     step 3 shows a gain. Counts: `vm.reserv.{made,failed,filled,freed,broken,reclaimed}`. Host tests
      and the memory and low-memory kernel tests pass on both architectures, switch off and on.
      With the switch on and nothing yet to gain (`68d7e798`, bhyve `p4`, AbyssBSD's own times):
      `proc.exec` 89.8 to 96.5 us (+7%), `vfork_exec` 94.2 to 100.6 (+7%), `vm.fault.anon` 807 to

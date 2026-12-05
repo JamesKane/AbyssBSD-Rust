@@ -216,10 +216,10 @@ pub unsafe trait PageOps: Sync {
     /// exhausted.
     fn alloc_copy(&self, from: Pfn) -> Option<Pfn>;
     /// [`reserv::PAGES`] frames in a row, aligned to their number, for a
-    /// reservation, held by nothing else: unused, their contents
-    /// unspecified, each until it is claimed or released. `None` if there
-    /// is no such block to be had without making memory short. One that
-    /// returns blocks implements the next two.
+    /// reservation, held by nothing else: one block, unused, its contents
+    /// unspecified, until it is split or released whole. `None` if there is
+    /// no such block to be had without making memory short. One that returns
+    /// blocks implements the methods below on them.
     fn reserve_block(&self) -> Option<Pfn> {
         None
     }
@@ -242,11 +242,34 @@ pub unsafe trait PageOps: Sync {
     unsafe fn claim(&self, _pfn: Pfn, _from: Option<Pfn>) {
         unreachable!("a frame claimed that no block handed out");
     }
-    /// Takes back the `count` unused reserved frames from `first` on.
+    /// Takes back the block at `first`, none of whose frames is claimed.
     ///
     /// # Safety
     ///
-    /// As [`Self::claim`]'s of each of them: unused frames, released once,
+    /// `first` is a block [`Self::reserve_block`] returned, not split or
+    /// released since, with every frame unused and no one else knowing of
+    /// it.
+    unsafe fn release_block(&self, _first: Pfn) {
+        unreachable!("a block released that none handed out");
+    }
+    /// Makes each frame of the block at `first` one apart, as its
+    /// reservation breaks: the claimed ones then pages [`Self::free`] takes,
+    /// the unused ones for [`Self::release_reserved`]. Called with the
+    /// block's lock held; takes no lock held around it.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::release_block`]'s, but that frames may be claimed; once a
+    /// block.
+    unsafe fn split_block(&self, _first: Pfn) {
+        unreachable!("a block split that none handed out");
+    }
+    /// Takes back the `count` unused frames from `first` on, of a block
+    /// split.
+    ///
+    /// # Safety
+    ///
+    /// Unused frames of a block [`Self::split_block`] split, released once,
     /// and neither claimed nor released again.
     unsafe fn release_reserved(&self, _first: Pfn, _count: u64) {
         unreachable!("a frame released that no block handed out");

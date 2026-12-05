@@ -111,11 +111,14 @@ pub(crate) fn init() {
             .add_node(v, Number::Auto, "reserv", "Reservation info")
             .expect("vm.reserv");
         // `vm.reserv.{freed,broken,reclaimed}` as FreeBSD's; `made` and
-        // `failed` besides.
+        // `failed` and `filled` besides.
         type Count = fn(&vm::object::reserv::Stats) -> u64;
-        let counts: [(&str, &str, Count); 5] = [
+        let counts: [(&str, &str, Count); 6] = [
             ("made", "Reservations made", |s| s.made),
             ("failed", "Faults that found no block", |s| s.failed),
+            ("filled", "Cumulative number of reservations filled", |s| {
+                s.filled
+            }),
             ("freed", "Cumulative number of freed reservations", |s| {
                 s.freed
             }),

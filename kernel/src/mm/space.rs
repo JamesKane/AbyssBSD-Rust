@@ -36,7 +36,8 @@ use vm::{Order, PAGE_SIZE, Pfn};
 use vm::object::reserv;
 
 use super::{
-    Format, Frames, alloc_pages_for, alloc_single_pages_block, free_pages, free_single_pages_run,
+    Format, Frames, alloc_pages_for, alloc_single_pages_block, alloc_user_block, free_pages,
+    free_single_pages_run, split_user_block,
 };
 
 /// [`PAGE_SIZE`] as a length.
@@ -131,6 +132,14 @@ fn user_page() -> Option<vm::PhysAddr> {
     alloc_pages_for(Order::ZERO, Normal)
 }
 
+/// The buddy order of a reservation's block.
+fn reservation_order() -> Order {
+    u8::try_from(reserv::ORDER)
+        .ok()
+        .and_then(Order::new)
+        .expect("a reservation is a buddy block")
+}
+
 /// Frames held unused in reservations: counted free, and given back when
 /// memory is short.
 pub(crate) static RESERVED_FRAMES: sync::PerCpuCounter = sync::PerCpuCounter::new();
@@ -172,12 +181,12 @@ unsafe impl PageOps for KernelPages {
     }
 
     fn reserve_block(&self) -> Option<Pfn> {
-        let order = Order::new(u8::try_from(reserv::ORDER).ok()?)?;
+        let order = reservation_order();
         // Not where taking the block would itself call for the daemon.
         if super::pageout::needed_after(order.pages()) {
             return None;
         }
-        let pa = alloc_single_pages_block(order)?;
+        let pa = alloc_user_block(order)?;
         RESERVED_FRAMES.add(
             i64::try_from(order.pages()).unwrap_or(0),
             core::sync::atomic::Ordering::Relaxed,
@@ -200,6 +209,18 @@ unsafe impl PageOps for KernelPages {
                 hal::mem::copy_shared(Self::page(from), Self::page(pfn), PAGE_BYTES);
             },
         }
+    }
+
+    unsafe fn release_block(&self, first: Pfn) {
+        RESERVED_FRAMES.add(
+            -i64::try_from(reserv::PAGES).unwrap_or(0),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+        free_pages(first.addr(), reservation_order());
+    }
+
+    unsafe fn split_block(&self, first: Pfn) {
+        split_user_block(first.addr(), reservation_order());
     }
 
     unsafe fn release_reserved(&self, first: Pfn, count: u64) {
@@ -269,7 +290,7 @@ unsafe impl PageOps for KernelPages {
                 RESERVED_FRAMES.add(1, core::sync::atomic::Ordering::Relaxed);
                 // SAFETY: the reservation is forgotten with none of its
                 // frames claimed: all of its block is unused, and ours.
-                unsafe { self.release_reserved(first, reserv::PAGES) };
+                unsafe { self.release_block(first) };
             }
         }
     }

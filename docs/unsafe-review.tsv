@@ -93,9 +93,9 @@ kernel/src/memdev.rs	63f958ecb1848239	2	46646038+	review agents (Claude Fable 5.
 kernel/src/mm/dma.rs	1fbfa8598687ea16	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/mm/heap.rs	f0113c5a05ed3902	1	171f7120+	ninth review agent (Claude Sonnet 5.5); its fixes by the lead, tested
 kernel/src/mm/kmem.rs	71a58d1bfda5a6fa	4	171f7120+	ninth review agent (Claude Sonnet 5.5); its fixes by the lead, tested
-kernel/src/mm/mod.rs	2b5511ef8b85b9ed	10	63795114+	two review agents (Claude Sonnet 5.5), one round each; the second's fixes by the lead, tested
+kernel/src/mm/mod.rs	2b5511ef8b85b9ed	10	8519707f+	two review agents (Claude Sonnet 5.5); since then the whole-block change by the lead, tested, not reviewed
 kernel/src/mm/pageout.rs	8ea0f5e0c1442d5c	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-kernel/src/mm/space.rs	c72703748b3e556c	14	63795114+	two review agents (Claude Sonnet 5.5), one round each; the second's fixes by the lead, tested
+kernel/src/mm/space.rs	4f8eface0686a98d	14	8519707f+	two review agents (Claude Sonnet 5.5); since then the whole-block change by the lead, tested, not reviewed
 kernel/src/net/bpf.rs	941067786e6261cf	3	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/net/bridge.rs	d4172b7355e57a35	8	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/net/mod.rs	db1256bb21df4411	3	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
@@ -212,7 +212,7 @@ sys/virtio/src/tests.rs	3cb351880d8403c4	1	46646038+	review agents (Claude Fable
 sys/vm/src/dma.rs	633355e6630d3658	26	adb9dc3f+	eighth review agent (Claude Sonnet 5.5), two rounds; the second's two points by the lead, tested
 sys/vm/src/dma/tests.rs	3d30f50be5a814fa	9	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/vm/src/map/tests.rs	8c98477e61eb9621	4	290350af+	a review agent (Claude Sonnet 5.5), two rounds; the second's fixes by the lead, tested
-sys/vm/src/object.rs	4b77fd42fa96da06	25	63795114+	two review agents (Claude Sonnet 5.5), one round each; the second's fixes by the lead, tested
-sys/vm/src/object/reserv.rs	b2dc7375a719da5f	3	63795114+	two review agents (Claude Sonnet 5.5), one round each; the second's fixes by the lead, tested
-sys/vm/src/object/tests.rs	6bc746e1e1e6bd11	3	63795114+	two review agents (Claude Sonnet 5.5), one round each; the second's fixes by the lead, tested
+sys/vm/src/object.rs	0f3c674ade9c2b6e	25	8519707f+	two review agents (Claude Sonnet 5.5); since then the whole-block change by the lead, tested, not reviewed
+sys/vm/src/object/reserv.rs	52c5184612b9f27a	4	8519707f+	two review agents (Claude Sonnet 5.5); since then the whole-block change by the lead, tested, not reviewed
+sys/vm/src/object/tests.rs	828a506daece0108	3	8519707f+	two review agents (Claude Sonnet 5.5); since then the whole-block change by the lead, tested, not reviewed
 sys/vm/src/slab.rs	89609c53c334c021	46	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead

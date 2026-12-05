@@ -302,6 +302,38 @@ fn alloc_locked(order: Order, class: AllocClass) -> Option<PhysAddr> {
     page.map(Pfn::addr)
 }
 
+/// A block of `order` for a reservation, as one allocation (freed whole, or
+/// split by [`split_user_block`]), from the objects' zone, its contents
+/// unspecified: `None` if it has none or the free pages are below what an
+/// object may take.
+pub(crate) fn alloc_user_block(order: Order) -> Option<PhysAddr> {
+    if hal::interrupt::active() {
+        return None;
+    }
+    let mut phys = PHYS.lock();
+    let a = phys.as_mut()?;
+    if !thresholds().allows(
+        a.domain_stats(USER_ZONE).free,
+        AllocClass::Normal,
+        order.pages(),
+    ) {
+        return None;
+    }
+    let page = a.alloc_only(order, USER_ZONE);
+    publish(a);
+    page.map(Pfn::addr)
+}
+
+/// Makes the block of `order` at `pa`, from [`alloc_user_block`], single
+/// allocated pages, each freed alone.
+pub(crate) fn split_user_block(pa: PhysAddr, order: Order) {
+    let mut phys = PHYS.lock();
+    let phys = phys
+        .as_mut()
+        .expect("split_user_block before the buddy allocator");
+    phys.make_single_pages(Pfn::containing(pa), order);
+}
+
 /// A block of `order`, aligned to its size, its contents unspecified, as
 /// single allocated pages (each freed alone, at order 0), for an object's
 /// pages: from the buddy

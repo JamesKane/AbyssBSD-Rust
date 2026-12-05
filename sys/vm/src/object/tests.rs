@@ -441,6 +441,8 @@ struct Memory {
     blocks: std::sync::atomic::AtomicBool,
     table: std::sync::OnceLock<reserv::Table>,
     spare: Mutex<std::vec::Vec<u64>>,
+    /// Blocks handed out and neither split nor released.
+    whole: Mutex<std::collections::BTreeSet<u64>>,
 }
 
 impl Memory {
@@ -454,6 +456,7 @@ impl Memory {
             blocks: std::sync::atomic::AtomicBool::new(false),
             table: std::sync::OnceLock::new(),
             spare: Mutex::default(),
+            whole: Mutex::default(),
         }))
     }
 
@@ -510,6 +513,7 @@ unsafe impl PageOps for Memory {
             .lock()
             .unwrap()
             .extend(n..n + super::reserv::PAGES);
+        self.whole.lock().unwrap().insert(n);
         Some(Pfn(n))
     }
 
@@ -529,13 +533,25 @@ unsafe impl PageOps for Memory {
         assert!(was.is_none(), "a frame in two places");
     }
 
+    unsafe fn release_block(&self, first: Pfn) {
+        assert!(self.whole.lock().unwrap().remove(&first.0), "not whole");
+        let mut reserved = self.reserved.lock().unwrap();
+        for n in first.0..first.0 + reserv::PAGES {
+            assert!(reserved.remove(&n), "released with a frame claimed");
+        }
+        self.spare.lock().unwrap().push(first.0);
+    }
+
+    unsafe fn split_block(&self, first: Pfn) {
+        assert!(self.whole.lock().unwrap().remove(&first.0), "not whole");
+    }
+
     unsafe fn release_reserved(&self, first: Pfn, count: u64) {
+        let block = first.0 - first.0 % reserv::PAGES;
+        assert!(!self.whole.lock().unwrap().contains(&block), "not split");
         let mut reserved = self.reserved.lock().unwrap();
         for n in first.0..first.0 + count {
             assert!(reserved.remove(&n), "released twice");
-        }
-        if count == reserv::PAGES {
-            self.spare.lock().unwrap().push(first.0);
         }
     }
 
@@ -548,7 +564,7 @@ unsafe impl PageOps for Memory {
             Some(reserv::Unclaimed::Emptied(first)) => {
                 assert!(self.reserved.lock().unwrap().insert(pfn.0));
                 // SAFETY: the reservation is forgotten with none claimed.
-                unsafe { self.release_reserved(first, reserv::PAGES) };
+                unsafe { self.release_block(first) };
             }
         }
     }
@@ -1094,6 +1110,7 @@ fn reclaiming_passes_full_reservations_by() {
     fault_at(&o, BLOCK, 1024, 700, None);
     assert_eq!(reserv::reclaim(mem, 1), 511);
     assert_eq!(table.stats().reclaimed, 1, "the full one stays");
+    assert_eq!(table.stats().filled, 1);
     assert_eq!(reserv::reclaim(mem, 1), 0);
     // A page freed from it makes it one to take from again.
     o.free_range(5, 6);
