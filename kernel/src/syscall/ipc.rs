@@ -17,7 +17,7 @@ use vm::PAGE_SIZE;
 use vm::map::{Inherit, Prot};
 
 use super::{SysResult, int, process};
-use crate::mm::space::{AddressSpace, Anon};
+use crate::mm::space::{AddressSpace, Anon, Prefault};
 use crate::sysv;
 use crate::uaccess::{Plain, UserPtr, copy_in, copy_out};
 
@@ -70,6 +70,8 @@ pub(super) fn shmat(s: &Sleepable, id: u64, addr: u64, flg: u64) -> SysResult {
         prot,
         max_prot: prot,
         inherit: Inherit::Share,
+        // `shmat`'s `MAP_PREFAULT_PARTIAL`.
+        prefault: Prefault::Partial,
         ..Anon::default()
     };
     match space.map_object(s, &a, object, 0, false, None) {

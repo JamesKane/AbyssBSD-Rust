@@ -256,6 +256,43 @@ pub fn prefault(map: &VmMap, va: VirtAddr, around: u64) -> alloc::vec::Vec<Resol
     out
 }
 
+/// The pages `object` itself holds that fall in `window` of its mapping at
+/// `start`, from its page `offset` on: at most `limit`, in address order,
+/// each to be mapped read-only as [`prefault`]'s are (FreeBSD's
+/// `vm_map_pmap_enter`, which looks at the mapped object and no other).
+/// Nothing where the entry allows no read or execution, or for a device's
+/// memory.
+#[must_use]
+pub fn resident_in(
+    map: &VmMap,
+    object: &Object,
+    offset: PageIndex,
+    start: VirtAddr,
+    window: core::ops::Range<VirtAddr>,
+    limit: usize,
+) -> alloc::vec::Vec<Resolved> {
+    let Some(entry) = map.entry(window.start) else {
+        return alloc::vec::Vec::new();
+    };
+    let prot = entry.prot.without(Prot::WRITE);
+    if prot == Prot::NONE || object.is_device() {
+        return alloc::vec::Vec::new();
+    }
+    let attr = object.memattr();
+    let index = |va: VirtAddr| offset + (va.get() - start.get()) / PAGE_SIZE;
+    let end = window.end.min(entry.end());
+    object
+        .held_in(index(window.start)..index(end), limit)
+        .into_iter()
+        .map(|(i, pfn)| Resolved {
+            page: VirtAddr::new(start.get() + (i - offset) * PAGE_SIZE),
+            pfn,
+            prot,
+            attr,
+        })
+        .collect()
+}
+
 /// The pages of `start..end` (page-aligned, within one entry) that some
 /// object of the entry's chain already holds, at most `limit` of them in
 /// address order, each to be mapped read-only as [`prefault`]'s are

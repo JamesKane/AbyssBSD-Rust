@@ -5,13 +5,16 @@
  * has it: PROT_MAX on both calls, MAP_FIXED | MAP_EXCL, MAP_ALIGNED and
  * MAP_ALIGNED_SUPER, MAP_32BIT, and rtld's way of loading an object (a PROT_NONE
  * reservation, a file mapped MAP_FIXED into it, a relocated page made
- * read-only for RELRO, and bss mapped anonymous over the rest).
+ * read-only for RELRO, and bss mapped anonymous over the rest); and which
+ * pages already in core a new mapping gets at once.
  *
  * Exits 0 on success; prints what failed otherwise.
  */
 
 #include <sys/types.h>
+#include <sys/ipc.h>
 #include <sys/mman.h>
+#include <sys/shm.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -241,6 +244,155 @@ out:
 	close(fd);
 }
 
+#define	PF_PAGES	128	/* more than MAP_PREFAULT_PARTIAL looks at */
+#define	PF_PARTIAL	96	/* MAX_INIT_PT */
+
+/*
+ * Whether pages [0, n) at p are in core before anything touches them there:
+ * 1 each if the page is in [from, to), 0 if not.
+ */
+static void
+in_core(const char *p, size_t n, size_t from, size_t to, const char *what)
+{
+	char vec[PF_PAGES];
+	size_t i;
+
+	if (mincore(p, n * getpagesize(), vec) != 0) {
+		fail(what);
+		return;
+	}
+	for (i = 0; i < n; i++)
+		if (((vec[i] & MINCORE_INCORE) != 0) != (i >= from && i < to)) {
+			printf("mapflags: %s: page %zu is %s\n", what, i,
+			    (vec[i] & MINCORE_INCORE) != 0 ? "mapped" :
+			    "not mapped");
+			failed = 1;
+			return;
+		}
+}
+
+static void
+prefault_one(int fd, int flags, size_t to, const char *what)
+{
+	size_t pg = getpagesize();
+	char *p;
+
+	p = mmap(NULL, PF_PAGES * pg, PROT_READ, flags, fd, 0);
+	if (p == MAP_FAILED) {
+		fail(what);
+		return;
+	}
+	in_core(p, PF_PAGES, 0, to, what);
+	/* Mapped read-only: what is there is the object's. */
+	if (to > 0 && p[(to - 1) * pg] != 'p')
+		fail(what);
+	munmap(p, PF_PAGES * pg);
+}
+
+/*
+ * A new mapping of a file or of shared memory gets the pages already in
+ * core: those in its first 96 pages, or with MAP_PREFAULT_READ all of
+ * them (vm_mmap_object, vm_map_pmap_enter).
+ */
+static void
+prefault_object(int fd, const char *kind)
+{
+	size_t pg = getpagesize(), i;
+	char *p, name[128];
+
+	if (ftruncate(fd, PF_PAGES * pg) != 0) {
+		fail("ftruncate");
+		return;
+	}
+	/* Bring every page in through a mapping, and let it go. */
+	p = mmap(NULL, PF_PAGES * pg, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+	    0);
+	if (p == MAP_FAILED) {
+		fail("mmap to fill");
+		return;
+	}
+	for (i = 0; i < PF_PAGES; i++)
+		p[i * pg] = 'p';
+	munmap(p, PF_PAGES * pg);
+
+#define	CASE(flags, to, s) do {						\
+	snprintf(name, sizeof(name), "%s: %s", kind, s);		\
+	prefault_one(fd, flags, to, name);				\
+} while (0)
+	CASE(MAP_PRIVATE, PF_PARTIAL, "private");
+	CASE(MAP_SHARED, PF_PARTIAL, "shared");
+	CASE(MAP_PRIVATE | MAP_PREFAULT_READ, PF_PAGES, "MAP_PREFAULT_READ");
+#undef CASE
+
+	/* The bound is on the offset into the mapping, not a count. */
+	p = mmap(NULL, (PF_PAGES - 16) * pg, PROT_READ, MAP_PRIVATE, fd,
+	    16 * pg);
+	if (p == MAP_FAILED) {
+		fail("mmap at an offset");
+		return;
+	}
+	in_core(p, PF_PAGES - 16, 0, PF_PARTIAL, "at an offset");
+	munmap(p, (PF_PAGES - 16) * pg);
+
+	/* Nothing to read or execute, nothing mapped. */
+	p = mmap(NULL, PF_PAGES * pg, PROT_NONE, MAP_PRIVATE, fd, 0);
+	if (p == MAP_FAILED) {
+		fail("mmap of nothing");
+		return;
+	}
+	in_core(p, PF_PAGES, 0, 0, "PROT_NONE");
+	munmap(p, PF_PAGES * pg);
+}
+
+static void
+prefault(void)
+{
+	char path[] = "/tmp/mapflags.XXXXXX";
+	size_t pg = getpagesize(), i;
+	char *p;
+	int fd, id;
+
+	fd = mkstemp(path);
+	if (fd < 0) {
+		fail("mkstemp");
+		return;
+	}
+	unlink(path);
+	prefault_object(fd, "file");
+	close(fd);
+
+	fd = shm_open(SHM_ANON, O_RDWR, 0600);
+	if (fd < 0) {
+		fail("shm_open");
+		return;
+	}
+	prefault_object(fd, "shm");
+	close(fd);
+
+	/* System V shared memory: partial too (shmat). */
+	id = shmget(IPC_PRIVATE, PF_PAGES * pg, 0600);
+	if (id < 0) {
+		fail("shmget");
+		return;
+	}
+	p = shmat(id, NULL, 0);
+	if (p == (void *)-1) {
+		fail("shmat to fill");
+	} else {
+		for (i = 0; i < PF_PAGES; i++)
+			p[i * pg] = 'p';
+		shmdt(p);
+		p = shmat(id, NULL, 0);
+		if (p == (void *)-1) {
+			fail("shmat");
+		} else {
+			in_core(p, PF_PAGES, 0, PF_PARTIAL, "shmat");
+			shmdt(p);
+		}
+	}
+	shmctl(id, IPC_RMID, NULL);
+}
+
 int
 main(void)
 {
@@ -249,6 +401,7 @@ main(void)
 	aligned();
 	low();
 	load_like_rtld();
+	prefault();
 	if (failed)
 		return (1);
 	printf("mapflags: ok\n");

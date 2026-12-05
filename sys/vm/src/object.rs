@@ -2829,6 +2829,33 @@ impl Object {
         (from..end).find(|i| (inner.pages.get(i).is_some() || inner.is_swapped(*i)) == held)
     }
 
+    /// The pages in `range` this object itself holds in memory, but for
+    /// those on their way out: at most `limit`, in index order. Looks at
+    /// the pages there are, not at every index.
+    #[must_use]
+    pub fn held_in(
+        &self,
+        range: core::ops::Range<PageIndex>,
+        limit: usize,
+    ) -> Vec<(PageIndex, Pfn)> {
+        if range.is_empty() {
+            return Vec::new();
+        }
+        // Room made first: the lock is a spin lock.
+        let most = usize::try_from(range.end - range.start).map_or(limit, |n| n.min(limit));
+        let mut out = Vec::with_capacity(most);
+        let inner = self.inner.lock();
+        out.extend(
+            inner
+                .pages
+                .range(range)
+                .filter(|(_, p)| !p.paging)
+                .map(|(i, p)| (i, p.pfn))
+                .take(most),
+        );
+        out
+    }
+
     /// Page `index` along the chain if some object already holds it: no
     /// filling, no allocating (for prefaulting, which maps without write
     /// rights: the page may hold a swap slot).

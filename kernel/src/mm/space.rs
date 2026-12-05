@@ -347,7 +347,28 @@ pub(crate) struct Anon {
     pub(crate) max_prot: Prot,
     pub(crate) inherit: vm::map::Inherit,
     pub(crate) kind: AnonKind,
+    /// What of an object's resident pages is mapped at once; nothing of
+    /// zero-filled memory.
+    pub(crate) prefault: Prefault,
 }
+
+/// Which of the pages an object already holds a new mapping of it gets at
+/// once, read-only (`vm_map_insert`'s `cow` flags).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Prefault {
+    /// None: each faults in (a device's memory, anonymous memory).
+    #[default]
+    None,
+    /// Those in the mapping's first [`PREFAULT_PARTIAL_PAGES`] pages
+    /// (`MAP_PREFAULT_PARTIAL`): every other mapping of a file or of
+    /// shared memory.
+    Partial,
+    /// All of them (`MAP_PREFAULT`: `mmap`'s `MAP_PREFAULT_READ`).
+    All,
+}
+
+/// How far into a mapping `MAP_PREFAULT_PARTIAL` looks (`MAX_INIT_PT`).
+const PREFAULT_PARTIAL_PAGES: u64 = 96;
 
 /// What anonymous memory [`AddressSpace::map_anon`] makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,6 +395,7 @@ impl Default for Anon {
             max_prot: Prot::ALL,
             inherit: vm::map::Inherit::Copy,
             kind: AnonKind::Memory,
+            prefault: Prefault::None,
         }
     }
 }
@@ -1053,6 +1075,8 @@ impl AddressSpace {
         keep: Option<vm::map::Keep>,
     ) -> Result<VirtAddr, SpaceError> {
         self.map_entry(s, a, |map, range| {
+            let all = range.clone();
+            let held = Arc::clone(&object);
             let e = if a.inherit == vm::map::Inherit::Share {
                 // `MAP_SHARED`: writes reach the file's pages.
                 let e = Entry::shared(range, a.prot, a.max_prot, object, offset);
@@ -1060,7 +1084,10 @@ impl AddressSpace {
             } else {
                 Entry::private(range, a.prot, a.max_prot, object, offset).with_inherit(a.inherit)
             };
-            map.insert(e.keeping(keep))
+            map.insert(e.keeping(keep))?;
+            // Under the same hold of the map's lock (`vm_map_insert`).
+            self.prefault_new(map, &held, all, offset, a.prefault);
+            Ok(())
         })
     }
 
@@ -1510,6 +1537,47 @@ impl AddressSpace {
     ) {
         let map = self.map.lock(s);
         let run = fault::resident_run(&map, range.start, range.end, limit);
+        self.enter_resident(&map, run);
+    }
+
+    /// Maps what `object`, just mapped over `range` from its page `offset`
+    /// on, already holds, as `how` says (FreeBSD's `vm_map_pmap_enter`).
+    /// Only the object itself is looked at, and only for the pages it has,
+    /// however long the mapping; a batch at a time.
+    fn prefault_new(
+        &self,
+        map: &VmMap,
+        object: &vm::object::Object,
+        range: core::ops::Range<VirtAddr>,
+        offset: u64,
+        how: Prefault,
+    ) {
+        const BATCH: usize = 64;
+        let pages = (range.end.get() - range.start.get()) / PAGE_SIZE;
+        let pages = match how {
+            Prefault::None => return,
+            Prefault::Partial => pages.min(PREFAULT_PARTIAL_PAGES),
+            Prefault::All => pages,
+        };
+        let end = VirtAddr::new(range.start.get() + pages * PAGE_SIZE);
+        let mut from = range.start;
+        while from < end {
+            let run = fault::resident_in(map, object, offset, range.start, from..end, BATCH);
+            let Some(last) = run.last() else {
+                return;
+            };
+            from = VirtAddr::new(last.page.get() + PAGE_SIZE);
+            let more = run.len() == BATCH;
+            self.enter_resident(map, run);
+            if !more {
+                return;
+            }
+        }
+    }
+
+    /// Maps the pages of `run`, resident ones of `map`'s, each where
+    /// nothing is mapped yet.
+    fn enter_resident(&self, map: &VmMap, run: alloc::vec::Vec<fault::Resolved>) {
         if run.is_empty() {
             return;
         }
@@ -1519,7 +1587,7 @@ impl AddressSpace {
                 .filter(|n| tables.translate(&mut Frames, n.page).is_none())
                 .collect()
         };
-        sync_code(&map, run.iter());
+        sync_code(map, run.iter());
         let mut tables = self.tables.lock();
         for n in run {
             // Out of table memory: the page faults in later instead.

@@ -267,6 +267,7 @@ fn bar_mmap(s: &Sleepable, arg: &mut [u8], fflag: u32) -> Result<(), Errno> {
         max_prot: prot,
         inherit: vm::map::Inherit::Share,
         kind: AnonKind::Memory,
+        prefault: crate::mm::space::Prefault::None,
     };
     let va = AddressSpace::with_current(|sp| sp.map_object(s, &a, object, 0, false, None))
         .ok_or(Errno::EINVAL)?

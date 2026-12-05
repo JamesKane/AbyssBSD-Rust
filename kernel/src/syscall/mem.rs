@@ -19,7 +19,7 @@ use vm::PAGE_SIZE;
 use vm::map::{Inherit, MapError, Prot};
 
 use super::{SysResult, int};
-use crate::mm::space::{AddressSpace, Anon, AnonKind, SpaceError, USER_END, USER_START};
+use crate::mm::space::{AddressSpace, Anon, AnonKind, Prefault, SpaceError, USER_END, USER_START};
 use crate::proc::Process;
 
 fn map_error(e: SpaceError) -> Errno {
@@ -87,8 +87,15 @@ enum Backing {
     Zeros,
     /// A file's object, from a page on; counted among its write mappings
     /// if so marked (shared memory a write seal must wait out), and what
-    /// the mapping keeps (a file in use).
-    Object(Arc<vm::object::Object>, u64, bool, Option<vm::map::Keep>),
+    /// the mapping keeps (a file in use). Last, what of its resident pages
+    /// the new mapping gets at once.
+    Object(
+        Arc<vm::object::Object>,
+        u64,
+        bool,
+        Option<vm::map::Keep>,
+        Prefault,
+    ),
 }
 
 /// What a descriptor maps as, for `mmap` at page-aligned `pos`, and the
@@ -116,6 +123,14 @@ fn file_object(
         need = need.with(abi::capsicum::CAP_MMAP_X);
     }
     let f = super::io::current_file(s, fd, &need)?;
+    // What a file's or shared memory's mapping gets of the pages already
+    // there (`vm_mmap_object`). A device's and a dma-buf's get none: those
+    // fault in.
+    let resident = if flags & abi::mman::MAP_PREFAULT_READ != 0 {
+        Prefault::All
+    } else {
+        Prefault::Partial
+    };
     // `path_fileops` has no `fo_mmap`.
     if f.is_path() {
         return Err(Errno::ENODEV);
@@ -128,7 +143,7 @@ fn file_object(
             return Err(Errno::EINVAL);
         }
         return Ok((
-            Backing::Object(object, pos / PAGE_SIZE, writecnt, None),
+            Backing::Object(object, pos / PAGE_SIZE, writecnt, None, resident),
             max,
         ));
     }
@@ -150,7 +165,10 @@ fn file_object(
             return Err(Errno::EINVAL);
         }
         let (object, first) = d.mapping(pos / PAGE_SIZE, len.div_ceil(PAGE_SIZE))?;
-        return Ok((Backing::Object(object, first, false, None), max));
+        return Ok((
+            Backing::Object(object, first, false, None, Prefault::None),
+            max,
+        ));
     }
     let FileKind::Vnode(vf) = f.kind() else {
         return Err(Errno::ENODEV);
@@ -179,7 +197,10 @@ fn file_object(
         }
         let page = pos / PAGE_SIZE;
         let object = d.ops.mmap(page, len.div_ceil(PAGE_SIZE))?;
-        return Ok((Backing::Object(object, page, false, None), max));
+        return Ok((
+            Backing::Object(object, page, false, None, Prefault::None),
+            max,
+        ));
     }
     let v = vf.vnode.vnode();
     match v.kind() {
@@ -208,7 +229,7 @@ fn file_object(
             // can, so none is missed.
             let writecnt = flags & MAP_SHARED != 0 && max.contains(Prot::WRITE);
             Ok((
-                Backing::Object(object, pos / PAGE_SIZE, writecnt, Some(keep)),
+                Backing::Object(object, pos / PAGE_SIZE, writecnt, Some(keep), resident),
                 max,
             ))
         }
@@ -345,6 +366,10 @@ pub(super) fn mmap(
         return Err(Errno::EINVAL);
     }
     let a = Anon {
+        prefault: match &object {
+            Backing::Object(_, _, _, _, how) => *how,
+            Backing::Zeros => Prefault::None,
+        },
         fixed: fixed.then_some(start),
         exclusive: flags & MAP_EXCL != 0,
         // Like FreeBSD, an address without MAP_FIXED is only a hint.
@@ -402,7 +427,7 @@ pub(super) fn mmap(
         }
     }
     let at = in_space(|space| match object {
-        Backing::Object(object, page, writecnt, keep) => {
+        Backing::Object(object, page, writecnt, keep, _) => {
             space.map_object(s, &a, object, page, writecnt, keep)
         }
         Backing::Zeros => space.map_anon(s, &a),
