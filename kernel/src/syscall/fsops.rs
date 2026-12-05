@@ -1351,6 +1351,8 @@ pub(super) fn unmount(s: &Sleepable, path_ptr: u64, flags: u64) -> SysResult {
         return Err(Errno::EPERM);
     }
     p.priv_check(crate::cred::Priv::VfsUnmount)?;
+    // A space set aside may still hold a file of it.
+    crate::mm::space::AddressSpace::reap(s);
     user_path!(path = path_ptr);
     let force = flags & abi::mount::MNT_FORCE != 0;
     let m = if flags & abi::mount::MNT_BYFSID != 0 {

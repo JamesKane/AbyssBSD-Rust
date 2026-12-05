@@ -2118,6 +2118,7 @@ impl Process {
         }
         // Dropping the last reference frees the tables and the pages.
         drop(old);
+        AddressSpace::reap(s);
         self.signals.lock().exec();
         me.sig.lock().exec();
         let closed = self.files.lock(s).exec();
@@ -2592,6 +2593,7 @@ impl Process {
             Err(_) if !vforked => self.space().clear(s),
             Err(_) => {}
         }
+        AddressSpace::reap(s);
         // The program may be written again.
         drop(core::mem::take(&mut *self.text.lock()));
         // Descriptors close before the parent hears: a pipe's reader sees

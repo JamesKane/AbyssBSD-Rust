@@ -20,7 +20,7 @@
 #![cfg_attr(not(feature = "ktest"), allow(dead_code))]
 
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use addr::{PhysAddr, VirtAddr};
 use bootproto::layout::dmap;
@@ -426,6 +426,13 @@ impl From<MapError> for SpaceError {
 static SPACES: SpinLock<alloc::vec::Vec<alloc::sync::Weak<AddressSpace>>> =
     SpinLock::new(alloc::vec::Vec::new());
 
+/// Spaces whose last reference [`AddressSpace::revoke_all`] came to hold:
+/// dropping one releases the files it maps, which may sleep and take a
+/// file's lock, and the revoker may hold one. [`AddressSpace::reap`] drops
+/// them. (`RETIRED_ANY` saves it the lock when there are none.)
+static RETIRED: SpinLock<alloc::vec::Vec<AddressSpace>> = SpinLock::new(alloc::vec::Vec::new());
+static RETIRED_ANY: AtomicBool = AtomicBool::new(false);
+
 /// A user address space.
 pub(crate) struct AddressSpace {
     map: Mutex<VmMap>,
@@ -805,6 +812,44 @@ impl AddressSpace {
             .collect()
     }
 
+    /// Lets go of a reference [`Self::live_spaces`] took. If its owner let
+    /// the space go meanwhile, this is the last one: the space is set
+    /// aside for [`Self::reap`].
+    fn let_go(space: Arc<Self>) {
+        #[cfg(feature = "ktest")]
+        let at = Arc::as_ptr(&space);
+        let Some(space) = Arc::into_inner(space) else {
+            return;
+        };
+        // Test kernels count its entries out now and take it off the list,
+        // which `wait_for_ending` would otherwise wait on.
+        #[cfg(feature = "ktest")]
+        let space = {
+            let mut space = space;
+            let mut frames = Frames;
+            space
+                .tables
+                .get_mut()
+                .clear(&mut frames, VirtAddr::ZERO, USER_END, |va, pa| {
+                    super::mapped::remove(va.get(), pa);
+                });
+            SPACES.lock().retain(|w| !core::ptr::eq(w.as_ptr(), at));
+            space
+        };
+        RETIRED.lock().push(space);
+        RETIRED_ANY.store(true, Ordering::Release);
+    }
+
+    /// Drops the spaces set aside by [`Self::let_go`]. The caller holds no
+    /// lock of a file or a map.
+    pub(crate) fn reap(_: &Sleepable) {
+        if !RETIRED_ANY.load(Ordering::Acquire) || !RETIRED_ANY.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let gone = core::mem::take(&mut *RETIRED.lock());
+        drop(gone);
+    }
+
     /// Removes every mapping of `victims`' pages from every address space
     /// and flushes, so that the pages can be freed: they are out of their
     /// objects already, so no fault finds them again. Waits for each map's
@@ -829,6 +874,7 @@ impl AddressSpace {
             });
             // Flushed in `each_mapping` with the map locked, as `unmap`
             // does; the pages are not freed until every space has.
+            Self::let_go(space);
         }
         #[cfg(feature = "ktest")]
         Self::wait_for_ending(s);

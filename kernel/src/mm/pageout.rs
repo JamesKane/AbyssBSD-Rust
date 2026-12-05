@@ -317,6 +317,7 @@ const MAPPED_BATCH: usize = 256;
 fn reclaim_mapped(s: &Sleepable, want: usize) -> (usize, usize) {
     use super::space::AddressSpace;
     use vm::object::Pick;
+    AddressSpace::reap(s);
     let mut freed = 0;
     let mut looked = 0;
     for _ in 0..AGED_BATCHES {
