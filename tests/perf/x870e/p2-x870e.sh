@@ -32,7 +32,7 @@
 set -u
 S=${1:?usage: p2-x870e.sh WORKDIR RUNS}
 RUNS=${2:?usage: p2-x870e.sh WORKDIR RUNS}
-B=${ABYSS_BOARD:?set ABYSS_BOARD to the X870E's address}
+B=${ABYSS_BOARD:?set ABYSS_BOARD to the address of the X870E}
 HERE=$(cd "$(dirname "$0")" && pwd)
 # The coordinator's CPU, then the workers': one thread of each of eight
 # cores (SMT siblings are 2n and 2n+1 on both kernels).

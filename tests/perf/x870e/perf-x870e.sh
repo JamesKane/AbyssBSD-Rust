@@ -28,7 +28,7 @@ RUNS=${2:?usage: perf-x870e.sh WORKDIR RUNS SUITE...}
 shift 2
 SUITES="$*"
 [ -n "$SUITES" ] || { echo "usage: perf-x870e.sh WORKDIR RUNS SUITE..." >&2; exit 2; }
-B=${ABYSS_BOARD:?set ABYSS_BOARD to the X870E's address}
+B=${ABYSS_BOARD:?set ABYSS_BOARD to the address of the X870E}
 PEER=${ABYSS_PEER:-192.168.0.4}
 PIN_MHZ=${P2_PIN_MHZ:-3000}
 PIN_PERF=${P2_PIN_PERF:-88}

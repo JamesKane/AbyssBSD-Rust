@@ -17,7 +17,7 @@ set -u
 S=${1:?usage: abyss-suite.sh WORKDIR SUITE [KERNEL]}
 SUITE=${2:?usage: abyss-suite.sh WORKDIR SUITE [KERNEL]}
 KERNEL=${3:-}
-B=${ABYSS_BOARD:?set ABYSS_BOARD to the X870E's address}
+B=${ABYSS_BOARD:?set ABYSS_BOARD to the address of the X870E}
 CPUS=${P2_CPUS:-0,2,4,6,8,10,12,14,16}
 SSHOPT="-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 mkdir -p "$S"
