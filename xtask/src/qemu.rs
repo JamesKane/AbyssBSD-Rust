@@ -434,6 +434,7 @@ impl Vm {
             .map_err(|e| format!("{BHYVE_VARS}: {e} (pkg install edk2-bhyve)"))?;
         // A stale instance with our name would make bhyve refuse to start.
         self.cleanup();
+        destroy_dead_instances();
         let status = Command::new("doas").args(["kldload", "-n", "vmm"]).status();
         if !status.is_ok_and(|s| s.success()) {
             return Err("cannot load vmm.ko (doas kldload vmm)".into());
@@ -889,6 +890,46 @@ impl Vm {
     }
 }
 
+/// The process that named the bhyve instance `name`, if the name is one of
+/// [`Vm::bhyve_name`]'s.
+fn instance_owner(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("abyss-")?;
+    let pid = rest.strip_suffix("-peer").unwrap_or(rest);
+    (!pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())).then_some(pid)
+}
+
+/// Destroys the bhyve instances of runs that were killed before
+/// [`Vm::cleanup`], which go on holding their guests' memory: those whose
+/// xtask is gone and that no `bhyve` runs.
+fn destroy_dead_instances() {
+    let Ok(dir) = fs::read_dir("/dev/vmm") else {
+        return;
+    };
+    let found = |program: &str, args: &[&str]| {
+        Command::new(program)
+            .args(args)
+            .stdout(Stdio::null())
+            .status()
+            // Not knowing is not a reason to destroy.
+            .map_or(true, |s| s.code() != Some(1))
+    };
+    for entry in dir.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(pid) = instance_owner(name) else {
+            continue;
+        };
+        if found("ps", &["-p", pid]) || found("pgrep", &["-f", &format!("^bhyve: {name}( |$)")]) {
+            continue;
+        }
+        let _ = Command::new("doas")
+            .args(["bhyvectl", "--destroy"])
+            .arg(format!("--vm={name}"))
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
 /// Each CPU's number, program counter, and frame pointer, from `info
 /// registers -a` (`RIP` and `RBP` on x86, `PC` and `X29` on Arm).
 fn frames_of(regs: &str) -> Vec<(u32, u64, u64)> {
@@ -1044,6 +1085,21 @@ fn strip_ansi(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_our_instances_have_an_owner() {
+        assert_eq!(instance_owner("abyss-10537"), Some("10537"));
+        assert_eq!(instance_owner("abyss-10537-peer"), Some("10537"));
+        for other in [
+            "abyss-build-16",
+            "abyss-",
+            "abyss--peer",
+            "guest-12",
+            "abyss-12a",
+        ] {
+            assert_eq!(instance_owner(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn frames_from_info_registers() {
