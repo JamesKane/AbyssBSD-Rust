@@ -854,8 +854,12 @@ After P11.3-P11.5, which all change what is measured.
      and this one land on from boot to boot (three boots each, in turn: before 16.3, 17.4, 16.3;
      after 17.5, 17.5, 16.4), and `proc.vfork_exec` moves with it. The upper level is 1.11 of
      stock's `fork`, and the component, 1.00 to 1.02, is the closest to the bound there.
-  2. Reservations in `sys/vm`, anonymous objects first: a fault whose aligned 2 MiB lies within
-     the entry, with address and object index congruent, takes its page from a reserved block
+  2. Reservations in `sys/vm`, anonymous objects first. Anonymous memory needs no aligned
+     placement (`vm_map_find` drops `VMFS_OPTIMAL_SPACE` with no object yet): an object made for
+     a mapping is coloured by its address (`vm_object_color`), so that a block of indices lines
+     up with a 2 MiB of addresses wherever the mapping lies. Mappings of 2 MiB or more of
+     existing objects are what get aligned addresses (`pmap_align_superpage`; step 6). A fault
+     whose aligned 2 MiB, by colour, lies within the entry takes its page from a reserved block
      (`alloc_block_as_pages`, whose pages free singly). A page freed or taken breaks the claim;
      the page daemon returns the unfilled pages of the oldest reservations first. With it an
      off switch on the command line (FreeBSD's `vm.pmap.pg_ps_enabled`, arm64's
