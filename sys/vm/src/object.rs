@@ -235,13 +235,13 @@ pub unsafe trait PageOps: Sync {
     unsafe fn claim(&self, _pfn: Pfn, _from: Option<Pfn>) {
         unreachable!("a frame claimed that no block handed out");
     }
-    /// Takes back the unused reserved frame `pfn`.
+    /// Takes back the `count` unused reserved frames from `first` on.
     ///
     /// # Safety
     ///
-    /// As [`Self::claim`]'s of `pfn`: the frame is released once, and
+    /// As [`Self::claim`]'s of each of them: a frame is released once, and
     /// never claimed after.
-    unsafe fn release_reserved(&self, _pfn: Pfn) {
+    unsafe fn release_reserved(&self, _first: Pfn, _count: u64) {
         unreachable!("a frame released that no block handed out");
     }
     /// A new page that `fill` writes (all of it), or `None` when memory is

@@ -117,15 +117,24 @@ impl Reservation {
         Some(Pfn(self.first.0 + at))
     }
 
-    /// Gives the unused frames back; returns how many.
+    /// Gives the unused frames back, each run of them at once (as
+    /// `vm_reserv_break`); returns how many.
     fn release(self, ops: &dyn PageOps) -> u64 {
-        for at in 0..PAGES {
-            if self.unused[(at / 64) as usize] & (1 << (at % 64)) != 0 {
-                // SAFETY: the bit says the frame of the block `ops` handed
-                // out is neither claimed nor released, and `self`, which
-                // alone says so, goes here.
-                unsafe { ops.release_reserved(Pfn(self.first.0 + at)) };
+        let unused = |at: u64| self.unused[(at / 64) as usize] & (1 << (at % 64)) != 0;
+        let mut at = 0;
+        while at < PAGES {
+            if !unused(at) {
+                at += 1;
+                continue;
             }
+            let first = at;
+            while at < PAGES && unused(at) {
+                at += 1;
+            }
+            // SAFETY: the bits say these frames of the block `ops` handed
+            // out are neither claimed nor released, and `self`, which alone
+            // says so, goes here.
+            unsafe { ops.release_reserved(Pfn(self.first.0 + first), at - first) };
         }
         self.left
     }

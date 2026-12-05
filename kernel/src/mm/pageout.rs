@@ -164,8 +164,6 @@ fn daemon(s: &Sleepable) {
             // looked for (`vm_reserv_reclaim_inactive`).
             let broke = vm::object::reserv::reclaim(t.shortage(free_count()));
             if broke > 0 {
-                // To where the count below sees them.
-                super::drain_page_cache();
                 DFREE.fetch_add(broke, Ordering::Relaxed);
                 WORKED.fetch_add(broke, Ordering::Relaxed);
             }

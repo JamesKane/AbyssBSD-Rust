@@ -518,11 +518,11 @@ unsafe impl PageOps for Memory {
         assert!(was.is_none(), "a frame in two places");
     }
 
-    unsafe fn release_reserved(&self, pfn: Pfn) {
-        assert!(
-            self.reserved.lock().unwrap().remove(&pfn.0),
-            "released twice"
-        );
+    unsafe fn release_reserved(&self, first: Pfn, count: u64) {
+        let mut reserved = self.reserved.lock().unwrap();
+        for n in first.0..first.0 + count {
+            assert!(reserved.remove(&n), "released twice");
+        }
     }
 
     fn free(&self, pfn: Pfn) {

@@ -479,30 +479,47 @@ impl<'a> PhysAllocator<'a> {
                     PageState::Free,
                 ));
             }
-            let base = self.index_in(s, first);
-            for k in 0..n {
-                let page = self.pages[base + k];
-                if page.state != PageState::Allocated || page.order != 0 {
-                    return Err(FreeError::NotAllocated(
-                        first.add(k as u64),
-                        Order::ZERO,
-                        page.state,
-                    ));
-                }
-            }
-            let mut at = 0;
-            while at < n {
-                let p = first.0 + at as u64;
-                let mut k = (p.trailing_zeros() as usize).min(ORDERS - 1);
-                while at + (1 << k) > n {
-                    k -= 1;
-                }
-                let order = Order(u8::try_from(k).unwrap_or(0));
-                self.pages[base + at].order = order.get();
-                self.free(Pfn(p), order)?;
-                at += 1 << k;
-            }
+            self.free_run_in(s, first, n)?;
             i += n;
+        }
+        Ok(())
+    }
+
+    /// Frees `count` frames from `first` on, each an allocated page of its
+    /// own (as [`PhysAllocator::alloc_block_as_pages`] makes them), as the
+    /// largest blocks they form (`vm_phys_enqueue_contig`).
+    pub fn free_run(&mut self, first: Pfn, count: usize) -> Result<(), FreeError> {
+        let s = self.segment_of(first).ok_or(FreeError::Unmanaged(first))?;
+        if first.0 + count as u64 > self.segments[s].seg.end.0 {
+            return Err(FreeError::Unmanaged(first.add(count as u64 - 1)));
+        }
+        self.free_run_in(s, first, count)
+    }
+
+    /// [`Self::free_run`] within segment `s`.
+    fn free_run_in(&mut self, s: usize, first: Pfn, n: usize) -> Result<(), FreeError> {
+        let base = self.index_in(s, first);
+        for k in 0..n {
+            let page = self.pages[base + k];
+            if page.state != PageState::Allocated || page.order != 0 {
+                return Err(FreeError::NotAllocated(
+                    first.add(k as u64),
+                    Order::ZERO,
+                    page.state,
+                ));
+            }
+        }
+        let mut at = 0;
+        while at < n {
+            let p = first.0 + at as u64;
+            let mut k = (p.trailing_zeros() as usize).min(ORDERS - 1);
+            while at + (1 << k) > n {
+                k -= 1;
+            }
+            let order = Order(u8::try_from(k).unwrap_or(0));
+            self.pages[base + at].order = order.get();
+            self.free(Pfn(p), order)?;
+            at += 1 << k;
         }
         Ok(())
     }
@@ -766,6 +783,24 @@ mod tests {
             assert!(a.free_batch(&mut [p, p]).is_err());
             a.free(p, Order::ZERO).unwrap();
             assert!(a.free_batch(&mut [p]).is_err());
+        });
+    }
+
+    #[test]
+    fn a_run_of_singles_frees_as_blocks() {
+        with(&[seg(0, 4096, 0)], |a| {
+            a.add_free(Pfn(0), Pfn(4096));
+            let whole = a.free_blocks(DomainId(0));
+            let nine = Order::new(9).unwrap();
+            let p = a.alloc_block_as_pages(nine, DomainId(0)).unwrap();
+            // Pages claimed from its middle go back one at a time.
+            a.free(p.add(7), Order::ZERO).unwrap();
+            assert!(a.free_run(p, 8).is_err(), "one of them is free");
+            a.free_run(p, 7).unwrap();
+            a.free_run(p.add(8), 504).unwrap();
+            assert_eq!(a.free_blocks(DomainId(0)), whole);
+            assert!(a.free_run(p, 1).is_err(), "freed already");
+            assert!(a.free_run(Pfn(4095), 2).is_err(), "past the end");
         });
     }
 

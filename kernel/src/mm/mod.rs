@@ -344,6 +344,19 @@ pub(crate) fn drain_page_cache() {
     });
 }
 
+/// Frees `count` frames from `pa` on, single allocated pages all, straight
+/// to the buddy allocator under one hold of its lock.
+pub(crate) fn free_single_pages_run(pa: PhysAddr, count: u64) {
+    let mut phys = PHYS.lock();
+    let phys = phys
+        .as_mut()
+        .expect("free_single_pages_run before the buddy allocator");
+    if let Err(e) = phys.free_run(Pfn::containing(pa), usize::try_from(count).unwrap_or(0)) {
+        panic!("free_single_pages_run: {e}");
+    }
+    publish(phys);
+}
+
 /// Returns a block from [`alloc_pages`]. A bad free is a kernel bug.
 pub(crate) fn free_pages(pa: PhysAddr, order: Order) {
     let pfn = Pfn::containing(pa);

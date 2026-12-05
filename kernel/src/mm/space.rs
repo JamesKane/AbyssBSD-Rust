@@ -33,7 +33,9 @@ use vm::map::{Entry, MapError, Prot, VmMap};
 use vm::object::{MemAttr, PageOps};
 use vm::{Order, PAGE_SIZE, Pfn};
 
-use super::{Format, Frames, alloc_pages_for, alloc_single_pages_block, free_pages};
+use super::{
+    Format, Frames, alloc_pages_for, alloc_single_pages_block, free_pages, free_single_pages_run,
+};
 
 /// [`PAGE_SIZE`] as a length.
 const PAGE_BYTES: usize = 4096;
@@ -198,9 +200,12 @@ unsafe impl PageOps for KernelPages {
         }
     }
 
-    unsafe fn release_reserved(&self, pfn: Pfn) {
-        RESERVED_FRAMES.add(-1, core::sync::atomic::Ordering::Relaxed);
-        free_pages(pfn.addr(), Order::ZERO);
+    unsafe fn release_reserved(&self, first: Pfn, count: u64) {
+        RESERVED_FRAMES.add(
+            -i64::try_from(count).unwrap_or(0),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+        free_single_pages_run(first.addr(), count);
     }
 
     fn uncache(&self, pfn: Pfn) {

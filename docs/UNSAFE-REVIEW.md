@@ -3649,6 +3649,11 @@ it wakes, so it wakes earlier than FreeBSD's would, not later); a caller allocat
 under a `SpinLock`, if one exists, would reclaim with interrupts off, as `reclaim_clean` there
 already would.
 
+Since the review, the lead changed `release_reserved` to take a run of frames, freed to the
+buddy allocator as blocks (`PhysAllocator::free_run`, which checks that each is an allocated
+single page): returning them one at a time cost `exec` 35 us with reservations on. Each frame of
+a run is under the contract above.
+
 ### sys/vm/src/object.rs
 
 - Changed sites: `unsafe trait PageOps` (`reserve_block`, `claim`, `release_reserved` and their
