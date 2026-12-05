@@ -682,11 +682,35 @@ After P11.3-P11.5, which all change what is measured.
     | loader only | 18.5, 0.00; 1.0 | 18.8, 0.00; 2.0 |
     | static program | 47.1, 0.09; 1.1 | 45.4, 0.02; 1.0 |
 
-    So loading `libc` takes AbyssBSD about 50 more faults a start than stock. One candidate, not
-    measured: FreeBSD maps the resident pages of a file at `mmap` (`vm_mmap.c`, `MAP_PREFAULT` or
-    `MAP_PREFAULT_PARTIAL`), and AbyssBSD's `mmap` accepts `MAP_PREFAULT_READ` and does not. Why
-    dynamic starts still report one voluntary switch fewer than stock is open too, as is what either
-    costs. Where each system places the images is below.
+    So loading `libc` took AbyssBSD about 50 more faults a start than stock. The cause was
+    `mmap`: FreeBSD maps what a file or shared memory object already holds as it maps it
+    (`vm_mmap_object`, `vm_map_pmap_enter`: the pages in the mapping's first 96, or all of them
+    with `MAP_PREFAULT_READ`, which `rtld` passes for a library's segments), and AbyssBSD
+    accepted the flag and mapped nothing. It now does as FreeBSD does, for `shmat` too
+    (`mapflags`, which also passes on stock FreeBSD 15.1). X870E, 3,000 MHz, the same counter,
+    old and new kernels booted in turn:
+
+    | Per start | Before | After | Stock (earlier boot) |
+    |---|---|---|---|
+    | `/usr/bin/true`, minor faults | 146.5 | 95.5 | 95.8 |
+    | loader only | 18.5 | 18.5 | 18.8 |
+    | static program | 47.1 | 47.1 | 45.4 |
+    | cold `/usr/bin/factor` | 405 | 273, 274 | 273, 274 |
+
+    Time per start (`fork`, `execv`, `wait4` from a dynamically linked parent, pinned to one
+    CPU; medians of 15 runs of 500; five such medians for each kernel, from three boots of each):
+    `/usr/bin/true` took 280 to 283 µs before and 263 to 268 after, about 6% less. Loader only
+    (72 to 75 µs) and the static program (89 to 92) did not change. Stock, one boot: 312, 72 and
+    90.
+
+    Still open. Dynamic starts report one voluntary switch where stock reports two. And a
+    program forked from a dynamically linked parent takes about 29 faults more than one forked
+    from a static parent, where on stock the difference is about 5, before this change and after
+    (`/usr/bin/true`: 123.5 against 95.5; stock 101 against 96). One candidate, not measured:
+    FreeBSD's `fork` copies the parent's mappings into the child (`pmap_copy`), and AbyssBSD's
+    child starts with empty page tables. The slow-core trials above and below were all run
+    before the `mmap` change and have not been repeated. Where each system places the images is
+    below.
   - AbyssBSD only: 43 of 249 trials had the lowest of the four readings 1.5 to 4.5 ns above
     fast, and none of stock's 252. In 42 of the 43 all four stayed under the slow threshold,
     mostly between 62 and 64 ns; the two threads differed by over 1 ns at some time in 12. The
