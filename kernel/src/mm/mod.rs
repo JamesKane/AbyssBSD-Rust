@@ -480,6 +480,13 @@ pub(crate) mod mapped {
     }
 }
 
+/// How many free blocks of each order the objects' zone has, for a test's
+/// failure message.
+#[cfg(feature = "ktest")]
+pub(crate) fn zone_blocks() -> Option<impl core::fmt::Debug> {
+    PHYS.lock().as_ref().map(|a| a.free_blocks(USER_ZONE))
+}
+
 /// Frame counts from the buddy allocator; cached pages count as free.
 pub(crate) fn phys_stats() -> phys::Stats {
     let mut s = PHYS

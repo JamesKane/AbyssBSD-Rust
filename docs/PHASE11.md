@@ -870,6 +870,15 @@ After P11.3-P11.5, which all change what is measured.
      for `tmpfs` files. The switch is FreeBSD's tunable, `vm.pmap.pg_ps_enabled=1` (arm64
      `vm.pmap.superpages_enabled=1`), off by default until step 3 shows a gain. Host tests and
      the memory and low-memory kernel tests pass on both architectures, switch off and on.
+     Cost with the switch on and nothing yet to gain, bhyve `p4` (AbyssBSD's own times):
+     `vm.fault.anon` 807 ns off, 813 on; `vm.fault.cow` and `vm.mmap` within 3%. `proc.exec` first
+     went 90.5 to 125.4 us and `vfork_exec` 95.0 to 129.1, the unused frames of each program's
+     reservations going back one at a time; given back in runs, as `vm_reserv_break`, 103.0 and
+     108.5 (fork 19.3 to 20.2). `proc` stays within the gate (0.864 against stock in the same
+     run), but step 3 must win this back before the switch goes on by default. Not measured with
+     it on: `swap`, the footprint under a large heap, the X870E. Frames in the CPUs' page caches
+     can leave no 2 MiB block free although most memory is (seen in the kernel tests, switch
+     on); a reservation then is not made and the fault takes a single page.
   3. Promotion when a reservation is full and the table's entries agree (write only if all pages
      are the object's own and dirty); demotion for partial `munmap` and `mprotect`,
      copy-on-write, wiring, the page daemon's revocation, and debugger writes.

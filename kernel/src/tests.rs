@@ -6019,6 +6019,20 @@ mod user_memory {
             const BLOCK: u64 = reserv::PAGES * PAGE;
             let s = cx();
             let before = settled_free_pages(&s);
+            // Single pages in the CPUs' caches may lie in every 2 MiB that
+            // is otherwise free: back to the buddy allocator, to merge.
+            let drain: Vec<_> = (0..u32::try_from(sched::online_cpus()).unwrap())
+                .map(|cpu| {
+                    sched::Builder::new("drain")
+                        .bind(hal::CpuId(cpu))
+                        .spawn(|_| crate::mm::drain_page_cache())
+                        .unwrap()
+                })
+                .collect();
+            for d in drain {
+                d.join(&s);
+            }
+            sched::reap_zombies();
             let was = reserv::enabled();
             reserv::set_enabled(true);
             let made = reserv::made();
@@ -6032,7 +6046,12 @@ mod user_memory {
             for page in [7u64, 0, 511, 8] {
                 UserPtr::<u64>::new(a + page * PAGE).write(&(page + 1)).unwrap();
             }
-            assert!(reserv::made() > made, "no reservation made");
+            assert!(
+                reserv::made() > made,
+                "no reservation made: {} free in the zone, blocks {:?}",
+                crate::mm::free_count(),
+                crate::mm::zone_blocks(),
+            );
             let first = pa(a);
             assert_eq!(first % BLOCK, 0);
             for page in [7u64, 511, 8] {
