@@ -840,21 +840,26 @@ After P11.3-P11.5, which all change what is measured.
   next:
   1. `lib/cpu/pt`: every range operation understands a 2 MiB user leaf. Today `clear`,
      `protect` and `age` pass large leaves by, which would be a defect once a user space holds
-     one. A range covering the leaf acts on it; part of it demotes into a table set aside at
-     promotion, so demotion cannot fail for memory. arm64 breaks before it makes, as FreeBSD's
-     pmap does. Host tests.
+     one. A range covering the leaf acts on it; `clear` or `protect` of part of it demotes
+     first, into a table set aside at promotion or else a new one; with no memory for one, the
+     whole mapping goes and faults back in (`pmap_demote_pde_abort`; only a wired mapping must
+     keep its table). Aging never demotes: as `pmap_ts_referenced`, the referenced bit the 512
+     pages share is cleared when the one page a hash of address and space picks is asked about.
+     Callers that count 4 KiB mappings (the test kernels' accounting) count all of a large
+     leaf's. arm64 breaks before it makes, as FreeBSD's pmap does. Host tests.
   2. Reservations in `sys/vm`, anonymous objects first: a fault whose aligned 2 MiB lies within
      the entry, with address and object index congruent, takes its page from a reserved block
      (`alloc_block_as_pages`, whose pages free singly). A page freed or taken breaks the claim;
-     the page daemon returns the unfilled pages of the oldest reservations first.
+     the page daemon returns the unfilled pages of the oldest reservations first. With it an
+     off switch on the command line (FreeBSD's `vm.pmap.pg_ps_enabled`, arm64's
+     `superpages_enabled`), so that each later step is compared on and off with one kernel.
   3. Promotion when a reservation is full and the table's entries agree (write only if all pages
      are the object's own and dirty); demotion for partial `munmap` and `mprotect`,
      copy-on-write, wiring, the page daemon's revocation, and debugger writes.
   4. `fork`: the write protection acts on large entries, and the child gets a copy of each (the
      check against the object, under the child's map lock, that the 4 KiB copy made).
-  5. What programs see: `AT_PAGESIZESLEN`, `getpagesizes`, `mincore`'s super bit, FreeBSD's
-     `vm.pmap.pg_ps_enabled` (and arm64's `superpages_enabled`) tunables, which also give an
-     off switch for comparing.
+  5. What programs see: `AT_PAGESIZESLEN`, `getpagesizes`, `mincore`'s super bit, and the
+     switches' sysctls.
   6. File objects, and then the 4 KiB part of `pmap_copy`: the 29 faults are of small mappings
      (libraries), which superpages of the heap do not remove, so the copy has to become cheap
      (about 40 ns a page as tried, stock's about 25) and be judged by time.
@@ -927,6 +932,9 @@ After P11.3-P11.5, which all change what is measured.
     `fs.suj.par_create` 2.67, `swap.in` 2.05, `fs.tmpfs.create` 1.53 (the two levels noted
     above), `fs.tmpfs.fsync` 1.27.
   - After the runs, AbyssBSD's ESP and root on the X870E checked clean from stock.
+- The X870E report tool stamps the revision checked out when the report is made. The
+  2026-12-05 reports say `37d6ba5d`, the deployed kernel's (edited from `afc771e4`, which
+  changes only the scripts).
 - A full run of `p11` takes about 50 minutes a system, so three runs are some five hours.
 
 - **The P11 suite** (PERFORMANCE.md §5): the AbyssBSD build, clean and incremental, on both
