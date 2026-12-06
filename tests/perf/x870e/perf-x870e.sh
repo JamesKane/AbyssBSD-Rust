@@ -94,6 +94,7 @@ restore() {
 # p7's peers on the build server, started under CI's lock and stopped after
 # each run; their pids are in ~/abyss/perf/p7peer.pids.
 case " $SUITES " in *" p7 "*) p7=1 ;; *) p7= ;; esac
+case " $SUITES " in *" p11 "*) p11=1 ;; *) p11= ;; esac
 peer_stop() {
 	[ -n "$p7" ] || return 0
 	timeout 60 ssh $SSHOPT $BUILD 'f=~/abyss/perf/p7peer.pids; [ -f $f ] && kill $(cat $f) 2>/dev/null; rm -f $f' || true
@@ -153,6 +154,9 @@ push_inputs() {
 	if [ -n "$p7" ]; then
 		scp -q $SSHOPT -o UserKnownHostsFile=$kh $IND/iperf3 $IND/libiperf.so.0 root@$B:/root/perf/ || return 1
 	fi
+	if [ -n "$p11" ]; then
+		scp -q $SSHOPT -o UserKnownHostsFile=$kh $IND/ubench-p11 $IND/abyss.tar root@$B:/root/perf/ || return 1
+	fi
 }
 
 # Stage the inputs from the build server once.
@@ -166,9 +170,23 @@ if [ ! -f $IND/.done ]; then
 	scp -q $BUILD:abyss/perf/iperf3-3.22/usr/local/lib/libiperf.so.0 $IND/libiperf.so.0 || exit 1
 	touch $IND/.done
 fi
+# p11's inputs: its ubench, and the tree under test (not what builds make).
+if [ -n "$p11" ]; then
+	[ -f $IND/ubench-p11 ] || scp -q $BUILD:abyss/perf/ubench-p11 $IND/ || { log "cannot fetch ubench-p11"; exit 1; }
+	R=$(cd "$HERE/../../.." && pwd)
+	( cd "$R" && tar -cf $IND/abyss.tar --exclude=./target --exclude=./build --exclude=./.git --exclude=./.claude . ) || exit 1
+fi
 
-last=${SUITES##* }
-need=$#
+# p11 is two boots a run: the builds and the journaled file system on the
+# whole machine, then the swap on 2 GiB (hw.physmem, on stock's
+# /boot/loader.conf.local and on AbyssBSD's command line, both put back).
+if [ "$SUITES" = p11 ]; then STAGES="p11 p11.swap"; else STAGES="$SUITES"; fi
+need=$(echo $STAGES | wc -w)
+last=${STAGES##* }
+LOADER=/boot/loader.conf.local
+physmem_on() { fb "grep -q '^hw.physmem=' $LOADER 2>/dev/null || echo 'hw.physmem=\"2G\"' >> $LOADER"; }
+physmem_off() { fb "sed -i '' '/^hw.physmem=/d' $LOADER; true"; }
+trap 'physmem_off 2>/dev/null; restore' EXIT
 for run in $(seq 0 $((RUNS - 1))); do
 	if [ $((run % 2)) -eq 0 ]; then order="freebsd abyss"; else order="abyss freebsd"; fi
 	for side in $order; do
@@ -177,27 +195,39 @@ for run in $(seq 0 $((RUNS - 1))); do
 			continue
 		fi
 		rm -f "$out.tmp"
-		# Each run on a fresh boot; AbyssBSD's with the clock pin.
-		boot_to freebsd
-		set_cmdline freebsd "$CMDLINE_NORMAL abyss.bench.pin_perf=$PIN_PERF${ABYSS_CMDLINE_EXTRA:+ $ABYSS_CMDLINE_EXTRA}" || { log "could not set AbyssBSD's command line"; exit 1; }
-		if [ "$side" = abyss ]; then
-			boot_to abyss
-		fi
-		os=$(which_os)
-		[ "$os" = "$side" ] || { log "machine is $os, not $side"; exit 1; }
-		push_inputs $side || { log "could not push the inputs to $side"; exit 1; }
-		log "run $((run + 1))/$RUNS: $side ($SUITES)"
 		start=$(date +%s)
-		peer_start
-		run_watched $side "env PERF_PEER=$PEER PERF_PIN_MHZ=$PIN_MHZ sh /root/perf/perf-run.sh $SUITES" "$out.tmp"
-		rc=$?
-		peer_stop
-		ends=$(grep -c '^kbench end' "$out.tmp")
-		if [ $rc -ne 0 ] || [ "$ends" -ne $need ]; then
-			log "run $((run + 1)) on $side failed (exit $rc, $ends of $need suites): $out.tmp"
-			tail -5 "$out.tmp"
-			exit 1
-		fi
+		for stage in $STAGES; do
+			extra=${ABYSS_CMDLINE_EXTRA:+ $ABYSS_CMDLINE_EXTRA}
+			boot_to freebsd
+			physmem_off
+			[ "$stage" != p11.swap ] || extra="$extra hw.physmem=2G"
+			[ "$stage$side" != p11.swapfreebsd ] || physmem_on
+			# Each stage on a fresh boot; AbyssBSD's with the clock pin.
+			set_cmdline freebsd "$CMDLINE_NORMAL abyss.bench.pin_perf=$PIN_PERF$extra" || { log "could not set AbyssBSD's command line"; exit 1; }
+			if [ "$side" = abyss ]; then
+				boot_to abyss
+			elif [ "$stage" = p11.swap ]; then
+				# Stock reads its loader.conf at boot.
+				fb 'efibootmgr -n -b 0002 >/dev/null && shutdown -r now' > /dev/null 2>&1; sleep 60
+				boot_to freebsd
+			fi
+			os=$(which_os)
+			[ "$os" = "$side" ] || { log "machine is $os, not $side"; exit 1; }
+			push_inputs $side || { log "could not push the inputs to $side"; exit 1; }
+			log "run $((run + 1))/$RUNS: $side ($stage)"
+			peer_start
+			run_watched $side "env PERF_PEER=$PEER PERF_PIN_MHZ=$PIN_MHZ sh /root/perf/perf-run.sh $stage" "$out.stage"
+			rc=$?
+			peer_stop
+			ends=$(grep -c '^kbench end' "$out.stage")
+			if [ $rc -ne 0 ] || [ "$ends" -ne 1 ]; then
+				log "run $((run + 1)) on $side failed at $stage (exit $rc, $ends of 1 suites): $out.stage"
+				tail -5 "$out.stage"
+				exit 1
+			fi
+			cat "$out.stage" >> "$out.tmp"
+			rm -f "$out.stage"
+		done
 		mv "$out.tmp" "$out"
 		log "run $((run + 1)) on $side done in $(( $(date +%s) - start )) s"
 	done

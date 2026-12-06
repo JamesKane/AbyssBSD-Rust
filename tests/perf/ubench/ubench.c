@@ -1145,7 +1145,7 @@ suite_p5(void)
 #define	UB_SUJ		"/bench"
 #define	UB_SUJ_DISK	"/dev/nda1"
 #define	UB_PAR		8		/* processes of the parallel storms */
-#define	UB_SWAP_DISK	"/dev/vtbd1"
+#define	UB_SWAP_DISK	"/dev/vtbd1"	/* unless UBENCH_SWAP_DISK */
 #define	UB_SWAP_BYTES	(4UL << 30)
 #define	UB_SWAP_RAND	50000		/* random page reads per round */
 #define	UB_P11_LOG	"/root/p11.log"
@@ -1311,10 +1311,15 @@ p11_swap(void)
 	const uint64_t pages = UB_SWAP_BYTES / UB_PAGE;
 	double out[UB_ROUNDS], in[UB_ROUNDS], rnd[UB_ROUNDS];
 	uint64_t x = 88172645463325252ULL;
+	const char *swap = getenv("UBENCH_SWAP_DISK");
+	char cmd[PATH_MAX + 64];
 
 	/* The root disk's own swap partition off, the swap disk on. */
-	sh_timed("swapoff -a > " UB_P11_LOG " 2>&1; swapon " UB_SWAP_DISK
-	    " >> " UB_P11_LOG " 2>&1");
+	if (swap == NULL || *swap == '\0')
+		swap = UB_SWAP_DISK;
+	snprintf(cmd, sizeof(cmd), "swapoff -a > " UB_P11_LOG
+	    " 2>&1; swapon %s >> " UB_P11_LOG " 2>&1", swap);
+	sh_timed(cmd);
 	bind_cpu(1);
 	for (int r = 0; r < UB_ROUNDS; r++) {
 		char *m = mmap(NULL, UB_SWAP_BYTES, PROT_READ | PROT_WRITE,

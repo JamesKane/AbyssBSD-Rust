@@ -5,7 +5,7 @@
 # perf-x870e.sh, as tests/perf/board/perf-run.sh is of the Orange Pi's.
 # Prints the kbench lines, the suites once for the class `all`.
 #
-# Usage: perf-run.sh SUITE... (p4, p5, p6, p7). The inputs are in /root/perf
+# Usage: perf-run.sh SUITE... (p4, p5, p6, p7, p11, p11.swap). The inputs are in /root/perf
 # on the side's own root: ubench, ubench-p6, tree.tar, fsx, and for p7
 # p7-run.sh, iperf3 and libiperf.so.0. p5's scratch disk is the GPT
 # partition `abyssbench` on the media NVMe. p7's far end is PERF_PEER (the
@@ -16,6 +16,12 @@
 # suites chrooted into it. Both get a fresh tmpfs /tmp, every core at the
 # one clock PERF_PIN_MHZ (stock's fixed P-state; AbyssBSD booted with
 # abyss.bench.pin_perf), powerd stopped, and idle at C1.
+#
+# p11 builds on AbyssBSD's root, so stock mounts it read-write: the Rust
+# toolchain in /opt/rust and FreeBSD's sources in /usr/src (p11-prepare.sh),
+# the tree under test from /root/perf/abyss.tar into a fresh /root/abyss.
+# `p11` runs ubench's build, kbuild and suj; `p11.swap` its swap, over the
+# partition `fbsdswap`, on a boot with 2 GiB (hw.physmem; perf-x870e.sh).
 set -eu
 IN=/root/perf
 SCRATCH=/dev/gpt/abyssbench
@@ -81,7 +87,9 @@ if [ $side = freebsd ]; then
 	pin
 	sysctl -q hw.acpi.cpu.cx_lowest=C1 >/dev/null
 	mkdir -p $root
-	df $root | grep -q abyssroot || mount -r /dev/gpt/abyssroot $root
+	ro=-r
+	case " $* " in *" p11"*) ro= ;; esac
+	df $root | grep -q abyssroot || mount $ro /dev/gpt/abyssroot $root
 	df $root/dev | grep -q devfs || mount -t devfs devfs $root/dev
 fi
 # Both sides at the pinned clock, within 1%.
@@ -98,12 +106,26 @@ if ! clock=$(clock_ok); then
 	pin
 	clock=$(clock_ok) || { echo "$clock" >&2; echo "perf-run: the clock is not at $PIN MHz" >&2; exit 1; }
 fi
+case " $* " in *" p11"*)
+	[ -x $root/opt/rust/bin/cargo ] && [ -f $root/usr/src/Makefile ] ||
+	    { echo "perf-run: no toolchain or sources: p11-prepare.sh" >&2; exit 1; }
+	case " $* " in *" p11.swap"*)
+		[ "$(sysctl -n hw.physmem)" -lt 3000000000 ] ||
+		    { echo "perf-run: p11.swap needs a boot with hw.physmem of 2 GiB" >&2; exit 1; } ;;
+	esac
+	rm -rf $root/root/abyss $root/root/p11.log
+	mkdir -p $root/root/abyss $root/usr/obj ;;
+esac
 for d in tmp bench benchtmp; do
 	[ -d $root/$d ] || { echo "perf-run: no $root/$d" >&2; exit 1; }
 done
 mount -t tmpfs tmpfs $root/tmp
 cp $IN/ubench $IN/tree.tar $IN/fsx $root/tmp/
 cp $IN/ubench-p6 $root/tmp/ubench-p6
+case " $* " in *" p11"*)
+	tar -xf $IN/abyss.tar -C $root/root/abyss
+	cp $IN/ubench-p11 $root/tmp/ubench-p11 ;;
+esac
 case " $* " in *" p7 "*) cp $IN/p7-run.sh $IN/iperf3 $IN/libiperf.so.0 $root/tmp/ ;; esac
 
 # A quiet start: boot's own work done (rc's background fsck, then no
@@ -145,6 +167,12 @@ for suite in "$@"; do
 	case $suite in
 	p6) run /tmp/ubench-p6 p6 ;;
 	p7) run sh /tmp/p7-run.sh $PEER ;;
+	p11) run env HOME=/root PATH=/opt/rust/bin:/sbin:/bin:/usr/sbin:/usr/bin /tmp/ubench-p11 p11 build kbuild suj ;;
+	p11.swap)
+		# The host's swap, which the chroot's fstab does not list.
+		swapoff -a > /dev/null 2>&1 || true
+		run env HOME=/root PATH=/opt/rust/bin:/sbin:/bin:/usr/sbin:/usr/bin \
+		UBENCH_SWAP_DISK=/dev/gpt/fbsdswap /tmp/ubench-p11 p11 swap ;;
 	*) run /tmp/ubench $suite ;;
 	esac
 done
