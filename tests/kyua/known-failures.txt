@@ -122,7 +122,6 @@ sbin/swapon/swapon_test:attach_md_eli           # no GEOM_ELI class (`geli oneti
 sbin/swapon/swapon_test:attach_dev_md_eli       # no GEOM_ELI class (`geli onetime`): GELI comes with M-Z (ROADMAP)
 sbin/swapon/swapon_test:attach_mdX_eli          # no GEOM_ELI class (`geli onetime`): GELI comes with M-Z (ROADMAP)
 sbin/swapon/swapon_test:attach_dev_mdX_eli      # no GEOM_ELI class (`geli onetime`): GELI comes with M-Z (ROADMAP)
-sys/vm/mlock_test:mlock__superpage_fault        # skipped ("initial superpage promotion failed"): hw.pagesizes lists 2 MiB on amd64, but a shared memory object (shm_open) has no reservations, so its mapping is not promoted; the file-object half of PHASE11 design step 6
 
 # P11.6's run in bhyve (2026-12-03): what needs only a reason.
 lib/libkvm/kvm_geterr_test:kvm_geterr_positive_test_no_error # kvm_open of the live kernel (/dev/mem, a symbol table libkvm can read): none, by design

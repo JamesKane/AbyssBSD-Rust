@@ -133,7 +133,7 @@ impl Shm {
     /// A new empty object (`shm_alloc`).
     fn new(cred: &Ucred, mode: u16, seals: u32, flags: u32) -> Arc<Self> {
         let now = super::now();
-        let object = Object::anonymous(crate::mm::space::page_ops());
+        let object = Object::anonymous(crate::mm::space::page_ops()).reserving();
         object.set_limit(0);
         let shm = Arc::new(Self {
             object,

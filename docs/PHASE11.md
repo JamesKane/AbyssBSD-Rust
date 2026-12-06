@@ -946,9 +946,12 @@ After P11.3-P11.5, which all change what is measured.
   5. **Done** (2026-12-06). `AT_PAGESIZES` and `hw.pagesizes` list 2 MiB after the base page on
      amd64 when superpages are on (`vm.pmap.pg_ps_enabled`); `mincore` already gave the size's
      index. arm64 stays at the base page: FreeBSD lists its 64 KiB contiguous size between, which
-     these tables do not use. The kyua case `mlock__superpage_fault` now runs and skips at
-     "initial superpage promotion failed": its mapping is of a shared memory object, which has
-     no reservations (the file-object half of step 6).
+     these tables do not use. The kyua case `mlock__superpage_fault` passes (2026-12-06): shared
+     memory objects (`shm_open`) take reservations as a process's anonymous memory does
+     (`Object::reserving`), and `mlock` maps what is resident of its range, so that a locked
+     mapping is large where a block is full (`vm_map_wire` faults each page in). Files' own
+     objects and `tmpfs` files are still without reservations: their sizes move and their
+     pages fill by writes.
   6. **Not done, and not needed** (2026-12-06). File objects, and then the 4 KiB part of
      `pmap_copy`: the 29 faults are of small mappings (libraries), which superpages of the heap
      do not remove, so the copy would have to cost a few nanoseconds a page and be judged by

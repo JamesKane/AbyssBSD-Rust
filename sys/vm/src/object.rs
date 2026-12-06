@@ -2000,6 +2000,15 @@ impl Object {
         o
     }
 
+    /// `self`, taking reservations as a process's anonymous memory does (a
+    /// shared memory object, whose pages fill by faults as well as writes,
+    /// and which `ftruncate` takes pages back from).
+    #[must_use]
+    pub fn reserving(self: Arc<Self>) -> Arc<Self> {
+        self.color.store(reserv::UNSET, Ordering::Relaxed);
+        self
+    }
+
     /// [`Self::anonymous`] for a process's own memory (`mmap` of anonymous
     /// memory): its pages may go to a swap device, which the kernel's own
     /// anonymous objects (the shared page, tmpfs and shared memory files,

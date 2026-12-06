@@ -749,7 +749,16 @@ impl AddressSpace {
         let (a, b) = (range.start.get() / PAGE_SIZE, range.end.get() / PAGE_SIZE);
         self.wiring
             .store(true, core::sync::atomic::Ordering::Relaxed);
-        Some(self.wired.lock().wire(a, b))
+        let newly = self.wired.lock().wire(a, b);
+        // What is resident is mapped now, whole 2 MiB where a block is full
+        // (`vm_map_wire` faults each page in, and a page that fills a block
+        // maps it large).
+        self.prefault_range(
+            s,
+            range,
+            usize::try_from(b - a).unwrap_or(usize::MAX).min(1 << 16),
+        );
+        Some(newly)
     }
 
     /// Each entry's range, in order.
