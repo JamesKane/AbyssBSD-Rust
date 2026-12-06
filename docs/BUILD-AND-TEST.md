@@ -594,7 +594,7 @@ While working on a feature, four environment variables shorten the loop (and pas
 - `ABYSS_TEST_ONLY=kernel::tests::user_memory::cd9660_reads_as_freebsd_reads_it,...`: the boot
   cases run only those kernel tests (the kernel's `abyss.test.only`), each name a prefix of the
   tests' paths.
-- `ABYSS_PERF_CMDLINE="vm.pmap.pg_ps_enabled=1"`: more words for AbyssBSD's command line in a
+- `ABYSS_PERF_CMDLINE="vm.pmap.pg_ps_enabled=0"`: more words for AbyssBSD's command line in a
   `perf` run, to measure a switch against the same run without it.
 - `ABYSS_REMOTE_DIR=abyss/src-other`: the server mirror to use instead of `abyss/src`, for a second
   worktree whose remote runs would otherwise overwrite the first's.
