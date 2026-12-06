@@ -1021,7 +1021,18 @@ impl DmaTag {
             return Err(e);
         }
         if let Some((p, l)) = range {
-            self.split(p, l, &mut segments)?;
+            // The usual buffer is one range that is one segment: no
+            // splitting, no merging, no vector.
+            let whole = matches!(segments, Segments::None)
+                && l > 0
+                && l <= c.max_segment
+                && c.max_segments > 0
+                && c.boundary.is_none_or(|b| (p & (b - 1)) + l <= b);
+            if whole {
+                segments = Segments::One(Segment { bus: p, len: l });
+            } else {
+                self.split(p, l, &mut segments)?;
+            }
         }
         let non_coherent = c.coherency == Coherency::NonCoherent;
         if non_coherent {
