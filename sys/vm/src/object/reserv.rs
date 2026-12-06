@@ -102,6 +102,9 @@ pub struct Table {
     /// Whether each block has a reservation, looked at by every free without
     /// a lock.
     active: Box<[AtomicBool]>,
+    /// Whether the place's reservation has every frame claimed, for
+    /// [`Self::full`] without its lock.
+    complete: Box<[AtomicBool]>,
     held: Box<[PreemptLock<Option<Held>>]>,
     /// The places with reservations that have unused frames, longest
     /// unchanged first (`partpopq`). Taken inside a place's lock, never
@@ -302,6 +305,7 @@ impl Table {
         Self {
             spans: spans.into_boxed_slice(),
             active: (0..places).map(|_| AtomicBool::new(false)).collect(),
+            complete: (0..places).map(|_| AtomicBool::new(false)).collect(),
             held: (0..places).map(|_| PreemptLock::new(None)).collect(),
             queue: PreemptLock::new(Queue::new(places)),
             counts: Counts::default(),
@@ -342,6 +346,14 @@ impl Table {
     pub fn covers(&self, pfn: Pfn) -> bool {
         self.place(pfn)
             .is_some_and(|i| self.active[i].load(Ordering::Acquire))
+    }
+
+    /// Whether `pfn` is in a reservation all of whose frames are claimed
+    /// (`vm_reserv_level_iffullpop`): its 2 MiB may be worth one mapping.
+    #[must_use]
+    pub fn full(&self, pfn: Pfn) -> bool {
+        self.place(pfn)
+            .is_some_and(|place| self.complete[place].load(Ordering::Acquire))
     }
 
     /// Makes the block at `first`, just handed out and in no reservation, one
@@ -396,6 +408,7 @@ impl Table {
         if held.count == PAGES {
             // Nothing to take back from a full one.
             self.queue.lock().remove(place);
+            self.complete[place].store(true, Ordering::Release);
             self.counts.filled.fetch_add(1, Ordering::Relaxed);
         } else {
             held.changed(place, &self.queue);
@@ -432,6 +445,7 @@ impl Table {
         held.flip(at);
         held.count -= 1;
         if held.count == PAGES - 1 {
+            self.complete[place].store(false, Ordering::Release);
             // Something to take back again.
             self.queue.lock().push(place, held.number);
         } else if held.count != 0 {
@@ -468,6 +482,7 @@ impl Table {
             // of: neither split nor released.
             unsafe { ops.split_block(self.block(place)) };
             self.active[place].store(false, Ordering::Release);
+            self.complete[place].store(false, Ordering::Release);
             held
         };
         // The frames still claimed are ordinary pages from here: their frees

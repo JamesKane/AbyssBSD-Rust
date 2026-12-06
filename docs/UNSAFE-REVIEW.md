@@ -3634,6 +3634,29 @@ file still hands out a page held past the end without looking at the end.
 - Changed sites: a no-op `unmap` on `HeapPages` (no page tables, no lent address)
 - Findings: none
 
+## The review of promotion (2026-12-05)
+
+One review agent (Claude Sonnet 5.5), by reading only, over user superpage step 3 and the
+whole-block change that followed the reservations' second round: `PageTable::promote` and the
+tables it sets aside (`lib/cpu/pt`), `AddressSpace::promote` and the fault paths, `Table::full`,
+`flush_range` on arm64. It found no memory-safety defect and no false safety claim. Established:
+every writer of a user table holds the space's map lock, so nothing changes a table between its
+large entry and the flush after which it is set aside; a large leaf made by promotion always has
+a table set aside for its demotion; promotion adds no rights; the lock order (object, a block's
+slot, then the queue or the physical allocator) is nowhere reversed. Noted: on x86 a CPU
+acknowledges a full flush before it reloads, so its speculative walk can still meet the old
+table when its first word is rewritten (not present either way; FreeBSD acknowledges first too);
+on arm64 a kernel access to user memory that may not fault, made while another CPU is between
+break and make, would fail as it would for a page just revoked. Closed after the review: such a
+fault looks the address up again under the tables' lock and retries if it is mapped
+(FreeBSD's `pmap_fault`; that change was not reviewed by a second reader).
+
+### arch/aarch64/src/mmu.rs
+
+- Changed sites: `flush_range` (new)
+- Invariants: TLB invalidation changes no memory; the operand is bits 55 to 12 of the address
+- Findings: none
+
 ## The review of the reservations (2026-12-05)
 
 Two rounds by review agents (Claude Sonnet 5.5) of the code that gives anonymous memory its pages
@@ -3658,7 +3681,7 @@ thresholds do not count reserved frames as free (the daemon takes them back firs
 After the second round the lead changed a reservation's block to stay one buddy allocation while
 it lasts (`release_block` for one emptied, `split_block` under the block's lock as one breaks,
 before a free of its claimed frames can find no reservation): taking and returning 512 single
-pages was 4% of `exec`'s time. Not reviewed by a second reader. Its lock order was checked
+pages was 4% of `exec`'s time. Reviewed with promotion, above. Its lock order was checked
 before reservations went on by default: a block's slot lock, then the reservation queue's or the
 physical allocator's (`split_block`); `reclaim` lets the queue go before it takes a slot, an
 emptied block is freed after its slot is let go, `covers` takes no lock, and the physical

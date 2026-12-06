@@ -10,7 +10,7 @@ arch/aarch64/src/fixup.rs	a0f6626d47fb99fd	7	46646038+	review agents (Claude Fab
 arch/aarch64/src/fpu.rs	7bdbefe1b61ee39a	8	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/aarch64/src/gic.rs	4eaa59c7f96b8ff6	11	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/aarch64/src/lib.rs	06457eff051a4e9c	37	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-arch/aarch64/src/mmu.rs	5c846a3ea384f114	6	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+arch/aarch64/src/mmu.rs	4e00fa958d1932cb	9	ceb84c49+	review agent (Claude Sonnet 5.5), reading only
 arch/aarch64/src/smp.rs	0bb736439dc0daa3	6	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/aarch64/src/timer.rs	93a9aa4d9a882db2	4	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/aarch64/src/trap.rs	626559eee95d441d	10	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
@@ -213,6 +213,6 @@ sys/vm/src/dma.rs	633355e6630d3658	26	adb9dc3f+	eighth review agent (Claude Sonn
 sys/vm/src/dma/tests.rs	3d30f50be5a814fa	9	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/vm/src/map/tests.rs	8c98477e61eb9621	4	290350af+	a review agent (Claude Sonnet 5.5), two rounds; the second's fixes by the lead, tested
 sys/vm/src/object.rs	0f3c674ade9c2b6e	25	8519707f+	two review agents (Claude Sonnet 5.5); since then the whole-block change by the lead, tested, not reviewed
-sys/vm/src/object/reserv.rs	52c5184612b9f27a	4	8519707f+	two review agents (Claude Sonnet 5.5); since then the whole-block change by the lead, tested, not reviewed
+sys/vm/src/object/reserv.rs	f03d3464c43936f3	4	ceb84c49+	review agent (Claude Sonnet 5.5), reading only
 sys/vm/src/object/tests.rs	828a506daece0108	3	8519707f+	two review agents (Claude Sonnet 5.5); since then the whole-block change by the lead, tested, not reviewed
 sys/vm/src/slab.rs	89609c53c334c021	46	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead

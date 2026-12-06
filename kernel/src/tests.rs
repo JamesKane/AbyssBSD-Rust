@@ -6014,6 +6014,90 @@ mod user_memory {
     }
 
     ktest! {
+        fn user_memory_is_mapped_large_when_a_block_fills() {
+            use core::sync::atomic::Ordering;
+            use crate::mm::space::{DEMOTIONS, PROMOTIONS};
+            use vm::fault::Access;
+            use vm::object::reserv;
+            const BLOCK: u64 = reserv::PAGES * PAGE;
+            let s = cx();
+            let before = settled_free_pages(&s);
+            let was = reserv::enabled();
+            reserv::set_enabled(true);
+            let space = AddressSpace::new().unwrap();
+            enter(&space);
+            let at = VirtAddr::new(HINT.get().next_multiple_of(BLOCK));
+            let a = space.map_anonymous(&s, None, at, 3 * BLOCK, Prot::RW).unwrap().get();
+            let leaf = |space: &AddressSpace, va: u64| {
+                let t = space.leaf(VirtAddr::new(va)).unwrap();
+                (t.size, t.attrs.write)
+            };
+            let fill = |base: u64, add: u64| {
+                for page in 0..reserv::PAGES {
+                    UserPtr::<u64>::new(base + page * PAGE).write(&(page + add)).unwrap();
+                }
+            };
+            let holds = |base: u64, add: u64, from: u64| {
+                for page in from..reserv::PAGES {
+                    assert_eq!(read_u64(base + page * PAGE), Ok(page + add), "page {page}");
+                }
+            };
+            let promoted = PROMOTIONS.load(Ordering::Relaxed);
+            for b in 0..3 {
+                fill(a + b * BLOCK, b);
+                assert_eq!(leaf(&space, a + b * BLOCK + 7 * PAGE), (pt::PageSize::Size2M, true));
+            }
+            assert!(PROMOTIONS.load(Ordering::Relaxed) >= promoted + 3);
+            // A fault that finds the large mapping giving what it wants
+            // (another thread's made it meanwhile) leaves it whole.
+            let demoted = DEMOTIONS.load(Ordering::Relaxed);
+            for access in [Access::Write, Access::Read] {
+                space.fault(&s, VirtAddr::new(a + 9 * PAGE), access).unwrap();
+            }
+            assert_eq!(leaf(&space, a), (pt::PageSize::Size2M, true));
+            assert_eq!(DEMOTIONS.load(Ordering::Relaxed), demoted);
+            // Part unmapped, part made read-only: taken apart, the rest as
+            // it was.
+            let demoted = DEMOTIONS.load(Ordering::Relaxed);
+            space.unmap(&s, VirtAddr::new(a + BLOCK)..VirtAddr::new(a + BLOCK + PAGE)).unwrap();
+            assert_eq!(read_u64(a + BLOCK), Err(Fault));
+            holds(a + BLOCK, 1, 1);
+            let two = VirtAddr::new(a + 2 * BLOCK);
+            space.protect(&s, two..VirtAddr::new(two.get() + PAGE), Prot::READ, None).unwrap();
+            assert_eq!(UserPtr::<u64>::new(two.get()).write(&9), Err(Fault));
+            UserPtr::<u64>::new(two.get() + PAGE).write(&3).unwrap();
+            holds(two.get(), 2, 0);
+            assert!(DEMOTIONS.load(Ordering::Relaxed) >= demoted + 2);
+            // A child keeps what a large mapping held at the fork, whatever
+            // the parent writes after, and the parent's copy, once whole,
+            // is large again.
+            let child = space.fork(&s).unwrap();
+            assert_eq!(leaf(&space, a), (pt::PageSize::Size2M, false));
+            UserPtr::<u64>::new(a + 3 * PAGE).write(&1000).unwrap();
+            assert_eq!(leaf(&space, a + 3 * PAGE), (pt::PageSize::Size4K, true));
+            assert_eq!(leaf(&space, a + 4 * PAGE), (pt::PageSize::Size4K, false));
+            fill(a, 2000);
+            assert_eq!(leaf(&space, a), (pt::PageSize::Size2M, true));
+            holds(a, 2000, 0);
+            enter(&child);
+            holds(a, 0, 0);
+            // Its own reads, page by page, find the parent's block whole.
+            assert_eq!(leaf(&child, a), (pt::PageSize::Size2M, false));
+            UserPtr::<u64>::new(a).write(&77).unwrap();
+            assert_eq!(read_u64(a), Ok(77));
+            holds(a, 0, 1);
+            enter(&space);
+            holds(a, 2000, 0);
+            leave();
+            drop(child);
+            drop(space);
+            reserv::set_enabled(was);
+            let after = settled_free_pages(&s);
+            assert_eq!(after, before, "pages or tables lost: {before:?} then {after:?}");
+        }
+    }
+
+    ktest! {
         /// With reservations on, a 2 MiB of anonymous memory takes its
         /// pages from one block, each at its own place in it, zeroed as it
         /// is claimed whatever the block held; reclaiming takes back only

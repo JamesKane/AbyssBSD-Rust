@@ -1104,9 +1104,12 @@ fn reclaiming_passes_full_reservations_by() {
     let mem = reserving();
     let table = mem.table.get().unwrap();
     let o = Object::process_anonymous(mem);
-    for i in 0..512 {
+    let first = fault_at(&o, BLOCK, 1024, 0, None);
+    assert!(!table.full(first));
+    for i in 1..512 {
         fault_at(&o, BLOCK, 1024, i, None);
     }
+    assert!(table.full(first));
     fault_at(&o, BLOCK, 1024, 700, None);
     assert_eq!(reserv::reclaim(mem, 1), 511);
     assert_eq!(table.stats().reclaimed, 1, "the full one stays");
@@ -1114,6 +1117,7 @@ fn reclaiming_passes_full_reservations_by() {
     assert_eq!(reserv::reclaim(mem, 1), 0);
     // A page freed from it makes it one to take from again.
     o.free_range(5, 6);
+    assert!(!table.full(first));
     assert_eq!(reserv::reclaim(mem, 1), 1);
     drop(o);
     assert_eq!((mem.live(), mem.reserved()), (0, 0));

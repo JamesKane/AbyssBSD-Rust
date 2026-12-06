@@ -143,6 +143,40 @@ pub(crate) fn init() {
             )
             .expect("vm.reserv");
         }
+        let pmap = t
+            .add_node(v, Number::Auto, "pmap", "VM/pmap parameters")
+            .expect("vm.pmap");
+        let pde = t
+            .add_node(pmap, Number::Auto, "pde", "2MB page mapping counters")
+            .expect("vm.pmap.pde");
+        for (name, about, count) in [
+            (
+                "demotions",
+                "2MB page demotions",
+                &crate::mm::space::DEMOTIONS,
+            ),
+            (
+                "p_failures",
+                "2MB page promotion failures",
+                &crate::mm::space::PROMOTION_FAILURES,
+            ),
+            (
+                "promotions",
+                "2MB page promotions",
+                &crate::mm::space::PROMOTIONS,
+            ),
+        ] {
+            t.add_value(
+                pde,
+                Number::Auto,
+                name,
+                about,
+                Value::Ulong(alloc::boxed::Box::new(move || {
+                    count.load(core::sync::atomic::Ordering::Relaxed)
+                })),
+            )
+            .expect("vm.pmap.pde");
+        }
         let stats = t
             .add_node(v, Number::Auto, "stats", "VM meter stats")
             .expect("vm.stats");

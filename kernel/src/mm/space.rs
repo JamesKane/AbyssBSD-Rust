@@ -144,6 +144,21 @@ fn reservation_order() -> Order {
 /// memory is short.
 pub(crate) static RESERVED_FRAMES: sync::PerCpuCounter = sync::PerCpuCounter::new();
 
+/// Tables replaced by one large mapping, tries that found the table's
+/// mappings unlike one, and large mappings taken apart
+/// (`vm.pmap.pde.{promotions,p_failures,demotions}`).
+pub(crate) static PROMOTIONS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static PROMOTION_FAILURES: AtomicU64 = AtomicU64::new(0);
+pub(crate) static DEMOTIONS: AtomicU64 = AtomicU64::new(0);
+
+/// The bytes one large mapping covers.
+const LARGE: u64 = reserv::PAGES * PAGE_SIZE;
+
+/// Whether the 2 MiB of frames around `pfn` is a reservation all in use.
+fn reservation_full(pfn: vm::Pfn) -> bool {
+    reserv::enabled() && super::reservation_table().is_some_and(|t| t.full(pfn))
+}
+
 /// Pages `vm` objects hold (anonymous memory and file pages): what
 /// `vm.stats.vm.v_active_count` reports.
 pub(crate) static OBJECT_PAGES: sync::PerCpuCounter = sync::PerCpuCounter::new();
@@ -1655,15 +1670,29 @@ impl AddressSpace {
         // page and its new neighbors in one batch.
         sync_code(&map, core::iter::once(&r).chain(near.iter()));
         let mut tables = self.tables.lock();
-        let replaced = set_leaf(&mut tables, r.page, r.pfn.addr(), attrs(r.prot, r.attr))
-            .map_err(|_| FaultError::OutOfMemory)?;
+        let wanted = attrs(r.prot, r.attr);
+        // A large mapping that already gives what the fault wants (another
+        // thread's fault made it, or this one met it half made) stays
+        // whole: only this CPU's stale view of the page is to go.
+        let there = tables.translate(&mut Frames, r.page).is_some_and(|t| {
+            t.size == pt::PageSize::Size2M && t.pa == r.pfn.addr() && t.attrs == wanted
+        });
+        let replaced = if there {
+            None
+        } else {
+            set_leaf(&mut tables, r.page, r.pfn.addr(), wanted)
+                .map_err(|_| FaultError::OutOfMemory)?
+        };
         for n in near {
             // Out of table memory: the page faults in later instead.
             let _ = set_leaf(&mut tables, n.page, n.pfn.addr(), attrs(n.prot, n.attr));
         }
         drop(tables);
-        if replaced.is_some() {
+        if there || replaced.is_some() {
             self.flush(r.page, PAGE_SIZE);
+        }
+        if !there && reservation_full(r.pfn) {
+            self.promote(&map, r.page);
         }
         Ok(if read {
             sched::Tally::MajorFault
@@ -1737,10 +1766,40 @@ impl AddressSpace {
         };
         sync_code(map, run.iter());
         let mut tables = self.tables.lock();
-        for n in run {
+        for n in &run {
             // Out of table memory: the page faults in later instead.
             let _ = set_leaf(&mut tables, n.page, n.pfn.addr(), attrs(n.prot, n.attr));
         }
+        drop(tables);
+        // Each 2 MiB the run reached, by the last of its pages there.
+        let mut pages = run.iter().peekable();
+        while let Some(n) = pages.next() {
+            let last = pages
+                .peek()
+                .is_none_or(|next| next.page.get() / LARGE != n.page.get() / LARGE);
+            if last && reservation_full(n.pfn) {
+                self.promote(map, n.page);
+            }
+        }
+    }
+
+    /// Makes the 2 MiB mapping around `va` one large one, if its 4 KiB
+    /// mappings amount to that (`pmap_promote_pde`). The map is locked, so
+    /// nothing changes these mappings between the new entry and the flush
+    /// after which the old table is no CPU's.
+    fn promote(&self, _map: &VmMap, va: VirtAddr) {
+        let table = self.tables.lock().promote(&mut Frames, va);
+        let table = match table {
+            Ok(table) => table,
+            Err(pt::Declined::NotFilled) => return,
+            Err(pt::Declined::Unlike) => {
+                PROMOTION_FAILURES.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+        };
+        self.flush(VirtAddr::new(va.get() & !(LARGE - 1)), LARGE);
+        self.tables.lock().set_aside(&mut Frames, table);
+        PROMOTIONS.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Unmaps everything (at exit); the empty space stays loaded until its
@@ -1881,6 +1940,15 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// Whether the tables, while no one is changing them, allow `access`
+    /// to the user page at `va`.
+    fn maps_now(&self, va: VirtAddr, access: Access) -> bool {
+        self.tables
+            .lock()
+            .translate(&mut Frames, va)
+            .is_some_and(|t| t.attrs.user && (access != Access::Write || t.attrs.write))
+    }
+
     /// How `va`'s page is mapped, if it is (`pmap_mincore`'s lookup).
     pub(crate) fn mapping(&self, va: VirtAddr) -> Option<pt::Translation> {
         self.tables.lock().translate(&mut Frames, va)
@@ -1972,6 +2040,8 @@ impl Drop for AddressSpace {
             table.clear(&mut frames, VirtAddr::ZERO, USER_END, |va, pa| {
                 super::mapped::remove(va.get(), pa);
             });
+            // Every large mapping gone has let its spare table go.
+            assert!(!table.has_aside(), "tables set aside outlived mappings");
         }
         table.free_tables(&mut frames, VirtAddr::ZERO, USER_END);
         pt::Memory::free_frame(&mut frames, table.root());
@@ -2029,15 +2099,23 @@ pub(crate) fn page_fault(f: &arch::PageFault) -> bool {
     if f.address >= USER_END || !(f.user || f.in_copy) {
         return false;
     }
-    // Resolving may sleep (the map lock): only in a thread that could.
-    if !f.interrupts_enabled || hal::interrupt::active() || hal::critical::depth() != 0 {
-        return false;
-    }
     let access = match f.access {
         arch::FaultAccess::Read => Access::Read,
         arch::FaultAccess::Write => Access::Write,
         arch::FaultAccess::Execute => Access::Execute,
     };
+    // Resolving may sleep (the map lock): only in a thread that could.
+    if !f.interrupts_enabled || hal::interrupt::active() || hal::critical::depth() != 0 {
+        // arm64 breaks before it makes: a promotion or demotion leaves
+        // nothing mapped for a moment, under the tables' lock. An access
+        // that may not fault looks again once that is over (FreeBSD's
+        // `pmap_fault`).
+        return cfg!(target_arch = "aarch64")
+            && AddressSpace::with_current(|space| {
+                space.maps_now(VirtAddr::new(f.address), access)
+            })
+            .unwrap_or(false);
+    }
     AddressSpace::with_current(|space| {
         hal::irq::enable();
         // SAFETY: the fault came from a thread (interrupts were enabled,

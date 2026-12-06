@@ -142,6 +142,19 @@ pub fn sync_new_mappings() {
     unsafe { asm!("dsb ishst", "isb", options(nostack)) };
 }
 
+/// [`flush_page`] for every page of `[va, va + len)`, between one barrier
+/// and the next.
+pub fn flush_range(va: addr::VirtAddr, len: u64) {
+    // SAFETY: a barrier only.
+    unsafe { asm!("dsb ishst", options(nostack)) };
+    for page in (va.get() >> 12)..((va.get() + len) >> 12) {
+        // SAFETY: TLB invalidation has no effect on memory contents.
+        unsafe { asm!("tlbi vaae1is, {}", in(reg) page & ((1 << 44) - 1), options(nostack)) };
+    }
+    // SAFETY: barriers only.
+    unsafe { asm!("dsb ish", "isb", options(nostack)) };
+}
+
 /// Invalidates the TLB entries for the page at `va` on every CPU in the
 /// inner-shareable domain (the broadcast form of TLBI).
 pub fn flush_page(va: addr::VirtAddr) {

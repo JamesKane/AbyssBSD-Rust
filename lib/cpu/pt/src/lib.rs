@@ -199,6 +199,15 @@ pub trait Memory {
     /// replaced ([`Format::BREAK_BEFORE_MAKE`]): no CPU's TLB holds a
     /// translation of it once this returns.
     fn invalidate_broken(&mut self, va: VirtAddr);
+    /// [`Self::invalidate_broken`] for every page of `[va, va + len)`,
+    /// which were just made invalid together.
+    fn invalidate_broken_range(&mut self, va: VirtAddr, len: u64) {
+        for off in (0..len).step_by(4096) {
+            self.invalidate_broken(va + off);
+        }
+    }
+    /// A 2 MiB leaf was replaced by a table of small ones (for counting).
+    fn demoted(&mut self) {}
 }
 
 /// Why a mapping failed.
@@ -243,11 +252,25 @@ enum Visit {
     Aborted(VirtAddr, PhysAddr),
 }
 
+/// Why [`PageTable::promote`] left a table of small mappings as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Declined {
+    /// There is no table there, or an entry of it maps nothing yet.
+    NotFilled,
+    /// Its mappings are not of consecutive frames from one aligned to
+    /// 2 MiB, all user memory alike.
+    Unlike,
+}
+
 /// A page-table hierarchy rooted at one top-level frame.
 #[derive(Debug)]
 pub struct PageTable<F: Format> {
     root: PhysAddr,
     max_leaf: PageSize,
+    /// Tables out of use since their leaves became one large one, kept
+    /// for demotions (`pmap_insert_pt_page`): the newest, whose first word
+    /// is the next one's address, or 0.
+    aside: Option<PhysAddr>,
     _format: PhantomData<F>,
 }
 
@@ -269,6 +292,7 @@ impl<F: Format> PageTable<F> {
         Ok(Self {
             root,
             max_leaf,
+            aside: None,
             _format: PhantomData,
         })
     }
@@ -280,6 +304,7 @@ impl<F: Format> PageTable<F> {
         Self {
             root,
             max_leaf: PageSize::Size4K,
+            aside: None,
             _format: PhantomData,
         }
     }
@@ -460,7 +485,8 @@ impl<F: Format> PageTable<F> {
                 if F::is_table(e, level) {
                     F::address(e, level)
                 } else if Self::is_user_large(e, level) {
-                    Self::demote_at(mem, table, i, va).ok_or(MapError::OutOfMemory)?
+                    Self::demote_at(mem, &mut self.aside, table, i, va)
+                        .ok_or(MapError::OutOfMemory)?
                 } else {
                     return Err(MapError::AlreadyMapped(va));
                 }
@@ -514,18 +540,99 @@ impl<F: Format> PageTable<F> {
         level.0 == 2 && !F::is_table(e, level) && F::attrs(e, level).user
     }
 
+    /// Replaces the table of small leaves for the 2 MiB around `va` with
+    /// one large leaf, if the 512 of them are user memory mapped alike to
+    /// consecutive frames from one aligned to 2 MiB (`pmap_promote_pde`);
+    /// the large leaf counts as referenced only if all were. Returns the
+    /// table, out of use. The caller flushes the whole 2 MiB, so that no
+    /// CPU keeps a small translation or the way to the table, and only
+    /// then gives it to [`Self::set_aside`].
+    pub fn promote(&mut self, mem: &mut impl Memory, va: VirtAddr) -> Result<PhysAddr, Declined> {
+        let span = PageSize::Size2M.bytes();
+        let first = VirtAddr::new(va.get() & !(span - 1));
+        let mut table = self.root;
+        let mut level = Level::ROOT;
+        while level.0 > 2 {
+            let e = mem.frame(table)[level.index(first)];
+            if !F::is_valid(e) || !F::is_table(e, level) {
+                return Err(Declined::NotFilled);
+            }
+            table = F::address(e, level);
+            level = Level(level.0 - 1);
+        }
+        let i = level.index(first);
+        let e = mem.frame(table)[i];
+        if !F::is_valid(e) || !F::is_table(e, level) {
+            return Err(Declined::NotFilled);
+        }
+        let small = F::address(e, level);
+        let one = Level(1);
+        let head = mem.frame(small)[0];
+        if !F::is_valid(head) {
+            return Err(Declined::NotFilled);
+        }
+        let (base, attrs) = (F::address(head, one), F::attrs(head, one));
+        if !base.is_aligned(span) || !attrs.user {
+            return Err(Declined::Unlike);
+        }
+        let mut referenced = F::referenced(head);
+        // From the end: a table filled from its start fails at once.
+        for n in (1..ENTRIES).rev() {
+            let e = mem.frame(small)[n];
+            if !F::is_valid(e) {
+                return Err(Declined::NotFilled);
+            }
+            if F::address(e, one) != base + n as u64 * PageSize::Size4K.bytes()
+                || F::attrs(e, one) != attrs
+            {
+                return Err(Declined::Unlike);
+            }
+            referenced &= F::referenced(e);
+        }
+        let large = F::with_referenced(F::leaf(base, PageSize::Size2M, attrs), referenced);
+        if F::BREAK_BEFORE_MAKE {
+            mem.frame(table)[i] = 0;
+            mem.invalidate_broken_range(first, span);
+        }
+        mem.frame(table)[i] = large;
+        Ok(small)
+    }
+
+    /// Keeps `table`, which [`Self::promote`] returned and whose 2 MiB the
+    /// caller has flushed since, for a later demotion.
+    pub fn set_aside(&mut self, mem: &mut impl Memory, table: PhysAddr) {
+        mem.frame(table)[0] = self.aside.map_or(0, PhysAddr::get);
+        self.aside = Some(table);
+    }
+
+    /// Whether any table is set aside: as long as a promoted mapping lasts.
+    #[must_use]
+    pub const fn has_aside(&self) -> bool {
+        self.aside.is_some()
+    }
+
+    /// The newest table set aside, taken off the list.
+    fn take_aside(mem: &mut impl Memory, aside: &mut Option<PhysAddr>) -> Option<PhysAddr> {
+        let table = (*aside)?;
+        let next = mem.frame(table)[0];
+        *aside = (next != 0).then(|| PhysAddr::new(next));
+        Some(table)
+    }
+
     /// Replaces the 2 MiB leaf at index `i` of `table`, which maps `va`,
     /// with a table of 512 small leaves that map the same, referenced if
-    /// it was (`pmap_demote_pde`), and returns the table. `None` with no
-    /// frame for it: the leaf is as it was. The caller flushes `va`'s
-    /// translation along with whatever it changes.
+    /// it was (`pmap_demote_pde`), and returns the table: one set aside,
+    /// or else a new one. `None` with no frame for it: the leaf is as it
+    /// was. The caller flushes `va`'s translation along with whatever it
+    /// changes.
     fn demote_at(
         mem: &mut impl Memory,
+        aside: &mut Option<PhysAddr>,
         table: PhysAddr,
         i: usize,
         va: VirtAddr,
     ) -> Option<PhysAddr> {
-        let small = mem.alloc_frame()?;
+        let small = Self::take_aside(mem, aside).or_else(|| mem.alloc_frame())?;
         let e = mem.frame(table)[i];
         let level = PageSize::Size2M.level();
         let (base, attrs) = (F::address(e, level), F::attrs(e, level));
@@ -539,6 +646,7 @@ impl<F: Format> PageTable<F> {
             mem.invalidate_broken(va);
         }
         mem.frame(table)[i] = F::table(small);
+        mem.demoted();
         Some(small)
     }
 
@@ -564,12 +672,21 @@ impl<F: Format> PageTable<F> {
         mut f: impl FnMut(Visit) -> Option<u64>,
     ) {
         let end = va.get().saturating_add(len);
-        Self::walk(mem, self.root, Level::ROOT, va.get(), end, &mut f);
+        Self::walk(
+            mem,
+            &mut self.aside,
+            self.root,
+            Level::ROOT,
+            va.get(),
+            end,
+            &mut f,
+        );
     }
 
     /// [`Self::each_leaf`] within `table` (at `level`) for `[start, end)`.
     fn walk(
         mem: &mut impl Memory,
+        aside: &mut Option<PhysAddr>,
         table: PhysAddr,
         level: Level,
         start: u64,
@@ -589,7 +706,8 @@ impl<F: Format> PageTable<F> {
                         mem.frame(table)[i] = new;
                     }
                 } else if F::is_table(e, level) {
-                    Self::walk(mem, F::address(e, level), Level(level.0 - 1), v, next, f);
+                    let below = F::address(e, level);
+                    Self::walk(mem, aside, below, Level(level.0 - 1), v, next, f);
                 } else if Self::is_user_large(e, level) {
                     let first = VirtAddr::new(v & !(span - 1));
                     let whole = v == first.get() && next - v == span;
@@ -602,8 +720,14 @@ impl<F: Format> PageTable<F> {
                     };
                     if let Some(new) = f(large) {
                         mem.frame(table)[i] = new;
-                    } else if let Some(small) = Self::demote_at(mem, table, i, first) {
-                        Self::walk(mem, small, Level(1), v, next, f);
+                        // A mapping gone needs no table to come apart into.
+                        if new == 0
+                            && let Some(spare) = Self::take_aside(mem, aside)
+                        {
+                            mem.free_frame(spare);
+                        }
+                    } else if let Some(small) = Self::demote_at(mem, aside, table, i, first) {
+                        Self::walk(mem, aside, small, Level(1), v, next, f);
                     } else {
                         // `pmap_demote_pde_abort`: the whole mapping goes.
                         mem.frame(table)[i] = 0;
@@ -750,7 +874,7 @@ impl<F: Format> PageTable<F> {
     }
 
     /// Frees the tables below the root entries covering `[va, va + len)`
-    /// and clears those entries. The leaves' pages are the caller's; it
+    /// and clears those entries, and frees the tables set aside. The leaves' pages are the caller's; it
     /// clears them first and flushes the TLB after.
     pub fn free_tables(&mut self, mem: &mut impl Memory, va: VirtAddr, len: u64) {
         let span = 1u64 << 39;
@@ -767,6 +891,9 @@ impl<F: Format> PageTable<F> {
                 Some(n) => n,
                 None => break,
             };
+        }
+        while let Some(spare) = Self::take_aside(mem, &mut self.aside) {
+            mem.free_frame(spare);
         }
     }
 
@@ -1307,6 +1434,110 @@ mod tests {
         let t = pt.translate(&mut mem, va).unwrap();
         assert_eq!((t.size, t.attrs), (PageSize::Size2M, Attrs::KERNEL_RW));
         assert!(mem.broken.is_empty());
+    }
+
+    /// 512 user pages from `va`, frames from `pa`, in their own table.
+    fn filled<F: Format>(pa: u64) -> (VecMemory, PageTable<F>, VirtAddr, Attrs) {
+        let mut mem = VecMemory::default();
+        let mut pt = PageTable::<F>::new(&mut mem, PageSize::Size4K).unwrap();
+        let user = Attrs {
+            write: true,
+            exec: false,
+            user: true,
+            global: false,
+            cache: Cache::WriteBack,
+        };
+        let va = VirtAddr::new(0x4000_0000);
+        for n in 0..ENTRIES as u64 {
+            pt.set(&mut mem, va + n * 4096, PhysAddr::new(pa + n * 4096), user)
+                .unwrap();
+        }
+        (mem, pt, va, user)
+    }
+
+    fn promotes<F: Format>() {
+        let (mut mem, mut pt, va, user) = filled::<F>(0x80_0000);
+        let table = pt.promote(&mut mem, va + 0x5000).expect("alike");
+        pt.set_aside(&mut mem, table);
+        let t = pt.translate(&mut mem, va + 0x1234).unwrap();
+        assert_eq!(
+            (t.size, t.pa, t.attrs),
+            (PageSize::Size2M, PhysAddr::new(0x80_1234), user)
+        );
+        let broken = if F::BREAK_BEFORE_MAKE { ENTRIES } else { 0 };
+        assert_eq!(mem.broken.len(), broken);
+        assert_eq!(
+            pt.promote(&mut mem, va),
+            Err(Declined::NotFilled),
+            "already large"
+        );
+        // A page replaced takes it apart into the table set aside, with no
+        // frame to be had.
+        mem.limit = Some(mem.frames.len());
+        let old = pt
+            .set(&mut mem, va + 0x3000, PhysAddr::new(0x9000), user)
+            .unwrap()
+            .unwrap();
+        assert_eq!(old.pa, PhysAddr::new(0x80_3000));
+        let t = pt.translate(&mut mem, va + 0x4000).unwrap();
+        assert_eq!((t.size, t.pa), (PageSize::Size4K, PhysAddr::new(0x80_4000)));
+        assert_eq!(pt.aside, None);
+        assert_eq!(
+            pt.promote(&mut mem, va),
+            Err(Declined::Unlike),
+            "one page elsewhere"
+        );
+
+        // A mapping removed whole, or with its space, lets the table go.
+        for whole in [true, false] {
+            let (mut mem, mut pt, va, _) = filled::<F>(0x80_0000);
+            let table = pt.promote(&mut mem, va).unwrap();
+            pt.set_aside(&mut mem, table);
+            if whole {
+                let mut n = 0;
+                pt.clear(&mut mem, va, LARGE, |_, _| n += 1);
+                assert_eq!((n, mem.freed, pt.aside), (ENTRIES, 1, None));
+            }
+            pt.free_tables(&mut mem, va, LARGE);
+            assert_eq!(pt.aside, None);
+            assert_eq!(mem.freed, mem.frames.len() - 1, "all but the root");
+        }
+    }
+
+    fn promotes_only_what_is_alike<F: Format>() {
+        // Frames not aligned to 2 MiB.
+        let (mut mem, mut pt, va, _) = filled::<F>(0x80_1000);
+        assert_eq!(pt.promote(&mut mem, va), Err(Declined::Unlike));
+        // One read-only, one missing, one elsewhere: the first, a middle
+        // and the last.
+        for at in [0, 7, ENTRIES as u64 - 1] {
+            let (mut mem, mut pt, va, user) = filled::<F>(0x80_0000);
+            let page = va + at * 4096;
+            let pa = PhysAddr::new(0x80_0000 + at * 4096);
+            let read_only = Attrs {
+                write: false,
+                ..user
+            };
+            pt.set(&mut mem, page, pa, read_only).unwrap();
+            assert_eq!(pt.promote(&mut mem, va), Err(Declined::Unlike));
+            pt.set(&mut mem, page, PhysAddr::new(0x1000), user).unwrap();
+            assert_eq!(pt.promote(&mut mem, va), Err(Declined::Unlike));
+            pt.clear(&mut mem, page, 4096, |_, _| {});
+            assert_eq!(pt.promote(&mut mem, va), Err(Declined::NotFilled));
+            pt.set(&mut mem, page, pa, user).unwrap();
+            assert!(pt.promote(&mut mem, va).is_ok());
+        }
+        // Nothing there at all.
+        let (mut mem, mut pt, va, _) = filled::<F>(0x80_0000);
+        assert_eq!(pt.promote(&mut mem, va + LARGE), Err(Declined::NotFilled));
+    }
+
+    #[test]
+    fn promotion_both_formats() {
+        promotes::<crate::x86_64::X86_64>();
+        promotes::<crate::aarch64::Aarch64>();
+        promotes_only_what_is_alike::<crate::x86_64::X86_64>();
+        promotes_only_what_is_alike::<crate::aarch64::Aarch64>();
     }
 
     #[test]

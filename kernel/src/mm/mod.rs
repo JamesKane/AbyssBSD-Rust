@@ -575,6 +575,15 @@ impl pt::Memory for Frames {
         unsafe { &mut *(va.get() as *mut Frame) }
     }
 
+    #[cfg(target_arch = "aarch64")]
+    fn invalidate_broken_range(&mut self, va: VirtAddr, len: u64) {
+        arch::mmu::flush_range(va, len);
+    }
+
+    fn demoted(&mut self) {
+        space::DEMOTIONS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+
     fn free_frame(&mut self, pa: PhysAddr) {
         free_pages(pa, Order::ZERO);
     }

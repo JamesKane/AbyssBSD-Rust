@@ -907,9 +907,22 @@ After P11.3-P11.5, which all change what is measured.
      `proc` 0.734, `vm` 0.483, `syscall` 1.010; `p11`, one run, `build` 1.004 (clean 1.001,
      incremental 1.008; 1.003 at `37d6ba5d`), `kbuild` 0.970, `swap` 0.857, `fs.suj` 0.744. All
      pass.
-  3. Promotion when a reservation is full and the table's entries agree (write only if all pages
-     are the object's own and dirty); demotion for partial `munmap` and `mprotect`,
-     copy-on-write, wiring, the page daemon's revocation, and debugger writes.
+  3. **Done** (2026-12-05; not yet measured). Promotion: after a fault, or after pages are
+     mapped ahead, into a reservation all of whose frames are claimed, the page table's 512
+     entries are checked, and if they map consecutive frames from an aligned one, all alike, one
+     2 MiB entry replaces the table (`pmap_promote_pde`); so a copy-on-write page, read-only
+     among writable ones, keeps its table. The whole 2 MiB is flushed and the old table set
+     aside for the demotion, which every range operation and every single page's replacement
+     already did (step 1): a partial `munmap` or `mprotect`, copy-on-write, the page daemon's
+     revocation and debugger writes need nothing of their own. The set-aside tables are not tied
+     to their addresses, as FreeBSD's are: their contents are rewritten at demotion. Wiring needs
+     no demotion, `mlock` being accounting only. A fault that finds a large mapping already
+     giving what it wants leaves it. arm64 breaks before it makes, and a kernel access that may
+     not fault looks again under the tables' lock. The page tables keep no dirty bit, so none is
+     lost. Counts: `vm.pmap.pde.{promotions,p_failures,demotions}`. Host tests, a kernel test on
+     both architectures, the boot tier, stress, and a reading review
+     ([UNSAFE-REVIEW.md](UNSAFE-REVIEW.md)). Not done here: a fault mapping a full reservation
+     large at once (`vm_fault_soft_fast`).
   4. `fork`: the write protection acts on large entries, and the child gets a copy of each (the
      check against the object, under the child's map lock, that the 4 KiB copy made).
   5. What programs see: `AT_PAGESIZESLEN`, `getpagesizes`, `mincore`'s super bit, and the
