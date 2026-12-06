@@ -27,7 +27,7 @@
 
 **Owed from P10:**
 - X870E `syscall` (1.040) and `p3`: [ADR-0028](adr/0028-x870e-p10-exit-syscall-and-p3.md) accepts
-  both for P10's exit only. `p3` as written reads `nda0`, which on this machine is Fedora's disk.
+  both for P10's exit only. `p3` names its NVMe disk `nda0`, fixed in the source. It only reads, but on this machine the name is not the second NVMe. The name should be a parameter.
 - bhyve `wakeup` follows which of two levels stock's `p99` takes, so its pass is weak evidence.
 - bhyve `p2` passed on its second run; `tlb` is noisy on both systems.
 
@@ -1019,7 +1019,7 @@ After P11.3-P11.5, which all change what is measured.
   | `p11` | `kbuild` | 0.964 | not run |
   | `p11` | `swap` | 0.867 | not run |
 
-  - Not run: X870E `p3` (its disk benchmarks read `nda0`, Fedora's disk there:
+  - Not run: X870E `p3` (its disk benchmarks name `nda0` in the source, which is not the second NVMe there; the name should be a parameter:
     [ADR-0028](adr/0028-x870e-p10-exit-syscall-and-p3.md); R3 still asks for it); X870E `p11`
     (the X870E scripts cover `p2` and `p4` to `p7`); `boot` on the X870E; the Orange Pi, which is
     with the VectraOS team.

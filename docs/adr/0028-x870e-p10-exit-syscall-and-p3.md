@@ -22,7 +22,7 @@ The next run, on P10's final kernel, gave 0.967 (62.5, 65.2 and 59.2 ns against 
 and 71.0).
 
 **`p3`.** The suite was written for the bhyve guests: it reads `vtbd1` and `nda0`. On the X870E
-`nda0` is Fedora's disk. It has not run on the machine.
+`nda0` is not the second NVMe. The suite only reads, but the disk name is fixed in the source, so it has not run on the machine.
 
 ## Decision
 
