@@ -329,6 +329,9 @@ ktest! {
         bus::manager().wait_idle(&cx());
         let mut last = None;
         for _ in 0..3 {
+            // The `kmem` thread unmaps freed blocks later, and holds a
+            // list of their frames while it does: it is to be done.
+            crate::mm::kmem::flush();
             let before = crate::mm::heap_stats();
             {
                 let mut v: Vec<u64> = Vec::new();
@@ -343,6 +346,7 @@ ktest! {
                 let held = crate::mm::heap_stats();
                 assert!(held.large_pages + held.mapped_pages >= 768);
             }
+            crate::mm::kmem::flush();
             let after = crate::mm::heap_stats();
             let before = (before.live_objects, before.large_pages + before.mapped_pages);
             let after = (after.live_objects, after.large_pages + after.mapped_pages);
