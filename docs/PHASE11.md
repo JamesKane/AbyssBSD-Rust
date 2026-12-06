@@ -712,7 +712,7 @@ After P11.3-P11.5, which all change what is measured.
     start of `true`, 500 of 500, from `kern_yield` under `uiomove_faultflag`, the other counted
     switch being the exit. AbyssBSD adds no yield to match the count.
 
-    Still open: a
+    Closed by time (design step 6): a
     program forked from a dynamically linked parent takes about 29 faults more than one forked
     from a static parent, where on stock the difference is about 5 (`/usr/bin/true`: 123.5
     against 95.5; stock 101 against 96). The slow-core trials above and below were all run
@@ -931,9 +931,14 @@ After P11.3-P11.5, which all change what is measured.
      apart as for the parent. Host test and the promotion kernel test on both architectures.
   5. What programs see: `AT_PAGESIZESLEN`, `getpagesizes`, `mincore`'s super bit, and the
      switches' sysctls.
-  6. File objects, and then the 4 KiB part of `pmap_copy`: the 29 faults are of small mappings
-     (libraries), which superpages of the heap do not remove, so the copy has to become cheap
-     (about 40 ns a page as tried, stock's about 25) and be judged by time.
+  6. **Not done, and not needed** (2026-12-06). File objects, and then the 4 KiB part of
+     `pmap_copy`: the 29 faults are of small mappings (libraries), which superpages of the heap
+     do not remove, so the copy would have to cost a few nanoseconds a page and be judged by
+     time. By time there is nothing to win: a start of `/usr/bin/true` from a dynamic parent
+     takes 264 to 268 µs on AbyssBSD against stock's 305 and 307 (table above, taken with the
+     extra faults), and the copy made it slower. A fork that execs at once copies pages the
+     child throws away. FreeBSD calls `pmap_copy` advisory. The faults stay as a count, not a
+     gap. Steps 4 and 5's measured results are below.
   Each step is held to the gate (`vm`, `proc`, `build`) as well as to the heap table. It is a
   restructure of the pmap and the physical allocator's users, of weeks, not days.
 - Found on the X870E on the way, under the 30 November kernel: two files in `/var/spool/dma` held
