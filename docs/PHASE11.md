@@ -1021,11 +1021,7 @@ After P11.3-P11.5, which all change what is measured.
 
   - X870E `p3` (2026-12-06, `5d4d58b3`, three runs a side at 3000 MHz, the media NVMe `nda1`
     named by `abyss.bench.nvme` and `debug.kbench.nvme`): `aml` 0.125, `blk` 1.000, `gate` 0.221,
-    `intr` 0.221 pass; **`dma` 1.075 fails** (`dma.map` 11.7 ns on stock, 12.6 ns here, interval
-    [1.075, 1.081]). The machine has no virtio-blk disk, so `vtbd` and `dev.vtblk` are not
-    measured there. The bhyve `dma` passes (0.941 at `0f8dfeb8`). Not yet explained: about three
-    cycles in a path of about 38; the code-layout swings of
-    [P9's note](ROADMAP.md) are one candidate, and an instruction count is the way to tell.
+    `intr` 0.221 pass; **`dma` was 1.075**: 11.7 ns on stock, 12.6 ns here, interval [1.075, 1.081]. The machine has no virtio-blk disk, so `vtbd` and `dev.vtblk` are not measured there. Counted with the core's performance counters on both systems (instructions retired per `dma.map`): stock's load, two syncs and unload took 181; AbyssBSD's map took 214 and its unmap 11. Of the 214, about 75 were the splitting of the buffer's range into segments, called out of line for the usual buffer of one range that is one segment. That case now skips it (`7076b3c5`): map takes 137. Rerun, three runs a side: `dma.map` 8.3 ns, `dma` 0.714; every `p3` component passes (`aml` 0.127, `blk` 1.000, `dma` 0.714, `gate` 0.221, `intr` 0.202). The x86_64 boot case passes.
   - Not run: X870E `p11` (the X870E scripts cover `p2` to `p7`); `boot` on the X870E.
     The Orange Pi is out of scope (the board is with another project).
   - X870E `syscall` is 0.957 (1.040 at P10's exit). Three boots a side of a benchmark with two
