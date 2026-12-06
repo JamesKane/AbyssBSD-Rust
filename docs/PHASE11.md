@@ -744,9 +744,10 @@ After P11.3-P11.5, which all change what is measured.
     within FreeBSD's behaviour. A copy worth having would need to cost a few nanoseconds a page,
     and superpages for large heaps. The same table shows a gap that is not the copy's: without
     it, `fork` with 512 MiB written takes 283 µs against stock's 41, and a child reading 64 MiB
-    2.2 ms against 0.16.
+    2.2 ms against 0.16. (The first was the write protection, fixed in `396175cc`: below,
+    "Superpages", it takes 28 µs.)
 
-    **That gap is superpages** (2026-12-05, the same machine, stock booted once with
+    **The child's reads are superpages** (2026-12-05, the same machine, stock booted once with
     `vm.pmap.pg_ps_enabled=0`; AbyssBSD has no user superpages):
 
     | µs a fork | Stock | Stock, no superpages | AbyssBSD |
@@ -757,6 +758,10 @@ After P11.3-P11.5, which all change what is measured.
     | 512 MiB | 41 | 3,378 | 283 |
     | child reads 4 MiB | 37.5 | 93 | 163 |
     | child reads 64 MiB | 156 | 1,641 | 2,200 |
+
+    At `396175cc`, which write-protects only what was written since the last `fork`, AbyssBSD
+    takes 27 to 28 µs from no heap to 512 MiB with the child exiting, reservations off or on.
+    The child's reads are as before: 4 MiB 155 to 159 µs, 64 MiB 2.2 to 2.4 ms.
 
     Without them AbyssBSD forks faster than stock at every size, and stock's own copy of 4 KiB
     mappings costs about 25 ns a page. The heap benchmarks are diagnostics: whether superpages
@@ -871,8 +876,8 @@ After P11.3-P11.5, which all change what is measured.
      reservation is made where taking the block would wake the daemon, over a range that already
      holds a page, or for `tmpfs` files. Step 3 must require all 512 pages to sit at their own
      frames (`pfn == base + k`) before it promotes. The switch is FreeBSD's tunable,
-     `vm.pmap.pg_ps_enabled=1` (arm64 `vm.pmap.superpages_enabled=1`), off by default until
-     step 3 shows a gain. Counts: `vm.reserv.{made,failed,filled,freed,broken,reclaimed}`. Host tests
+     `vm.pmap.pg_ps_enabled` (arm64 `vm.pmap.superpages_enabled`), 0 to turn them off; on by
+     default, as FreeBSD's tunable is, since the `fork` fix below (until then off). Counts: `vm.reserv.{made,failed,filled,freed,broken,reclaimed}`. Host tests
      and the memory and low-memory kernel tests pass on both architectures, switch off and on.
      Cost with the switch on and nothing yet to gain, AbyssBSD's own times, switch off to on.
      At `68d7e798`, bhyve `p4`: `proc.exec` +7%, `vfork_exec` +7%. A profile put 4% of busy time
@@ -881,13 +886,22 @@ After P11.3-P11.5, which all change what is measured.
      +3.9%, `vfork_exec` +3.8%, `fault.anon` +2.6%, `fork`, `cow`, `mmap` no worse. X870E at
      `1b50610b`, one kernel booted off and on in turn, three boots each, 3000 MHz, medians:
      `exec` +4.3%, `vfork_exec` +3.7%, `fork` +0.7% (its two levels), `fault.anon` -6.5%,
-     `fault.cow` -11%, `mmap` +0.6%, `getpid` +0.8%. Laid on `37d6ba5d`'s ratios to stock (a
-     projection, not a run against stock), the X870E's `proc` would go from 1.00 to about 1.03,
-     outside the gate, and `vm` from 0.96 to about 0.91. About four reservations are made for
-     each program started; what is left of the cost is spread over claiming, returning and the
-     blocks themselves, and no part of steps 3 to 6 takes it back.
-     The large heap has what promotion needs: `forkheap` made some 335 reservations, filled
-     some 324, and none failed. Not measured with the switch on: `swap`, the footprint.
+     `fault.cow` -11%, `mmap` +0.6%, `getpid` +0.8%. About four reservations are made for each
+     program started. A bhyve profile at `1b50610b` puts about 2.3% of `exec`'s busy time, with
+     the switch on, in claiming a frame and in what leads there (`claim`, `claim_in`,
+     `insert_reserved`, `reservations`, `reserve_block`), and some 0.5% more in freeing; no
+     part of steps 3 to 6 takes that back. The large heap has what promotion needs: `forkheap`
+     filled some 324 reservations and none failed. Not measured: `swap`, the footprint.
+
+     With that cost, the X870E's `proc`, 1.001 of stock with `fork` at 1.077, would not have
+     stayed within the gate, and the cause of the `fork` gap was found: AbyssBSD
+     write-protected every writable entry at each `fork`, where `vm_map_copy_entry` protects
+     only those not already marked `MAP_ENTRY_NEEDS_COPY`. Fixed (`396175cc`): bhyve
+     `proc.fork` 20,947 to 16,560 ns (profiled runs). The X870E gate with reservations on, three
+     runs a side against stock: `proc` 0.913 (`fork` 0.787, `exec` 0.977, `vfork`+`exec`
+     0.988), `vm` 0.916 (`fault.anon` 0.898, `fault.cow` 0.840, `mmap` 1.020), `syscall` 0.980,
+     and `io`, `pipe`, `sig` pass. The Orange Pi is with another team: arm64 is on by default
+     with only QEMU's tests, its performance not measured.
   3. Promotion when a reservation is full and the table's entries agree (write only if all pages
      are the object's own and dirty); demotion for partial `munmap` and `mprotect`,
      copy-on-write, wiring, the page daemon's revocation, and debugger writes.

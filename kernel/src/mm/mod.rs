@@ -834,8 +834,8 @@ fn init_phys(map: &[MemoryRegion]) {
     *PHYS.lock() = Some(alloc);
 }
 
-/// The places for the objects' reservations, one for each 2 MiB of RAM, if
-/// they are to be made.
+/// The places for the objects' reservations, one for each 2 MiB of RAM,
+/// unless they are turned off.
 static RESERVATIONS: core::sync::atomic::AtomicPtr<reserv::Table> =
     core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
 
@@ -846,17 +846,16 @@ pub(crate) fn reservation_table() -> Option<&'static reserv::Table> {
     unsafe { RESERVATIONS.load(Ordering::Acquire).as_ref() }
 }
 
-/// Turns reservations (`vm_reserv.c`) on if the loader or command line asks,
-/// by the name of FreeBSD's tunable for large user mappings, and makes their
-/// table; a test kernel makes it in any case. Off unless asked for until
-/// large mappings are made: until then they cost memory and win nothing.
+/// Turns reservations (`vm_reserv.c`) on, unless the loader or command line
+/// sets FreeBSD's tunable for large user mappings to 0 (on is its default
+/// there too), and makes their table; a test kernel makes it in any case.
 pub(crate) fn reservations_from_env() {
     let name: &[u8] = if cfg!(target_arch = "x86_64") {
         b"vm.pmap.pg_ps_enabled"
     } else {
         b"vm.pmap.superpages_enabled"
     };
-    let on = crate::kenv::get(name).is_some_and(|v| v == b"1");
+    let on = crate::kenv::get(name).is_none_or(|v| v != b"0");
     if !on && !cfg!(feature = "ktest") {
         return;
     }
