@@ -133,6 +133,13 @@ static struct mtx kb_go_mtx;
  */
 static char kb_cpulist[64];
 
+/*
+ * debug.kbench.nvme, the NVMe namespace p3 reads, as AbyssBSD's
+ * abyss.bench.nvme. The default, nda0, is the benchmark disk of the bhyve
+ * guests; a machine names the one it may read.
+ */
+static char kb_nvme[16] = "nda0";
+
 /* The list's CPUs into `ids`; how many (0 for none, or a bad list). */
 static int
 kb_cpus(int *ids)
@@ -1323,7 +1330,7 @@ static void
 kb_suite_p3(void)
 {
 	kb_blk("vtbd1", "vtbd");
-	kb_blk("nda0", "nda");
+	kb_blk(kb_nvme, "nda");
 	kb_aml();
 	kb_aml_load();
 	kb_intr();
@@ -1436,6 +1443,8 @@ static SYSCTL_NODE(_debug, OID_AUTO, kbench, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
 SYSCTL_STRING(_debug_kbench, OID_AUTO, cpus, CTLFLAG_RW, kb_cpulist,
     sizeof(kb_cpulist), "The suites' CPUs, a,b,...: the suite's CPU i is "
     "entry i modulo the list's length (empty: CPU i)");
+SYSCTL_STRING(_debug_kbench, OID_AUTO, nvme, CTLFLAG_RW, kb_nvme,
+    sizeof(kb_nvme), "The NVMe namespace p3 reads (default nda0)");
 SYSCTL_PROC(_debug_kbench, OID_AUTO, run,
     CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0, kb_sysctl_run, "A",
     "Run a benchmark suite (p2, p3, diag)");

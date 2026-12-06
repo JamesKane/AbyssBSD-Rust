@@ -96,7 +96,7 @@ highest frequency. With no serial console, `abyss.bench.boot` carries on to mult
 
 The VM also has a 64 MiB file-backed NVMe disk (`5,nvme,<file>`; bhyve's RAM-backed namespaces fail
 128 KiB reads). Block benchmarks read the second
-virtio-blk disk (`vtbd1`, the 16 MiB bench disk, read-only) and the NVMe namespace (`nda0`), within
+virtio-blk disk (`vtbd1`, the 16 MiB bench disk, read-only) and the NVMe namespace (`nda0`, or the one named by AbyssBSD's `abyss.bench.nvme` and the module's `debug.kbench.nvme`), within
 their first 16 MiB. Offsets are 4 KiB-aligned, from xorshift64 seeded with 1. Requests go straight to
 the disk: FreeBSD through a GEOM consumer of its own class on the provider (`g_io_request`),
 AbyssBSD through `Disk::strategy`. Buffers are page-aligned.

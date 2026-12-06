@@ -28,8 +28,13 @@
 # ABYSS_BOARD is the machine's address; WORKDIR holds its host keys as
 # freebsd_known_hosts and abyss_known_hosts.
 #
-# Usage: p2-x870e.sh WORKDIR RUNS
+# SUITE (default p2) names the in-kernel suite; for p3 NVME names the namespace it reads
+# (default nda1, the media NVMe, on both systems; never Fedora's).
+#
+# Usage: [SUITE=p3] p2-x870e.sh WORKDIR RUNS
 set -u
+SUITE=${SUITE:-p2}
+NVME=${NVME:-nda1}
 S=${1:?usage: p2-x870e.sh WORKDIR RUNS}
 RUNS=${2:?usage: p2-x870e.sh WORKDIR RUNS}
 B=${ABYSS_BOARD:?set ABYSS_BOARD to the address of the X870E}
@@ -101,7 +106,7 @@ ensure_bench_entry() {
 	fb "efibootmgr | grep -q 'Boot0004' || { mount -t msdosfs /dev/gpt/fbsdefi /mnt && efibootmgr -c -a -L 'AbyssBSD bench' -l /mnt/EFI/ABYSS/LOADER.EFI >/dev/null; umount /mnt; }; efibootmgr -o $ORDER >/dev/null; efibootmgr | grep -q 'Boot0004'"
 }
 
-complete() { [ -f "$1" ] && [ "$(grep -c '^kbench end p2$' "$1")" -eq 1 ]; }
+complete() { [ -f "$1" ] && [ "$(grep -c "^kbench end $SUITE\$" "$1")" -eq 1 ]; }
 
 for run in $(seq 0 $((RUNS - 1))); do
 	if [ $((run % 2)) -eq 0 ]; then order="freebsd abyss"; else order="abyss freebsd"; fi
@@ -114,9 +119,9 @@ for run in $(seq 0 $((RUNS - 1))); do
 		log "run $((run + 1))/$RUNS: $side"
 		if [ $side = freebsd ]; then
 			echo "kbench class workers $CPUS" >> "$out.tmp"
-			T=7200 fb "P2_PIN_MHZ=${P2_PIN_MHZ:-} sh /root/perf/kbench-run.sh $CPUS /root/perf/kbench.ko" | tr -d '\r' | sed 's/^kbench env /kbench env side=freebsd /' >> "$out.tmp"
+			T=7200 fb "P2_PIN_MHZ=${P2_PIN_MHZ:-} NVME=$NVME sh /root/perf/kbench-run.sh $CPUS /root/perf/kbench.ko $SUITE" | tr -d '\r' | sed 's/^kbench env /kbench env side=freebsd /' >> "$out.tmp"
 		else
-			fb "mount -t msdosfs /dev/gpt/fbsdefi /mnt && printf %s 'boot_multicons=YES boot_serial=YES abyss.bench=p2 abyss.bench.reboot abyss.bench.cpus=$CPUS${P2_PIN_PERF:+ abyss.bench.pin_perf=$P2_PIN_PERF}' > /mnt/EFI/ABYSS/CMDLINE; r=\$?; umount /mnt; exit \$r" ||
+			fb "mount -t msdosfs /dev/gpt/fbsdefi /mnt && printf %s 'boot_multicons=YES boot_serial=YES abyss.bench=$SUITE abyss.bench.reboot abyss.bench.cpus=$CPUS abyss.bench.nvme=$NVME${P2_PIN_PERF:+ abyss.bench.pin_perf=$P2_PIN_PERF}' > /mnt/EFI/ABYSS/CMDLINE; r=\$?; umount /mnt; exit \$r" ||
 			    { log "could not set the bench command line"; exit 1; }
 			ensure_bench_entry || { log "no bench boot entry"; exit 1; }
 			fb 'efibootmgr -n -b 0004 >/dev/null && shutdown -r now' > /dev/null
@@ -132,9 +137,9 @@ for run in $(seq 0 $((RUNS - 1))); do
 			echo "kbench class workers $CPUS" >> "$out.tmp"
 			ab "echo \"kbench env side=abyss ident=\$(sysctl -n kern.ident) freq=\$(sysctl -n dev.cpu.0.freq)\"" >> "$out.tmp"
 			ab 'cat /boot/efi/EFI/ABYSS/PREVLOG.TXT' |
-				tr -d '\r' | grep -a 'kbench ' | sed 's/^.*\(kbench \)/\1/' | sed -n '/^kbench begin p2/,/^kbench end p2/p' >> "$out.tmp"
+				tr -d '\r' | grep -a 'kbench ' | sed 's/^.*\(kbench \)/\1/' | sed -n "/^kbench begin $SUITE/,/^kbench end $SUITE/p" >> "$out.tmp"
 		fi
-		if [ "$(grep -c '^kbench end p2$' "$out.tmp")" -ne 1 ]; then
+		if [ "$(grep -c "^kbench end $SUITE\$" "$out.tmp")" -ne 1 ]; then
 			log "run $((run + 1)) on $side: no complete suite (see $out.tmp)"
 			exit 1
 		fi

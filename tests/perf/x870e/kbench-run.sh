@@ -40,6 +40,7 @@ unload
 kldload "$KO"
 trap unload EXIT
 sysctl -q debug.kbench.cpus="$CPUS" >/dev/null
+[ -z "${NVME:-}" ] || sysctl -q debug.kbench.nvme="$NVME" >/dev/null
 sysctl -q kern.msgbuf_clear=1 >/dev/null
 sysctl -q debug.kbench.run=$SUITE >/dev/null
 dmesg | grep -a '^kbench '

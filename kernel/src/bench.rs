@@ -1016,7 +1016,13 @@ static GATE: bus::Gate = bus::Gate::new();
 
 fn suite_p3(s: &Sleepable) {
     bench_disk(s, "vtbd1", "vtbd");
-    bench_disk(s, "nda0", "nda");
+    // The NVMe namespace to read: `abyss.bench.nvme=<name>`, else the
+    // bhyve guests' benchmark disk.
+    bench_disk(
+        s,
+        crate::boot::value("abyss.bench.nvme").unwrap_or("nda0"),
+        "nda",
+    );
     bench_aml(s);
     bench_aml_load(s);
     bench_intr(s);
