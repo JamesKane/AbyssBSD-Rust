@@ -834,6 +834,18 @@ After P11.3-P11.5, which all change what is measured.
     routines lie some 150 KiB from `fast_syscall_common`. As booted, stock still had slow cores
     (four of the twelve measured in one boot, CPUs 10 and 12 in another), which `hlt` cleared in
     the first: its setter is not known either.
+- **New baselines after the superpage work** (2026-12-06, `3cf344a4`, reservations and promotion
+  on by default; component geometric means against stock FreeBSD 15.1, bound 1.02; every
+  component passes). bhyve: `p2` callout .83, ctxsw .34, ipi .82, malloc .66, mtx .90, page .26,
+  rw .69, sx .68, tlb .97, wakeup .97; `p3` aml .19, blk .69, dev .09, dma .94, gate .22, intr .44;
+  `p4` io .98, pipe .36, proc .72, sig .69, syscall 1.006, vm .52; `p5` fs.tmpfs .88, fs.ufs .74;
+  `p6` boot .19, event .62, exec .85, pty .35, thr .55, unix .30; `p7` sendfile .91, tcp .84,
+  udp .93; `p11` build .987, kbuild .968, fs.suj .761, swap .824. X870E at 3,000 MHz, three runs a
+  side: `p2` callout .83, ctxsw .68, ipi .72, malloc .71, mtx .77, page .35, rw .52, sx .55,
+  tlb .94, wakeup .88; `p4` to `p7` event .74, exec .91, fs.tmpfs .94, fs.ufs .78, io .89,
+  pipe .82, proc .93, pty .58, sendfile 1.002, sig .88, syscall .90, tcp .83, thr .54, udp .99,
+  unix .52, vm .92. AbyssBSD's ESP and root were clean from stock afterwards. Not run: X870E
+  `p3`, `p11` and boot; the Orange Pi (with the VectraOS team).
 - **User superpages: design** (2026-12-05; steps 1 and 2 of 6 done). The heap numbers above and the extra
   faults of a dynamic parent are the open differences. No gated component has been shown to need
   them (bhyve `build` 1.003, `kbuild` 0.964, below). FreeBSD's design has two halves:
