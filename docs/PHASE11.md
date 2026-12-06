@@ -903,7 +903,10 @@ After P11.3-P11.5, which all change what is measured.
      runs a side against stock: `proc` 0.913 (`fork` 0.787, `exec` 0.977, `vfork`+`exec`
      0.988), `vm` 0.916 (`fault.anon` 0.898, `fault.cow` 0.840, `mmap` 1.020), `syscall` 0.980,
      and `io`, `pipe`, `sig` pass. The Orange Pi is with another team: arm64 is on by default
-     with only QEMU's tests, its performance not measured.
+     with only QEMU's tests, its performance not measured. Bhyve against stock with reservations on (`40675623`): `p4`, three runs a side,
+     `proc` 0.734, `vm` 0.483, `syscall` 1.010; `p11`, one run, `build` 1.004 (clean 1.001,
+     incremental 1.008; 1.003 at `37d6ba5d`), `kbuild` 0.970, `swap` 0.857, `fs.suj` 0.744. All
+     pass.
   3. Promotion when a reservation is full and the table's entries agree (write only if all pages
      are the object's own and dirty); demotion for partial `munmap` and `mprotect`,
      copy-on-write, wiring, the page daemon's revocation, and debugger writes.
