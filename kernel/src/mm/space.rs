@@ -1493,20 +1493,28 @@ impl AddressSpace {
         // the parent's map locked: no page of the parent's is let go
         // before the daemon has taken its mapping, which waits for that.
         let mut large: alloc::vec::Vec<(VirtAddr, PhysAddr, Attrs)> = alloc::vec::Vec::new();
-        self.tables
-            .lock()
-            .large_leaves(&mut Frames, &mut |va, pa, a| {
-                let end = va.get() + LARGE;
-                let same = forked.child.entry(va).is_some_and(|e| {
-                    e.needs_copy()
-                        && e.inherit() == vm::map::Inherit::Copy
-                        && e.end().get() >= end
-                        && !a.write
-                }) && !device_backed(&forked.child, va);
-                if same {
-                    large.push((va, pa, a));
+        {
+            let tables = self.tables.lock();
+            for e in forked.child.entries() {
+                // Only a whole 2 MiB inside a copy-on-write entry (small
+                // entries, most of them, are passed by at once).
+                let from = e.start().get().next_multiple_of(LARGE);
+                let to = e.end().get() & !(LARGE - 1);
+                if from >= to
+                    || !e.needs_copy()
+                    || e.inherit() != vm::map::Inherit::Copy
+                    || device_backed(&forked.child, e.start())
+                {
+                    continue;
                 }
-            });
+                let from = VirtAddr::new(from);
+                tables.large_leaves(&mut Frames, from, to - from.get(), &mut |va, pa, a| {
+                    if !a.write {
+                        large.push((va, pa, a));
+                    }
+                });
+            }
+        }
         let child = Self::with_map(forked.child)?;
         {
             let mut tables = child.tables.lock();

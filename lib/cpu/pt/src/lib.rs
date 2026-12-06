@@ -551,15 +551,18 @@ impl<F: Format> PageTable<F> {
         self.map_one(mem, va, pa, size, attrs)
     }
 
-    /// Calls `f` for every 2 MiB leaf of user memory: its address, the
-    /// frame it maps and its attributes. The tables of small leaves are
-    /// not looked into.
+    /// Calls `f` for every 2 MiB leaf of user memory inside `[va, va + len)`:
+    /// its address, the frame it maps and its attributes. The tables of
+    /// small leaves are not looked into, nor the empty parts of the range.
     pub fn large_leaves(
         &self,
         mem: &mut impl Memory,
+        va: VirtAddr,
+        len: u64,
         f: &mut dyn FnMut(VirtAddr, PhysAddr, Attrs),
     ) {
-        Self::large_below(mem, self.root, Level::ROOT, 0, f);
+        let end = va.get().saturating_add(len);
+        Self::large_below(mem, self.root, Level::ROOT, 0, va.get(), end, f);
     }
 
     fn large_below(
@@ -567,17 +570,34 @@ impl<F: Format> PageTable<F> {
         table: PhysAddr,
         level: Level,
         base: u64,
+        start: u64,
+        end: u64,
         f: &mut dyn FnMut(VirtAddr, PhysAddr, Attrs),
     ) {
-        for i in 0..ENTRIES {
+        let span = level.span();
+        let slots = ENTRIES as u64;
+        let first = (start.max(base) - base) / span;
+        let last = (end.min(base.saturating_add(span * slots)) - base)
+            .div_ceil(span)
+            .min(slots);
+        for i in first..last {
+            let i = usize::try_from(i).unwrap_or(ENTRIES);
             let e = mem.frame(table)[i];
             if !F::is_valid(e) {
                 continue;
             }
-            let va = base + level.span() * i as u64;
+            let va = base + span * i as u64;
             if level.0 > 2 && F::is_table(e, level) {
-                Self::large_below(mem, F::address(e, level), Level(level.0 - 1), va, f);
-            } else if Self::is_user_large(e, level) {
+                Self::large_below(
+                    mem,
+                    F::address(e, level),
+                    Level(level.0 - 1),
+                    va,
+                    start,
+                    end,
+                    f,
+                );
+            } else if Self::is_user_large(e, level) && va >= start && va + span <= end {
                 f(VirtAddr::new(va), F::address(e, level), F::attrs(e, level));
             }
         }
@@ -1589,7 +1609,7 @@ mod tests {
         let table = pt.promote(&mut mem, va).unwrap();
         pt.set_aside(&mut mem, table);
         let mut found = Vec::new();
-        pt.large_leaves(&mut mem, &mut |v, p, a| found.push((v, p, a)));
+        pt.large_leaves(&mut mem, va, 4 << 20, &mut |v, p, a| found.push((v, p, a)));
         assert_eq!(found, [(va, PhysAddr::new(0x80_0000), user)]);
         let mut other = PageTable::<F>::new(&mut mem, PageSize::Size4K).unwrap();
         let (v, p, a) = found[0];
@@ -1607,7 +1627,7 @@ mod tests {
         let mut none = 0;
         PageTable::<F>::new(&mut mem, PageSize::Size4K)
             .unwrap()
-            .large_leaves(&mut mem, &mut |_, _, _| none += 1);
+            .large_leaves(&mut mem, va, 4 << 20, &mut |_, _, _| none += 1);
         assert_eq!(none, 0);
     }
 
