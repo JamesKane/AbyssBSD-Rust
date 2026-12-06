@@ -2132,6 +2132,20 @@ pub(crate) fn load_kernel_tables() {
     }
 }
 
+/// The page sizes user memory may have (`pagesizes`, the vector `AT_PAGESIZES`
+/// points at, `hw.pagesizes`): the base page, then on amd64 2 MiB when
+/// superpages are on (`vm.pmap.pg_ps_enabled`, which `pmap_init` reads), the
+/// rest zero. arm64 would list 64 KiB between (its contiguous bit, which
+/// the tables here do not use) and is left at the base page.
+pub(crate) fn page_sizes() -> [u64; abi::exec::MAXPAGESIZES] {
+    let mut sizes = [0u64; abi::exec::MAXPAGESIZES];
+    sizes[0] = PAGE_SIZE;
+    if cfg!(target_arch = "x86_64") && reserv::enabled() {
+        sizes[1] = LARGE;
+    }
+    sizes
+}
+
 /// The page-fault hook: resolves faults on user addresses from user mode,
 /// or from the kernel's copy routines, in the current thread's space.
 pub(crate) fn page_fault(f: &arch::PageFault) -> bool {

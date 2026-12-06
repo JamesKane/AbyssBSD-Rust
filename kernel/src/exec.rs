@@ -1010,8 +1010,9 @@ fn build_stack(
     // Before the RNG is seeded, the canary is zeros (FreeBSD would block).
     let _ = crate::random::fill(&mut c);
     put(&mut img, canary, &c);
-    // Base pages only: no superpages for user memory yet.
-    word(&mut img, pagesizes, PAGE_SIZE);
+    for (i, size) in crate::mm::space::page_sizes().into_iter().enumerate() {
+        word(&mut img, pagesizes + i as u64 * 8, size);
+    }
 
     let ncpus = sched::online_cpus() as u64;
     let mut entries = alloc::vec![

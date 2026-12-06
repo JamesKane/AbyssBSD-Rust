@@ -342,14 +342,12 @@ pub(crate) fn init() {
         Number::Auto,
         "pagesizes",
         "Supported page sizes",
-        // `u_long pagesizes[MAXPAGESIZES]`: the base page alone, as
-        // `AT_PAGESIZES` says (exec.rs); programs take a zero to end it.
+        // `u_long pagesizes[MAXPAGESIZES]`, as `AT_PAGESIZES` says
+        // (exec.rs); programs take a zero to end it.
         Value::Opaque {
             format: "S,pagesizes",
             read: alloc::boxed::Box::new(|out| {
-                let mut sizes = [0u64; abi::exec::MAXPAGESIZES];
-                sizes[0] = 4096;
-                for size in sizes {
+                for size in crate::mm::space::page_sizes() {
                     out.extend_from_slice(&size.to_ne_bytes());
                 }
             }),
