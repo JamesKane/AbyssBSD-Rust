@@ -532,6 +532,57 @@ impl<F: Format> PageTable<F> {
         Ok(old)
     }
 
+    /// Maps the 2 MiB at `va` (aligned to it) to `pa` (aligned too) with
+    /// one leaf, where nothing is mapped yet.
+    pub fn set_large(
+        &mut self,
+        mem: &mut impl Memory,
+        va: VirtAddr,
+        pa: PhysAddr,
+        attrs: Attrs,
+    ) -> Result<(), MapError> {
+        let size = PageSize::Size2M;
+        if !va.is_aligned(size.bytes()) || !pa.is_aligned(size.bytes()) {
+            return Err(MapError::Misaligned);
+        }
+        if !F::is_canonical(va) {
+            return Err(MapError::BadAddress(va));
+        }
+        self.map_one(mem, va, pa, size, attrs)
+    }
+
+    /// Calls `f` for every 2 MiB leaf of user memory: its address, the
+    /// frame it maps and its attributes. The tables of small leaves are
+    /// not looked into.
+    pub fn large_leaves(
+        &self,
+        mem: &mut impl Memory,
+        f: &mut dyn FnMut(VirtAddr, PhysAddr, Attrs),
+    ) {
+        Self::large_below(mem, self.root, Level::ROOT, 0, f);
+    }
+
+    fn large_below(
+        mem: &mut impl Memory,
+        table: PhysAddr,
+        level: Level,
+        base: u64,
+        f: &mut dyn FnMut(VirtAddr, PhysAddr, Attrs),
+    ) {
+        for i in 0..ENTRIES {
+            let e = mem.frame(table)[i];
+            if !F::is_valid(e) {
+                continue;
+            }
+            let va = base + level.span() * i as u64;
+            if level.0 > 2 && F::is_table(e, level) {
+                Self::large_below(mem, F::address(e, level), Level(level.0 - 1), va, f);
+            } else if Self::is_user_large(e, level) {
+                f(VirtAddr::new(va), F::address(e, level), F::attrs(e, level));
+            }
+        }
+    }
+
     /// Whether the valid entry at `level` is a 2 MiB leaf of user memory,
     /// the kind the range operations act on and demote. (The kernel's
     /// large leaves are never changed in part: its code may be running
@@ -1530,6 +1581,40 @@ mod tests {
         // Nothing there at all.
         let (mut mem, mut pt, va, _) = filled::<F>(0x80_0000);
         assert_eq!(pt.promote(&mut mem, va + LARGE), Err(Declined::NotFilled));
+    }
+
+    /// A table's large leaves, copied to another table, map the same.
+    fn copies_large<F: Format>() {
+        let (mut mem, mut pt, va, user) = filled::<F>(0x80_0000);
+        let table = pt.promote(&mut mem, va).unwrap();
+        pt.set_aside(&mut mem, table);
+        let mut found = Vec::new();
+        pt.large_leaves(&mut mem, &mut |v, p, a| found.push((v, p, a)));
+        assert_eq!(found, [(va, PhysAddr::new(0x80_0000), user)]);
+        let mut other = PageTable::<F>::new(&mut mem, PageSize::Size4K).unwrap();
+        let (v, p, a) = found[0];
+        other.set_large(&mut mem, v, p, a).unwrap();
+        let t = other.translate(&mut mem, va + 0x1234).unwrap();
+        assert_eq!((t.size, t.pa), (PageSize::Size2M, PhysAddr::new(0x80_1234)));
+        assert_eq!(
+            other.set_large(&mut mem, v, p, a),
+            Err(MapError::AlreadyMapped(va))
+        );
+        assert_eq!(
+            other.set_large(&mut mem, va + 0x1000, p, a),
+            Err(MapError::Misaligned)
+        );
+        let mut none = 0;
+        PageTable::<F>::new(&mut mem, PageSize::Size4K)
+            .unwrap()
+            .large_leaves(&mut mem, &mut |_, _, _| none += 1);
+        assert_eq!(none, 0);
+    }
+
+    #[test]
+    fn large_leaves_are_copied_both_formats() {
+        copies_large::<crate::x86_64::X86_64>();
+        copies_large::<crate::aarch64::Aarch64>();
     }
 
     #[test]

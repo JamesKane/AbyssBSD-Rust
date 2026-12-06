@@ -1487,8 +1487,39 @@ impl AddressSpace {
             Some(pages) => self.flush_pages(pages),
             None => self.flush(VirtAddr::new(USER_START), USER_END - USER_START),
         }
-        drop(map);
+        // The large mappings the parent has now (read-only, as every
+        // copy-on-write page is) are the child's too, as far as it has the
+        // same pages: a whole 2 MiB inside one entry it copies. Made with
+        // the parent's map locked: no page of the parent's is let go
+        // before the daemon has taken its mapping, which waits for that.
+        let mut large: alloc::vec::Vec<(VirtAddr, PhysAddr, Attrs)> = alloc::vec::Vec::new();
+        self.tables
+            .lock()
+            .large_leaves(&mut Frames, &mut |va, pa, a| {
+                let end = va.get() + LARGE;
+                let same = forked.child.entry(va).is_some_and(|e| {
+                    e.needs_copy()
+                        && e.inherit() == vm::map::Inherit::Copy
+                        && e.end().get() >= end
+                        && !a.write
+                }) && !device_backed(&forked.child, va);
+                if same {
+                    large.push((va, pa, a));
+                }
+            });
         let child = Self::with_map(forked.child)?;
+        {
+            let mut tables = child.tables.lock();
+            for (va, pa, a) in large {
+                // Declined (no frame for a table), the faults map them.
+                if tables.set_large(&mut Frames, va, pa, a).is_ok() {
+                    for n in 0..LARGE / PAGE_SIZE {
+                        super::mapped::add(pa + n * PAGE_SIZE);
+                    }
+                }
+            }
+        }
+        drop(map);
         child.set_wxorx(self.wxorx());
         *child.data.lock() = *self.data.lock();
         // The child shares the segments attached (`shmfork`).

@@ -6073,6 +6073,8 @@ mod user_memory {
             // is large again.
             let child = space.fork(&s).unwrap();
             assert_eq!(leaf(&space, a), (pt::PageSize::Size2M, false));
+            // The child has it too, before it has touched anything.
+            assert_eq!(leaf(&child, a), (pt::PageSize::Size2M, false));
             UserPtr::<u64>::new(a + 3 * PAGE).write(&1000).unwrap();
             assert_eq!(leaf(&space, a + 3 * PAGE), (pt::PageSize::Size4K, true));
             assert_eq!(leaf(&space, a + 4 * PAGE), (pt::PageSize::Size4K, false));

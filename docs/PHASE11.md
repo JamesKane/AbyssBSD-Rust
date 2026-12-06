@@ -923,8 +923,12 @@ After P11.3-P11.5, which all change what is measured.
      both architectures, the boot tier, stress, and a reading review
      ([UNSAFE-REVIEW.md](UNSAFE-REVIEW.md)). Not done here: a fault mapping a full reservation
      large at once (`vm_fault_soft_fast`).
-  4. `fork`: the write protection acts on large entries, and the child gets a copy of each (the
-     check against the object, under the child's map lock, that the 4 KiB copy made).
+  4. **Done** (2026-12-05; not yet measured). `fork`: the write protection acts on large entries
+     (step 3), and the child gets a copy of each 2 MiB leaf the parent then has inside one
+     copy-on-write entry (`pmap_copy`'s large case), made with the parent's map locked, so that
+     the page daemon, which takes the parent's mapping before it frees a page, cannot free one
+     between. The child's first write to a page, or the daemon's revocation, takes its copy
+     apart as for the parent. Host test and the promotion kernel test on both architectures.
   5. What programs see: `AT_PAGESIZESLEN`, `getpagesizes`, `mincore`'s super bit, and the
      switches' sysctls.
   6. File objects, and then the 4 KiB part of `pmap_copy`: the 29 faults are of small mappings
