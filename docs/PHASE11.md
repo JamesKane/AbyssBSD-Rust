@@ -1019,10 +1019,15 @@ After P11.3-P11.5, which all change what is measured.
   | `p11` | `kbuild` | 0.964 | not run |
   | `p11` | `swap` | 0.867 | not run |
 
-  - Not run: X870E `p3` (its disk benchmarks name `nda0` in the source, which is not the second NVMe there; the name should be a parameter:
-    [ADR-0028](adr/0028-x870e-p10-exit-syscall-and-p3.md); R3 still asks for it); X870E `p11`
-    (the X870E scripts cover `p2` and `p4` to `p7`); `boot` on the X870E; the Orange Pi, which is
-    with the VectraOS team.
+  - X870E `p3` (2026-12-06, `5d4d58b3`, three runs a side at 3000 MHz, the media NVMe `nda1`
+    named by `abyss.bench.nvme` and `debug.kbench.nvme`): `aml` 0.125, `blk` 1.000, `gate` 0.221,
+    `intr` 0.221 pass; **`dma` 1.075 fails** (`dma.map` 11.7 ns on stock, 12.6 ns here, interval
+    [1.075, 1.081]). The machine has no virtio-blk disk, so `vtbd` and `dev.vtblk` are not
+    measured there. The bhyve `dma` passes (0.941 at `0f8dfeb8`). Not yet explained: about three
+    cycles in a path of about 38; the code-layout swings of
+    [P9's note](ROADMAP.md) are one candidate, and an instruction count is the way to tell.
+  - Not run: X870E `p11` (the X870E scripts cover `p2` to `p7`); `boot` on the X870E.
+    The Orange Pi is out of scope (the board is with another project).
   - X870E `syscall` is 0.957 (1.040 at P10's exit). Three boots a side of a benchmark with two
     levels is weak evidence, and the question of the owner's ruling above stays open. The
     slow-core trials were not repeated after the `mmap` change.
