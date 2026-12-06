@@ -761,7 +761,9 @@ After P11.3-P11.5, which all change what is measured.
 
     At `396175cc`, which write-protects only what was written since the last `fork`, AbyssBSD
     takes 27 to 28 µs from no heap to 512 MiB with the child exiting, reservations off or on.
-    The child's reads are as before: 4 MiB 155 to 159 µs, 64 MiB 2.2 to 2.4 ms.
+    The child's reads are as before: 4 MiB 155 to 159 µs, 64 MiB 2.2 to 2.4 ms. Stock's
+    0.16 ms comes of `fork` copying the parent's 2 MiB entries into the child: promotion alone
+    (step 3) leaves the child its read faults, and step 4 is needed too.
 
     Without them AbyssBSD forks faster than stock at every size, and stock's own copy of 4 KiB
     mappings costs about 25 ns a page. The heap benchmarks are diagnostics: whether superpages

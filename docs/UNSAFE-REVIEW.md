@@ -3658,7 +3658,11 @@ thresholds do not count reserved frames as free (the daemon takes them back firs
 After the second round the lead changed a reservation's block to stay one buddy allocation while
 it lasts (`release_block` for one emptied, `split_block` under the block's lock as one breaks,
 before a free of its claimed frames can find no reservation): taking and returning 512 single
-pages was 4% of `exec`'s time. Not reviewed.
+pages was 4% of `exec`'s time. Not reviewed by a second reader. Its lock order was checked
+before reservations went on by default: a block's slot lock, then the reservation queue's or the
+physical allocator's (`split_block`); `reclaim` lets the queue go before it takes a slot, an
+emptied block is freed after its slot is let go, `covers` takes no lock, and the physical
+allocator's lock, private to `kernel/src/mm/mod.rs`, is held over no call into a reservation.
 
 ### sys/vm/src/object.rs
 
