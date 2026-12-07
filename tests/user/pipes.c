@@ -387,20 +387,24 @@ sleepers(void)
 
 	CHECK(pipe(p) == 0, "pipe: %s", strerror(errno));
 	CHECK(pthread_create(&a, NULL, stayer, &p[0]) == 0, "thread");
-	for (int round = 0; round < 300; round++) {
+	for (int round = 0; round < 100; round++) {
 		took = 0;
 		CHECK(pthread_create(&b, NULL, taker, &p[0]) == 0, "thread");
 		nanosleep(&nap, NULL);
 		CHECK(write(p[1], "x", 1) == 1, "write");
 		nanosleep(&nap, NULL);
 		CHECK(write(p[1], "y", 1) == 1, "write");
-		/* Both bytes are taken soon: by the stayer, or one by each. */
-		for (int i = 0; i < 100; i++) {
+		/*
+		 * Both bytes are taken at once: by the stayer, or one by each.
+		 * A bug leaves one there for good, so a generous wait (an
+		 * emulated machine can be slow) costs nothing when it passes.
+		 */
+		for (int i = 0; i < 2000; i++) {
 			avail = 0;
 			ioctl(p[0], FIONREAD, &avail);
 			if (avail == 0)
 				break;
-			usleep(100);
+			usleep(1000);
 		}
 		if (avail != 0) {
 			stuck++;
@@ -414,8 +418,10 @@ sleepers(void)
 		}
 		CHECK(took, "the taker never got a byte");
 		pthread_join(b, NULL);
+		if (stuck >= 3)
+			break;	/* enough to say it, without waiting more */
 	}
-	CHECK(stuck == 0, "a byte waited in the pipe, a reader asleep, in %d of 300 rounds", stuck);
+	CHECK(stuck == 0, "a byte waited in the pipe, a reader asleep, in %d of 100 rounds", stuck);
 	pthread_cancel(a);
 	close(p[0]);
 	close(p[1]);

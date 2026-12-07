@@ -1206,18 +1206,13 @@ bench_once(const char *name, const char *before, const char *cmd)
 	report(name, v);
 }
 
-/* The build, with the machine's CPU times taken every 5 s meanwhile. */
-#define	UB_BUILD	"(while :; do sysctl -n kern.cp_time; sleep 5; done " \
-			"> /root/cpu.log) & s=$!; " \
-			"cd /root/abyss && cargo xtask build --release " \
-			"--arch all > " UB_P11_LOG " 2>&1; r=$?; kill $s; " \
-			"exit $r"
+#define	UB_BUILD	"cd /root/abyss && cargo xtask build --release " \
+			"--arch all > " UB_P11_LOG " 2>&1"
 
 static void
 p11_build(void)
 {
 	bench_once("build.clean", "rm -rf /root/abyss/target && sync", UB_BUILD);
-	sh_timed("sed 's/^/ubench: cpu /' /root/cpu.log");
 	/* A change low in the tree: what depends on it, and the link. */
 	bench_once("build.incr",
 	    "touch /root/abyss/sys/vm/src/lib.rs && sync", UB_BUILD);
