@@ -5,10 +5,14 @@
  * of file once the writer closes, EPIPE and SIGPIPE once the reader
  * closes, non-blocking ends, a buffer's capacity, writes of PIPE_BUF
  * bytes staying whole between two writers, a large transfer between
- * processes, EINTR against SA_RESTART, close-on-exec across execve, and
- * /dev/fd/N and /dev/stdin sharing a descriptor's file.
+ * processes, EINTR against SA_RESTART, close-on-exec across execve,
+ * /dev/fd/N and /dev/stdin sharing a descriptor's file, and a byte
+ * written reaching a reader that sleeps with another (a build's token
+ * pipe: cargo's helper thread and a compiler's).
  *
  * Runs on FreeBSD too. Exits 0 on success; prints what failed otherwise.
+ *
+ * Links with: -lpthread
  */
 
 #include <sys/types.h>
@@ -18,6 +22,7 @@
 #include <sys/wait.h>
 
 #include <errno.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
@@ -340,11 +345,92 @@ dev_fd(void)
 	close(p[1]);
 }
 
+/* A reader that stays, as cargo's jobserver helper does. */
+static void *
+stayer(void *arg)
+{
+	int fd = *(int *)arg;
+	char c;
+
+	for (;;)
+		(void)read(fd, &c, 1);
+	return (NULL);
+}
+
+/* Another that takes one byte and goes, as a compiler's does. */
+static volatile int took;
+
+static void *
+taker(void *arg)
+{
+	int fd = *(int *)arg;
+	char c;
+
+	(void)read(fd, &c, 1);
+	took = 1;
+	return (NULL);
+}
+
+/*
+ * Two threads sleep reading one pipe. A byte written wakes both, and one
+ * of them takes it; the other goes back to sleep. The next byte must wake
+ * it: the pipe's flag for a sleeping reader is cleared by the first write,
+ * and a reader that sleeps again has to set it again.
+ */
+static void
+sleepers(void)
+{
+	struct timespec nap = { 0, 300000 };
+	pthread_t a, b;
+	int p[2], stuck = 0, avail;
+	char c;
+
+	CHECK(pipe(p) == 0, "pipe: %s", strerror(errno));
+	CHECK(pthread_create(&a, NULL, stayer, &p[0]) == 0, "thread");
+	for (int round = 0; round < 300; round++) {
+		took = 0;
+		CHECK(pthread_create(&b, NULL, taker, &p[0]) == 0, "thread");
+		nanosleep(&nap, NULL);
+		CHECK(write(p[1], "x", 1) == 1, "write");
+		nanosleep(&nap, NULL);
+		CHECK(write(p[1], "y", 1) == 1, "write");
+		/* Both bytes are taken soon: by the stayer, or one by each. */
+		for (int i = 0; i < 100; i++) {
+			avail = 0;
+			ioctl(p[0], FIONREAD, &avail);
+			if (avail == 0)
+				break;
+			usleep(100);
+		}
+		if (avail != 0) {
+			stuck++;
+			while (avail-- > 0)
+				(void)read(p[0], &c, 1);
+		}
+		/* The taker may have found nothing: give it a byte to end. */
+		for (int i = 0; !took && i < 1000; i++) {
+			CHECK(write(p[1], "z", 1) == 1, "write");
+			nanosleep(&nap, NULL);
+		}
+		CHECK(took, "the taker never got a byte");
+		pthread_join(b, NULL);
+	}
+	CHECK(stuck == 0, "a byte waited in the pipe, a reader asleep, in %d of 300 rounds", stuck);
+	pthread_cancel(a);
+	close(p[0]);
+	close(p[1]);
+}
+
 int
 main(int argc, char **argv)
 {
 	if (argc == 4 && strcmp(argv[1], "exec") == 0)
 		return (after_exec(atoi(argv[2]), atoi(argv[3])));
+	if (argc == 2 && strcmp(argv[1], "sleepers") == 0) {
+		sleepers();
+		printf("sleepers: %s\n", failed ? "failed" : "ok");
+		return (failed);
+	}
 	basics();
 	broken();
 	nonblocking();
@@ -352,6 +438,7 @@ main(int argc, char **argv)
 	atomic_writes();
 	interrupted();
 	dev_fd();
+	sleepers();
 	close_on_exec(argc > 0 && argv[0][0] == '/' ? argv[0] :
 	    "/usr/tests/abyss/pipes");
 	if (!failed)

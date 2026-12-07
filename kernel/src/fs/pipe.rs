@@ -73,11 +73,6 @@ struct Ring {
     len: usize,
     mtime: Timespec,
     atime: Timespec,
-    /// A reader found it empty, or a writer full, and is going to sleep
-    /// (`PIPE_WANTR`, `PIPE_WANTW`): the other side wakes it, and takes
-    /// no wait queue's lock while nobody sleeps.
-    want_read: bool,
-    want_write: bool,
 }
 
 impl Ring {
@@ -94,8 +89,6 @@ impl Ring {
                 tv_sec: 0,
                 tv_nsec: 0,
             },
-            want_read: false,
-            want_write: false,
         }
     }
 
@@ -165,6 +158,18 @@ struct Channel {
     /// waits for `ring` rather than sleep again.
     incoming: AtomicBool,
     outgoing: AtomicBool,
+    /// A reader found it empty, or a writer full, and is going to sleep
+    /// (`PIPE_WANTR`, `PIPE_WANTW`): the other side wakes it, and takes
+    /// no wait queue's lock while nobody sleeps. The flag is the other
+    /// side's to clear when it wakes everyone; a sleeper that finds on
+    /// waking that another took what it woke for sets it again, in its
+    /// wait condition (`FreeBSD`'s loop sets it before each `msleep`), as
+    /// the waker clears it once and the next write would otherwise find
+    /// nobody wanted. Set before the condition looks at `len` and `cap`,
+    /// and cleared by an exchange after the other side's store to them,
+    /// so one of the two sees the other.
+    want_read: AtomicBool,
+    want_write: AtomicBool,
     /// Readers waiting for bytes, writers waiting for room.
     readable: WaitQueue,
     writable: WaitQueue,
@@ -202,6 +207,8 @@ impl Channel {
             writer_gone: AtomicBool::new(false),
             incoming: AtomicBool::new(false),
             outgoing: AtomicBool::new(false),
+            want_read: AtomicBool::new(false),
+            want_write: AtomicBool::new(false),
             readable: WaitQueue::new(),
             writable: WaitQueue::new(),
             notify,
@@ -313,9 +320,8 @@ impl End {
                     let n = n?;
                     r.atime = super::now_coarse();
                     ch.len.store(r.len, Ordering::Release);
-                    let wanted = core::mem::take(&mut r.want_write);
                     drop(r);
-                    if wanted {
+                    if ch.want_write.swap(false, Ordering::SeqCst) {
                         ch.writable.wake_all();
                     }
                     ch.notify.notify(0);
@@ -323,7 +329,9 @@ impl End {
                 }
                 // Under the lock a writer fills it under: it sees this
                 // or we see its bytes.
-                r.want_read |= !nonblock;
+                if !nonblock {
+                    ch.want_read.store(true, Ordering::SeqCst);
+                }
             }
             if ch.writer_gone.load(Ordering::Acquire) {
                 return Ok(0);
@@ -336,7 +344,8 @@ impl End {
                 s,
                 &ch.readable,
                 || {
-                    ch.len.load(Ordering::Acquire) > 0
+                    ch.want_read.store(true, Ordering::SeqCst);
+                    ch.len.load(Ordering::SeqCst) > 0
                         || ch.incoming.load(Ordering::Acquire)
                         || ch.writer_gone.load(Ordering::Acquire)
                 },
@@ -392,16 +401,17 @@ impl End {
                     let n = n?;
                     r.mtime = super::now_coarse();
                     ch.len.store(r.len, Ordering::Release);
-                    let wanted = core::mem::take(&mut r.want_read);
-                    r.want_write |= uio.resid() != 0 && !nonblock;
+                    if uio.resid() != 0 && !nonblock {
+                        ch.want_write.store(true, Ordering::SeqCst);
+                    }
                     drop(r);
                     done += n;
-                    if wanted {
+                    if ch.want_read.swap(false, Ordering::SeqCst) {
                         ch.readable.wake_all();
                     }
                     ch.notify.notify(0);
-                } else {
-                    r.want_write |= !nonblock;
+                } else if !nonblock {
+                    ch.want_write.store(true, Ordering::SeqCst);
                 }
             }
             if uio.resid() == 0 {
@@ -419,6 +429,7 @@ impl End {
                 s,
                 &ch.writable,
                 || {
+                    ch.want_write.store(true, Ordering::SeqCst);
                     ch.room() >= need
                         || ch.outgoing.load(Ordering::Acquire)
                         || ch.reader_gone.load(Ordering::Acquire)
