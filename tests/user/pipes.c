@@ -12,7 +12,7 @@
  *
  * Runs on FreeBSD too. Exits 0 on success; prints what failed otherwise.
  *
- * Links with: -lpthread
+ * Links with: -lthr
  */
 
 #include <sys/types.h>
