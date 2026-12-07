@@ -21,6 +21,7 @@
 # ABYSS_BOARD is the machine's address; WORKDIR holds its host keys as
 # freebsd_known_hosts and abyss_known_hosts.
 #
+# Suites: p4 to p7, p11 (two boots a run), and boot (one fresh boot a run, read from inside: boot-run.sh).
 # Usage: perf-x870e.sh WORKDIR RUNS SUITE...
 set -u
 S=${1:?usage: perf-x870e.sh WORKDIR RUNS SUITE...}
@@ -95,6 +96,7 @@ restore() {
 # each run; their pids are in ~/abyss/perf/p7peer.pids.
 case " $SUITES " in *" p7 "*) p7=1 ;; *) p7= ;; esac
 case " $SUITES " in *" p11 "*) p11=1 ;; *) p11= ;; esac
+case " $SUITES " in *" boot "*) boot=1 ;; *) boot= ;; esac
 peer_stop() {
 	[ -n "$p7" ] || return 0
 	timeout 60 ssh $SSHOPT $BUILD 'f=~/abyss/perf/p7peer.pids; [ -f $f ] && kill $(cat $f) 2>/dev/null; rm -f $f' || true
@@ -157,6 +159,9 @@ push_inputs() {
 	if [ -n "$p11" ]; then
 		scp -q $SSHOPT -o UserKnownHostsFile=$kh $IND/ubench-p11 $IND/abyss.tar root@$B:/root/perf/ || return 1
 	fi
+	if [ -n "$boot" ]; then
+		scp -q $SSHOPT -o UserKnownHostsFile=$kh $IND/ubench-boot $HERE/boot-run.sh root@$B:/root/perf/ || return 1
+	fi
 }
 
 # Stage the inputs from the build server once.
@@ -169,6 +174,10 @@ if [ ! -f $IND/.done ]; then
 	scp -q $BUILD:abyss/perf/iperf3-3.22/usr/local/bin/iperf3 $IND/iperf3 || exit 1
 	scp -q $BUILD:abyss/perf/iperf3-3.22/usr/local/lib/libiperf.so.0 $IND/libiperf.so.0 || exit 1
 	touch $IND/.done
+fi
+# boot's input: ubench with its boot suite, which reads the boot just made.
+if [ -n "$boot" ]; then
+	[ -f $IND/ubench-boot ] || scp -q $BUILD:abyss/perf/ubench-boot $IND/ || { log "cannot fetch ubench-boot"; exit 1; }
 fi
 # p11's inputs: its ubench, and the tree under test (not what builds make).
 if [ -n "$p11" ]; then
@@ -198,16 +207,22 @@ for run in $(seq 0 $((RUNS - 1))); do
 		start=$(date +%s)
 		for stage in $STAGES; do
 			extra=${ABYSS_CMDLINE_EXTRA:+ $ABYSS_CMDLINE_EXTRA}
+			# The boot component runs unpinned on both sides (boot-run.sh).
+			pin=" abyss.bench.pin_perf=$PIN_PERF"
+			[ "$stage" != boot ] || pin=
+			script="perf-run.sh $stage"
+			[ "$stage" != boot ] || script=boot-run.sh
 			boot_to freebsd
 			physmem_off
 			[ "$stage" != p11.swap ] || extra="$extra hw.physmem=2G"
 			[ "$stage$side" != p11.swapfreebsd ] || physmem_on
 			# Each stage on a fresh boot; AbyssBSD's with the clock pin.
-			set_cmdline freebsd "$CMDLINE_NORMAL abyss.bench.pin_perf=$PIN_PERF$extra" || { log "could not set AbyssBSD's command line"; exit 1; }
+			set_cmdline freebsd "$CMDLINE_NORMAL$pin$extra" || { log "could not set AbyssBSD's command line"; exit 1; }
 			if [ "$side" = abyss ]; then
 				boot_to abyss
-			elif [ "$stage" = p11.swap ]; then
-				# Stock reads its loader.conf at boot.
+			elif [ "$stage" = p11.swap ] || [ "$stage" = boot ]; then
+				# Stock reads its loader.conf at boot; and the boot
+				# component needs a boot of its own.
 				fb 'efibootmgr -n -b 0002 >/dev/null && shutdown -r now' > /dev/null 2>&1; sleep 60
 				boot_to freebsd
 			fi
@@ -216,7 +231,7 @@ for run in $(seq 0 $((RUNS - 1))); do
 			push_inputs $side || { log "could not push the inputs to $side"; exit 1; }
 			log "run $((run + 1))/$RUNS: $side ($stage)"
 			peer_start
-			run_watched $side "env PERF_PEER=$PEER PERF_PIN_MHZ=$PIN_MHZ sh /root/perf/perf-run.sh $stage" "$out.stage"
+			run_watched $side "env PERF_PEER=$PEER PERF_PIN_MHZ=$PIN_MHZ sh /root/perf/$script" "$out.stage"
 			rc=$?
 			peer_stop
 			ends=$(grep -c '^kbench end' "$out.stage")

@@ -45,6 +45,8 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
 #include <sys/uio.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -1374,6 +1376,73 @@ static const struct {
 	{ "swap", p11_swap },
 };
 
+/*
+ * Suite boot: how long this boot took, read from inside the machine, for
+ * one with no serial console to watch (the bhyve harness times the same
+ * two spans on the console, PERFORMANCE.md).  `boot.kernel` is the
+ * kernel's start (kern.boottime) to the first getty's start, which prints
+ * `login:` at once; `boot.rc` is init's start to the same getty.  Both
+ * are differences of process start times, so the real-time clock's
+ * whole-second reading of the time of day cancels out.
+ */
+static int
+suite_boot(void)
+{
+	struct timeval boot;
+	struct kinfo_proc *k;
+	char *buf, *p;
+	size_t len = sizeof(boot);
+	int mib[3] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC };
+	int tries;
+	long long init = -1, getty = -1;
+
+	if (sysctlbyname("kern.boottime", &boot, &len, NULL, 0) != 0)
+		die("kern.boottime");
+	buf = NULL;
+	for (tries = 0; tries < 10; tries++) {
+		len = 0;
+		if (sysctl(mib, 3, NULL, &len, NULL, 0) != 0)
+			die("kern.proc");
+		len += len / 4 + 4096;
+		buf = realloc(buf, len);
+		if (buf == NULL)
+			die("realloc");
+		if (sysctl(mib, 3, buf, &len, NULL, 0) == 0)
+			break;
+		if (errno != ENOMEM)
+			die("kern.proc");
+	}
+	if (tries == 10)
+		die("kern.proc grew");
+	for (p = buf; p + sizeof(*k) <= buf + len; p += k->ki_structsize) {
+		long long start;
+
+		k = (struct kinfo_proc *)(void *)p;
+		if (k->ki_structsize < (int)sizeof(*k))
+			break;
+		start = (long long)k->ki_start.tv_sec * 1000000 +
+		    k->ki_start.tv_usec;
+		if (k->ki_pid == 1)
+			init = start;
+		else if (strcmp(k->ki_comm, "getty") == 0 &&
+		    (getty < 0 || start < getty))
+			getty = start;
+	}
+	free(buf);
+	if (init < 0 || getty < 0) {
+		fprintf(stderr, "ubench: boot: no init or no getty\n");
+		return (1);
+	}
+	long long up = (long long)boot.tv_sec * 1000000 + boot.tv_usec;
+	printf("kbench begin boot cpus=%ld\n", sysconf(_SC_NPROCESSORS_ONLN));
+	printf("kbench boot.kernel %lld ns\n", (getty - up) * 1000);
+	printf("kbench boot.rc %lld ns\n", (getty - init) * 1000);
+	printf("kbench env boot init_at=%lld us getty_at=%lld us\n",
+	    init - up, getty - up);
+	printf("kbench end boot\n");
+	return (0);
+}
+
 static int
 suite_p11(int argc, char **argv)
 {
@@ -2591,6 +2660,8 @@ main(int argc, char **argv)
 		return (ub_clock(argc, argv));
 	if (argc == 5 && strcmp(argv[1], "chain") == 0)
 		return (exec_chain(argv));
+	if (argc == 2 && strcmp(argv[1], "boot") == 0)
+		return (suite_boot());
 	if (argc >= 3 && strcmp(argv[1], "p11") == 0)
 		return (suite_p11(argc - 2, argv + 2));
 #ifdef UB_P6

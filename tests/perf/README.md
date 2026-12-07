@@ -241,6 +241,14 @@ static `ubench`, single-user, as the earlier suites do.
 | `boot.kernel` | Not in `ubench`: the harness's time from the kernel's first console line (FreeBSD's `---<<BOOT>>---`, AbyssBSD's banner), just after the loader's handoff, to the first `login:` on the serial console |
 | `boot.rc` | Not in `ubench`: from `Trying to mount root from`, which both kernels print as they mount the root and start init, to that `login:` |
 
+On the X870E, which has no serial console, `boot` runs as `perf-x870e.sh WORKDIR N boot` (`tests/perf/x870e/boot-run.sh`,
+`ubench boot`) and reads the boot that just happened from inside the machine: `boot.kernel` is `kern.boottime` to the
+start of the first `getty` (it prints `login:` at once), `boot.rc` is `init`'s start to the same `getty`. Both are
+differences of process start times, so the real-time clock's whole-second reading cancels. Each run is one fresh boot
+a side, by BootNext, each side on its own installed root (both: DHCP and sshd; stock's adds `keymap` and the `re`
+module its NIC needs). The clock is not pinned: stock cannot be before it boots, so neither is, and the cores run as
+the firmware and each kernel leave them. The loader's time is in neither, as in the harness above.
+
 ## Suite `p7`
 
 Networking's components ([NETWORKING.md §17](../../docs/NETWORKING.md#17-performance)): `tcp`,

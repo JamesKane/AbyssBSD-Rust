@@ -1005,7 +1005,7 @@ After P11.3-P11.5, which all change what is measured.
   | `p4` | `vm` | 0.463 | 0.959 |
   | `p5` | `fs.tmpfs` | 0.832 | 0.963 |
   | `p5` | `fs.ufs` | 0.740 | 0.797 |
-  | `p6` | `boot` | 0.160 | not run |
+  | `p6` | `boot` | 0.160 | 0.779 |
   | `p6` | `event` | 0.617 | 0.742 |
   | `p6` | `exec` | 0.791 | 0.886 |
   | `p6` | `pty` | 0.340 | 0.544 |
@@ -1039,7 +1039,12 @@ After P11.3-P11.5, which all change what is measured.
     anything else but the pipe. `kbuild.toolchain` and `kbuild.kernel` are noisy on both sides (stock's
     toolchain took 64.8, 65.1 and 67.6 s). Still over as single benchmarks: `fs.suj.par_create` 3.04 (1.56 µs
     on stock, 4.74 here), `fs.suj.create` 1.19, `swap.in` 1.31; their components pass.
-  - Not run: `boot` on the X870E.
+  - X870E `boot` (2026-12-07, `92c47a22`, five fresh boots a side; `perf-x870e.sh WORKDIR 5 boot`, read from
+    inside the machine as [tests/perf/README.md](../tests/perf/README.md#suite-p6) says, clocks not pinned):
+    `boot.kernel` 0.854 (7.80 s against stock's 9.13), `boot.rc` 0.710 (5.64 s against 7.94), component 0.779.
+    The gain is all in `rc`. Up to `init`'s start AbyssBSD is the slower one: 2.16 s against stock's 1.19. Stock's
+    `rc` also loads the `re` module and sets the keymap, and most of either `rc` is waiting, not computing
+    (stock's times did not move between boots reading 3,000 and 4,700 MHz).
     The Orange Pi is out of scope (the board is with another project).
   - X870E `syscall` is 0.957 (1.040 at P10's exit). Three boots a side of a benchmark with two
     levels is weak evidence, and the question of the owner's ruling above stays open. The
