@@ -413,7 +413,7 @@ comparison now counts a case FreeBSD passes that has no result here as a failure
 ### P11.7 Performance
 After P11.3-P11.5, which all change what is measured.
 **Status (2026-12-05): under way, not met.** Bhyve and the X870E pass every component run
-(baselines below); X870E `p3` and `p11`, the Orange Pi and R3's items remain.
+(baselines below; X870E `p3` and `p11` since); the Orange Pi (out of scope) and R3's items remain.
 
 **Status on 2026-12-03:**
 
@@ -1022,7 +1022,24 @@ After P11.3-P11.5, which all change what is measured.
   - X870E `p3` (2026-12-06, `5d4d58b3`, three runs a side at 3000 MHz, the media NVMe `nda1`
     named by `abyss.bench.nvme` and `debug.kbench.nvme`): `aml` 0.125, `blk` 1.000, `gate` 0.221,
     `intr` 0.221 pass; **`dma` was 1.075**: 11.7 ns on stock, 12.6 ns here, interval [1.075, 1.081]. The machine has no virtio-blk disk, so `vtbd` and `dev.vtblk` are not measured there. Counted with the core's performance counters on both systems (instructions retired per `dma.map`): stock's load, two syncs and unload took 181; AbyssBSD's map took 214 and its unmap 11. Of the 214, about 75 were the splitting of the buffer's range into segments, called out of line for the usual buffer of one range that is one segment. That case now skips it (`7076b3c5`): map takes 137. Rerun, three runs a side: `dma.map` 8.3 ns, `dma` 0.714; every `p3` component passes (`aml` 0.127, `blk` 1.000, `dma` 0.714, `gate` 0.221, `intr` 0.202). The x86_64 boot case passes.
-  - Not run: X870E `p11` (the X870E scripts cover `p2` to `p7`); `boot` on the X870E.
+  - X870E `p11` (2026-12-07, `1f15a17b`, three runs a side at 3000 MHz; `tests/perf/x870e/perf-x870e.sh WORKDIR 3 p11`
+    runs it, `p11-prepare.sh` puts the toolchain and sources on AbyssBSD's root once, and stock FreeBSD builds in a
+    chroot of that root; the swap part boots both sides with `hw.physmem=2G` and stock's own swap partition):
+    `build` 0.999, `fs.suj` 0.793, `kbuild` 1.007, `swap` 0.785; all pass. The first runs failed `build`
+    (1.049; `build.clean` 450 s against stock's 410 s, every run). Per-crate compile times were equal on both
+    systems, but AbyssBSD's cargo ran about 4 compiles at once where stock's ran 12 to 20. Cargo's jobserver
+    helper thread had been asleep in `read` on the token pipe since the start of the build, and the tokens
+    written back never woke it. A pipe write cleared the one "a reader sleeps" flag and woke every sleeper; a
+    sleeper whose byte another reader (a rustc, reading tokens from the same pipe) took went back to sleep
+    inside the wait with the flag still clear, so the next write woke nobody. The flag is now set again in every
+    sleep condition, as FreeBSD sets `PIPE_WANTR` before every `msleep` (`1f15a17b`); `tests/user/pipes.c`
+    `sleepers` failed 292 of 300 rounds before. A fault out of order on a mapped file now reads the 16-page
+    cluster about it, as `vm_fault` does (`b7d57693`): a clean self-build's major faults fell from 174k to 17.6k
+    and its context switches from 910k to 34k. That change alone did not close the gap, and neither did
+    anything else but the pipe. `kbuild.toolchain` and `kbuild.kernel` are noisy on both sides (stock's
+    toolchain took 64.8, 65.1 and 67.6 s). Still over as single benchmarks: `fs.suj.par_create` 3.04 (1.56 µs
+    on stock, 4.74 here), `fs.suj.create` 1.19, `swap.in` 1.31; their components pass.
+  - Not run: `boot` on the X870E.
     The Orange Pi is out of scope (the board is with another project).
   - X870E `syscall` is 0.957 (1.040 at P10's exit). Three boots a side of a benchmark with two
     levels is weak evidence, and the question of the owner's ruling above stays open. The
