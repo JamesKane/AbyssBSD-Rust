@@ -878,6 +878,30 @@ fn sequential_fills_read_ahead_and_random_ones_do_not() {
     assert_eq!(*file.runs.lock().unwrap(), [(10, 1), (3, 1), (17, 1)]);
 }
 
+#[test]
+fn a_fault_out_of_order_reads_the_cluster_about_it() {
+    let pages = Pages::new();
+    let file = Arc::new(ClusterFile {
+        pages: 20,
+        runs: std::sync::Mutex::new(Vec::new()),
+    });
+    let object = crate::object::Object::with_pager(
+        pages,
+        Arc::clone(&file) as Arc<dyn crate::object::Pager>,
+    );
+    // The pager's runs are 8 pages here: the cluster is 8, aligned in the
+    // file, behind the page as well as ahead; at the end it is short.
+    for i in [10, 3, 17] {
+        object.fill_for_fault(i).unwrap();
+    }
+    assert_eq!(*file.runs.lock().unwrap(), [(8, 8), (0, 8), (16, 4)]);
+    // Those are in: no more reads.
+    for i in [8, 15, 0, 7, 16, 19] {
+        object.fill_for_fault(i).unwrap();
+    }
+    assert_eq!(file.runs.lock().unwrap().len(), 3);
+}
+
 /// Page memory at fixed addresses, so a pager can start fills into it
 /// (as [`crate::object::Pager::start_run`] does on the kernel's pages).
 #[derive(Default)]

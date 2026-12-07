@@ -46,6 +46,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #ifdef UB_P6
 #include <sys/event.h>
@@ -1158,6 +1159,7 @@ sh_timed(const char *cmd)
 	uint64_t t0 = now();
 	pid_t pid = vfork();
 	int status;
+	struct rusage ru;
 
 	if (pid < 0)
 		die("vfork");
@@ -1165,8 +1167,15 @@ sh_timed(const char *cmd)
 		execv(argv[0], argv);
 		_exit(127);
 	}
-	if (waitpid(pid, &status, 0) != pid)
-		die("waitpid");
+	if (wait4(pid, &status, 0, &ru) != pid)
+		die("wait4");
+	/* Where the time went, for a gap to be told apart: not a result. */
+	printf("ubench: usage user %.1f s sys %.1f s minflt %ld majflt %ld "
+	    "vcsw %ld ivcsw %ld inblock %ld oublock %ld: %.60s\n",
+	    (double)ru.ru_utime.tv_sec + ru.ru_utime.tv_usec / 1e6,
+	    (double)ru.ru_stime.tv_sec + ru.ru_stime.tv_usec / 1e6,
+	    ru.ru_minflt, ru.ru_majflt, ru.ru_nvcsw, ru.ru_nivcsw,
+	    ru.ru_inblock, ru.ru_oublock, cmd);
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
 		char *tail[] = { "/usr/bin/tail", "-n", "40", UB_P11_LOG,
 		    NULL };
@@ -1197,13 +1206,18 @@ bench_once(const char *name, const char *before, const char *cmd)
 	report(name, v);
 }
 
-#define	UB_BUILD	"cd /root/abyss && cargo xtask build --release " \
-			"--arch all > " UB_P11_LOG " 2>&1"
+/* The build, with the machine's CPU times taken every 5 s meanwhile. */
+#define	UB_BUILD	"(while :; do sysctl -n kern.cp_time; sleep 5; done " \
+			"> /root/cpu.log) & s=$!; " \
+			"cd /root/abyss && cargo xtask build --release " \
+			"--arch all > " UB_P11_LOG " 2>&1; r=$?; kill $s; " \
+			"exit $r"
 
 static void
 p11_build(void)
 {
 	bench_once("build.clean", "rm -rf /root/abyss/target && sync", UB_BUILD);
+	sh_timed("sed 's/^/ubench: cpu /' /root/cpu.log");
 	/* A change low in the tree: what depends on it, and the link. */
 	bench_once("build.incr",
 	    "touch /root/abyss/sys/vm/src/lib.rs && sync", UB_BUILD);

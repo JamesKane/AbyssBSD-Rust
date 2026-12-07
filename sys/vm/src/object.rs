@@ -404,6 +404,10 @@ struct Ahead {
 /// [`Pager::max_run`] (FreeBSD's `vfs.read_max`, 64 blocks of 32 KiB).
 const AHEAD: usize = 2;
 
+/// The pages a fault that is not in order reads about itself, as one
+/// transfer (`VM_FAULT_READ_DEFAULT`: 16, aligned in the object).
+const FAULT_CLUSTER: PageIndex = 16;
+
 /// Why a page lookup found nothing to map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LookupError {
@@ -2857,7 +2861,7 @@ impl Object {
             return Self::device_page(d, index).map(Found::Top);
         }
         let mut next = if self.pager.is_some() {
-            if let Some(pfn) = self.page_or_fill(index, fill)? {
+            if let Some(pfn) = self.page_or_fill(index, fill, false)? {
                 return Ok(Found::Top(pfn));
             }
             return Ok(Found::Fill(Arc::clone(self), index));
@@ -2875,7 +2879,7 @@ impl Object {
                 drop(inner);
                 if fill {
                     return self
-                        .page_or_fill(index, true)
+                        .page_or_fill(index, true, false)
                         .map(|p| p.map_or(Found::Absent, Found::Top));
                 }
                 return Ok(Found::Fill(Arc::clone(self), index));
@@ -2930,7 +2934,7 @@ impl Object {
         while let Some((object, off)) = next {
             index += off;
             if object.pager.is_some() {
-                if let Some(pfn) = object.page_or_fill(index, fill)? {
+                if let Some(pfn) = object.page_or_fill(index, fill, false)? {
                     return Ok(Found::Backing(pfn));
                 }
                 return Ok(Found::Fill(object, index));
@@ -2943,7 +2947,7 @@ impl Object {
                     if !fill {
                         return Ok(Found::Fill(object, index));
                     }
-                    if let Some(pfn) = object.page_or_fill(index, true)? {
+                    if let Some(pfn) = object.page_or_fill(index, true, false)? {
                         return Ok(Found::Backing(pfn));
                     }
                 }
@@ -3029,7 +3033,12 @@ impl Object {
 
     /// This object's page `index`: present, or (with `fill`) filled now if
     /// this is a pager object.
-    fn page_or_fill(&self, index: PageIndex, fill: bool) -> Result<Option<Pfn>, LookupError> {
+    fn page_or_fill(
+        &self,
+        index: PageIndex,
+        fill: bool,
+        around: bool,
+    ) -> Result<Option<Pfn>, LookupError> {
         loop {
             let inner = self.inner.lock();
             match inner.pages.get(&index) {
@@ -3069,17 +3078,17 @@ impl Object {
         if let Some(pfn) = self.take_ahead(pager.as_ref(), index)? {
             return Ok(Some(pfn));
         }
-        let run = self.run_at(pager.as_ref(), index);
+        let (start, run) = self.run_at(pager.as_ref(), index, around);
         if run == pager.max_run() {
             // A stream: the next window goes out before this one is waited
             // for, so the disk has it in hand by the time it is asked.
-            self.start_ahead(pager.as_ref(), index + run);
+            self.start_ahead(pager.as_ref(), start + run);
         }
         if run == 1 {
             return self.fill_one(pager.as_ref(), index);
         }
         // A cluster: one transfer into fresh pages where they lie.
-        if let Some(pfn) = self.fill_fresh(pager.as_ref(), index, run)? {
+        if let Some(pfn) = self.fill_fresh(pager.as_ref(), start, run, index)? {
             return Ok(Some(pfn));
         }
         // Or into a buffer, copied into pages (a copy costs far less than
@@ -3100,14 +3109,18 @@ impl Object {
             return self.fill_one(pager.as_ref(), index);
         }
         pager
-            .fill_run(index, &mut buf)
+            .fill_run(start, &mut buf)
             .map_err(|_| LookupError::Io)?;
         let mut first = None;
-        for (i, chunk) in (index..).zip(buf.as_chunks::<PAGE_BYTES>().0) {
+        for (i, chunk) in (start..).zip(buf.as_chunks::<PAGE_BYTES>().0) {
             let Some(new) = self
                 .pages_ops
                 .alloc_filled(&mut |page| page.copy_from_slice(chunk))
             else {
+                // Pages before the one asked for are only read around it.
+                if i < index {
+                    continue;
+                }
                 // The page asked for is in; read-ahead may stop short.
                 if first.is_none() {
                     return Err(LookupError::OutOfMemory);
@@ -3115,12 +3128,14 @@ impl Object {
                 break;
             };
             let Some(pfn) = self.insert_filled(i, new) else {
-                if first.is_none() {
+                if i == index {
                     return Err(LookupError::PastEnd);
                 }
                 continue;
             };
-            first.get_or_insert(pfn);
+            if i == index {
+                first = Some(pfn);
+            }
         }
         first.map(Some).ok_or(LookupError::OutOfMemory)
     }
@@ -3142,30 +3157,33 @@ impl Object {
             .ok_or(LookupError::PastEnd)
     }
 
-    /// Fills the `run` pages from `index` on with one transfer into fresh
-    /// pages, then puts them in: the first, or `None` if the pager cannot
-    /// (or its data moved meanwhile), for the caller to fill otherwise.
+    /// Fills the `run` pages from `start` on with one transfer into fresh
+    /// pages, then puts them in: page `index` of them, or `None` if the
+    /// pager cannot (or its data moved meanwhile), for the caller to fill
+    /// otherwise.
     fn fill_fresh(
         &self,
         pager: &dyn Pager,
-        index: PageIndex,
+        start: PageIndex,
         run: PageIndex,
+        index: PageIndex,
     ) -> Result<Option<Pfn>, LookupError> {
         let n = usize::try_from(run).map_err(|_| LookupError::OutOfMemory)?;
         let Some(pages) = FreshPages::alloc(self.pages_ops, n) else {
             return Ok(None);
         };
         let pages = Arc::new(pages);
-        let Some(fill) = pager.start_run(index, &pages) else {
+        let Some(fill) = pager.start_run(start, &pages) else {
             return Ok(None);
         };
-        self.finish_fill(index, pages, fill)
+        self.finish_fill(start, index, pages, fill)
     }
 
-    /// Waits for fill `fill` of `pages` from `index` on, and puts them in
-    /// if the data still stands: the first page.
+    /// Waits for fill `fill` of `pages` from `start` on, and puts them in
+    /// if the data still stands: page `index` of them.
     fn finish_fill(
         &self,
+        start: PageIndex,
         index: PageIndex,
         pages: Arc<FreshPages>,
         mut fill: Box<dyn PendingFill>,
@@ -3181,9 +3199,11 @@ impl Object {
         let pfns = pages.take();
         let mut first = None;
         let committed = fill.commit(&mut || {
-            for (i, &new) in (index..).zip(&pfns) {
-                if let Some(pfn) = self.insert_filled(i, new) {
-                    first.get_or_insert(pfn);
+            for (i, &new) in (start..).zip(&pfns) {
+                if let Some(pfn) = self.insert_filled(i, new)
+                    && i == index
+                {
+                    first = Some(pfn);
                 }
             }
         });
@@ -3276,7 +3296,7 @@ impl Object {
         self.start_ahead(pager, index + n);
         self.ra_window.store(n, Ordering::Relaxed);
         self.ra_next.store(index + n, Ordering::Relaxed);
-        self.finish_fill(index, pages, fill)
+        self.finish_fill(index, index, pages, fill)
     }
 
     /// Inserts a page just filled at `index`, unless a racing fill got
@@ -3305,22 +3325,32 @@ impl Object {
         }
     }
 
-    /// How many pages to fill from `index` on: the read-ahead window when
-    /// fills come in order (doubling each time, up to the pager's run),
-    /// one page otherwise; never past the end or over a page held.
-    fn run_at(&self, pager: &dyn Pager, index: PageIndex) -> PageIndex {
+    /// Where to read from, and how many pages, for a fill of `index`: the
+    /// read-ahead window when fills come in order (doubling each time, up
+    /// to the pager's run). Otherwise, for a fault (`around`), the
+    /// cluster of [`FAULT_CLUSTER`] pages aligned in the object that holds
+    /// `index` (`vm_fault_getpages`: a fault that is not in order reads
+    /// the pages about it, those behind as well as ahead, as one transfer);
+    /// for any other fill, the one page. Never past the end or over a page
+    /// held.
+    fn run_at(&self, pager: &dyn Pager, index: PageIndex, around: bool) -> (PageIndex, PageIndex) {
         let max = pager.max_run().max(1);
-        let window = if self.ra_next.load(Ordering::Relaxed) == index {
-            self.ra_window
+        let (start, window) = if self.ra_next.load(Ordering::Relaxed) == index {
+            let window = self
+                .ra_window
                 .load(Ordering::Relaxed)
                 .saturating_mul(2)
-                .min(max)
+                .min(max);
+            (index, window)
+        } else if around {
+            let cluster = FAULT_CLUSTER.min(max);
+            (index - index % cluster, cluster)
         } else {
-            1
+            (index, 1)
         };
         // The size is read again here: never below `index + 1`, should a
         // truncate have moved it in since the caller checked.
-        let end = index
+        let end = start
             .saturating_add(window)
             .min(pager.size())
             .max(index + 1);
@@ -3330,11 +3360,16 @@ impl Object {
             .range(index + 1..end)
             .next()
             .map_or(end, |(i, _)| i);
+        let start = inner
+            .pages
+            .range(start..index)
+            .last()
+            .map_or(start, |(i, _)| i + 1);
         drop(inner);
-        let run = end.saturating_sub(index).max(1);
+        let run = end.saturating_sub(start).max(1);
         self.ra_window.store(run, Ordering::Relaxed);
-        self.ra_next.store(index + run, Ordering::Relaxed);
-        run
+        self.ra_next.store(start + run, Ordering::Relaxed);
+        (start, run)
     }
 
     /// The page at `index` of this object (not the chain), creating it if
@@ -3566,7 +3601,9 @@ impl Object {
     /// Page `index` of this object, read from its pager if need be (may
     /// sleep: call with no map lock held).
     pub fn fill(&self, index: PageIndex) -> Result<Pfn, LookupError> {
-        let pfn = self.fill_for_fault(index)?;
+        let pfn = self
+            .page_or_fill(index, true, false)?
+            .ok_or(LookupError::PastEnd)?;
         self.forget_copy(index);
         Ok(pfn)
     }
@@ -3575,7 +3612,8 @@ impl Object {
     /// `fault::resolve` then says: one read back from swap goes on holding
     /// its slot.
     pub fn fill_for_fault(&self, index: PageIndex) -> Result<Pfn, LookupError> {
-        self.page_or_fill(index, true)?.ok_or(LookupError::PastEnd)
+        self.page_or_fill(index, true, true)?
+            .ok_or(LookupError::PastEnd)
     }
 
     /// Whether [`Self::fill_for_fault`] at `index` would read the page
@@ -3631,7 +3669,7 @@ impl Object {
                     return Ok(Some(pfn));
                 }
                 Whereabouts::Away => {
-                    if let Some(pfn) = self.page_or_fill(index, true)? {
+                    if let Some(pfn) = self.page_or_fill(index, true, false)? {
                         self.forget_copy(index);
                         return Ok(Some(pfn));
                     }
@@ -3649,7 +3687,7 @@ impl Object {
             return Self::device_page(d, index);
         }
         self.forget_synced(index);
-        match self.page_or_fill(index, true) {
+        match self.page_or_fill(index, true, false) {
             Ok(Some(pfn)) => {
                 self.forget_copy(index);
                 Ok(pfn)
@@ -4096,7 +4134,7 @@ impl Object {
         // Keeps the page from being reclaimed until its own hold is on it.
         let _io = self.io();
         loop {
-            let pfn = match self.page_or_fill(index, true) {
+            let pfn = match self.page_or_fill(index, true, false) {
                 Ok(Some(pfn)) => pfn,
                 // Cut short meanwhile: the caller reads it the usual way,
                 // which stops at the end.
