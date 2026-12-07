@@ -242,12 +242,20 @@ static `ubench`, single-user, as the earlier suites do.
 | `boot.rc` | Not in `ubench`: from `Trying to mount root from`, which both kernels print as they mount the root and start init, to that `login:` |
 
 On the X870E, which has no serial console, `boot` runs as `perf-x870e.sh WORKDIR N boot` (`tests/perf/x870e/boot-run.sh`,
-`ubench boot`) and reads the boot that just happened from inside the machine: `boot.kernel` is `kern.boottime` to the
-start of the first `getty` (it prints `login:` at once), `boot.rc` is `init`'s start to the same `getty`. Both are
-differences of process start times, so the real-time clock's whole-second reading cancels. Each run is one fresh boot
-a side, by BootNext, each side on its own installed root (both: DHCP and sshd; stock's adds `keymap` and the `re`
-module its NIC needs). The clock is not pinned: stock cannot be before it boots, so neither is, and the cores run as
-the firmware and each kernel leave them. The loader's time is in neither, as in the harness above.
+`ubench boot`) and reads the boot that just happened from inside the machine: `boot.kernel` is `kern.boottime` (uptime
+zero) to the start of the first `getty`, which prints `login:` at once. It is a difference of process start times, so
+the real-time clock's whole-second reading cancels. Each run is one fresh boot a side, by BootNext, each side on its
+own installed root (both: DHCP and sshd; stock's adds `keymap` and the `re` module its NIC needs). The clock is not
+pinned: stock cannot be before it boots, so neither is. The loader's time is not counted.
+
+Two things differ from the console timing above:
+
+- **The reading from inside favours stock.** FreeBSD's uptime does not advance before `initclocks`, after the devices
+  are configured; AbyssBSD's starts before them. One bhyve boot of each, timed both ways (2026-12-07): stock 7.67 s on
+  the console and 5.40 s from inside, AbyssBSD 1.46 s and 1.26 s.
+- **No `boot.rc`.** `init`'s start to the `getty` agreed with the console's `boot.rc` in bhyve (within 17 ms), but on
+  the X870E stock prints `Trying to mount root` and then waits for `usbus1`, which falls inside its `rc` and not in
+  AbyssBSD's, however it is timed. The span is kept in the log as a `kbench env` line.
 
 ## Suite `p7`
 

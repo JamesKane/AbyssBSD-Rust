@@ -1378,12 +1378,13 @@ static const struct {
 
 /*
  * Suite boot: how long this boot took, read from inside the machine, for
- * one with no serial console to watch (the bhyve harness times the same
- * two spans on the console, PERFORMANCE.md).  `boot.kernel` is the
- * kernel's start (kern.boottime) to the first getty's start, which prints
- * `login:` at once; `boot.rc` is init's start to the same getty.  Both
- * are differences of process start times, so the real-time clock's
- * whole-second reading of the time of day cancels out.
+ * one with no serial console to watch.  `boot.kernel` is the kernel's
+ * uptime zero (kern.boottime) to the first getty's start, which prints
+ * `login:` at once.  It is a difference of process start times, so the
+ * real-time clock's whole-second reading of the time of day cancels out.
+ * init's start to the same getty is printed but is no result: FreeBSD
+ * stamps init before it waits for the root device (proc0_post), and
+ * AbyssBSD makes init after.
  */
 static int
 suite_boot(void)
@@ -1436,7 +1437,6 @@ suite_boot(void)
 	long long up = (long long)boot.tv_sec * 1000000 + boot.tv_usec;
 	printf("kbench begin boot cpus=%ld\n", sysconf(_SC_NPROCESSORS_ONLN));
 	printf("kbench boot.kernel %lld ns\n", (getty - up) * 1000);
-	printf("kbench boot.rc %lld ns\n", (getty - init) * 1000);
 	printf("kbench env boot init_at=%lld us getty_at=%lld us\n",
 	    init - up, getty - up);
 	printf("kbench end boot\n");
