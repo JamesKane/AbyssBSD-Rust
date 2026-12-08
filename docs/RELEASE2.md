@@ -56,7 +56,7 @@ this repository and installed for a new user. It is a profile, not new programs.
 
 | DESKTOP.md's piece | Package | Version in 15.1's amd64 repository, 2026-12-08 |
 |---|---|---|
-| Compositor, `scoriad` | `sway` (or `niri`, §8 question 1) | 1.12 (`niri` 26.04) |
+| Compositor, `scoriad` | `sway` (or `niri`, §9 question 1) | 1.12 (`niri` 26.04) |
 | Bar | `waybar` | 0.15.0 |
 | Launcher | `fuzzel` | 1.15.0 |
 | Notifications | `mako` or `swaync` | 1.11.0, 0.12.6 |
