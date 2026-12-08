@@ -505,6 +505,7 @@ failure, the held-key `vt` hang) are recorded in compat-deviations with what a n
 Left where they were: graphics (M-G); sound, the MAC framework, ACPI sleep, buttons, the battery,
 the AC adapter, `/dev/acpi` (M-D); GELI and `crypto(9)` (M-Z); video codec and NPU (post Day 1).
 Not planned: `pf`, `ipfw`, `vlan`, `lagg`, IPsec, NFS, `procfs`, `spigen`, kernel dumps, swap (P11).
+(Several of these are taken up later: [RELEASE2.md](RELEASE2.md) §10.)
 
 **Deferred, to pick up when something needs them** (none gates a phase; each is recorded where
 named):

@@ -29,9 +29,8 @@ Release 2 is:
   packages that a base upgrade does not replace, and installs and images made from packages;
 - **three more machines**: the Radxa Dragon Q8B, the Mac Pro (Late 2013, parked until then), and
   a Dell OptiPlex 3060 Micro;
-- **features missing today**: `pf` with NAT, `vlan`, `lagg`, `gif`, `wg`, bridge spanning tree,
-  GELI and FUSE. Which of the missing features are in Release 2 and which come after is proposed in
-  RELEASE2.md §10.
+- **some of the features missing today**. Which ones is not yet decided; RELEASE2.md §10 proposes
+  `pf` with NAT, `vlan`, `lagg`, `gif`, `wg`, bridge spanning tree, GELI and FUSE.
 
 [RELEASE2.md](../RELEASE2.md) is its plan.
 
