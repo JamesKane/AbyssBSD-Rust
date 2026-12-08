@@ -370,6 +370,8 @@ pub struct Conf {
     pub maskrepl: AtomicI32,
     pub drop_redirect: AtomicI32,
     pub log_redirect: AtomicI32,
+    /// `net.inet.icmp.redirtimeout`, seconds.
+    pub redirtimeout: AtomicI32,
     pub quotelen: AtomicI32,
     /// `net.inet.icmp.reply_from_interface`.
     pub rfi: AtomicI32,
@@ -404,6 +406,7 @@ impl Conf {
             maskrepl: AtomicI32::new(0),
             drop_redirect: AtomicI32::new(0),
             log_redirect: AtomicI32::new(0),
+            redirtimeout: AtomicI32::new(600),
             quotelen: AtomicI32::new(548),
             rfi: AtomicI32::new(0),
             udp_blackhole: AtomicI32::new(0),

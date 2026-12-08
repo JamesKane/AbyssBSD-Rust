@@ -130,6 +130,7 @@ sbin/nvmecontrol/basic:admin_passthru # timing: its sibling fake_lib leaves an e
 sbin/nvmecontrol/basic:devlist        # timing: fake_lib's /lib/nvmecontrol/fake.so, as admin_passthru
 sbin/nvmecontrol/basic:identify       # timing: fake_lib's /lib/nvmecontrol/fake.so, as admin_passthru
 sbin/nvmecontrol/basic:io_passthru    # timing: fake_lib's /lib/nvmecontrol/fake.so, as admin_passthru
+sbin/nvmecontrol/basic:logpage        # timing: fake_lib's /lib/nvmecontrol/fake.so, as admin_passthru
 sbin/nvmecontrol/basic:nsid           # timing: fake_lib's /lib/nvmecontrol/fake.so, as admin_passthru
 sbin/nvmecontrol/basic:reset          # the guest's disk is /dev/nvme0, so the case skips itself (a reset of a disk in use); the baseline's guest had no NVMe disk
 sys/netlink/test_rtnl_ifaddr.py:TestRtNlIfaddrOpsP2p::test_add_4[dst_inside_24] # a gif(4) interface, which the case makes (not planned, ROADMAP P9)
@@ -163,3 +164,5 @@ sys/posixshm/posixshm_test:largepage_mprotect        # no superpage objects (com
 sys/posixshm/posixshm_test:largepage_msync           # no superpage objects (compat-deviations: POSIX shared memory); the amd64 baseline skips it, the board's passes
 sys/posixshm/posixshm_test:largepage_munmap          # no superpage objects (compat-deviations: POSIX shared memory); the amd64 baseline skips it, the board's passes
 sys/posixshm/posixshm_test:largepage_pipe            # no superpage objects (compat-deviations: POSIX shared memory); the amd64 baseline skips it, the board's passes
+# P11.10's run (2026-12-08)
+sys/vm/mlock_test:mlock__superpage_fault          # timing: skips when no 2 MiB block is free for the first promotion, which depends on what ran before; passed in two of four runs

@@ -1756,7 +1756,8 @@ pub(crate) fn redirect_input(vnet: &Arc<Vnet>, st: &State, m: &Packet, off: usiz
         .and_then(|i| in6::linklocal_of(i, 0))
         .unwrap_or(src);
     let secs = u64::try_from(val(&st.conf6.redirtimeout)).unwrap_or(600);
-    let expire = net::uptime() + secs;
+    // A route's expiry is in the realtime clock's seconds.
+    let expire = u64::try_from(net::realtime()).unwrap_or(0) + secs;
     for fib in 0..u16::try_from(net::numfibs()).unwrap_or(1) {
         let r = Route {
             family: Family::Inet6,

@@ -31,6 +31,8 @@ pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
     net::set_uptime(|| {
         crate::DEFAULT_CLOCK.load(core::sync::atomic::Ordering::Relaxed) / 1_000_000_000
     });
+    // The time of day, far from the uptime so that mixing them shows.
+    net::set_realtime(|| 1_700_000_000 + i64::try_from(net::uptime()).unwrap_or(0));
     // A test that failed may have left these set.
     HELD.store(0, core::sync::atomic::Ordering::Relaxed);
     OWED.store(false, core::sync::atomic::Ordering::Relaxed);

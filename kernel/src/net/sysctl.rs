@@ -1011,6 +1011,13 @@ pub(crate) fn init(s: &Sleepable) {
             "Log ICMP redirects to the console",
             |s| &s.conf.log_redirect,
         );
+        vknob(
+            t,
+            icmp,
+            "redirtimeout",
+            "Delay in seconds before expiring redirect route",
+            |s| &s.conf.redirtimeout,
+        );
         vknob_u32(
             t,
             icmp,

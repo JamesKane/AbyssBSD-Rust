@@ -22,7 +22,7 @@ use net::{Family, Vnet};
 
 use crate::cksum;
 use crate::ip::{self, HDR_LEN, Ip, MF, OFFMASK, proto};
-use crate::state::{self, State, bandlim, icps, on};
+use crate::state::{self, State, bandlim, icps, on, val};
 
 /// Message types (`ICMP_*`).
 pub mod ty {
@@ -323,9 +323,10 @@ fn redirect(vnet: &Arc<Vnet>, st: &State, m: &Packet, ip: &Ip, hlen: usize, icmp
             })
         })
         .map_or([0; 4], |a| v4_of(&a.addr));
-    // `net.inet.icmp.redirtimeout`: ten minutes.
+    // `net.inet.icmp.redirtimeout`.
+    let secs = u64::try_from(val(&st.conf.redirtimeout)).unwrap_or(0);
     let now = u64::try_from(net::realtime()).unwrap_or(0);
-    ip::add_redirect(&mut n, odst, gw, rcvif, src, 600, now);
+    ip::add_redirect(&mut n, odst, gw, rcvif, src, secs, now);
 }
 
 /// Replies to a request in `m` (header `ip`) with type `t`, the rest of

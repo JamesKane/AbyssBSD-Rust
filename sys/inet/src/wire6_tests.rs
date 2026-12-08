@@ -518,6 +518,55 @@ fn host_routes_through_link_local_gateways() {
 }
 
 #[test]
+fn a_redirect_installs_a_route_that_lasts_its_timeout() {
+    let _g = crate::tests::setup();
+    let (h1, h2, na, nb) = pair6(1, 2);
+    let (ll1, ll2) = (linklocal(&h1, &na), linklocal(&h2, &nb));
+    let prefix = a6(&[0x2001, 0xdb8, 9, 0, 0, 0, 0, 0]);
+    let dst = a6(&[0x2001, 0xdb8, 9, 0, 0, 0, 0, 0x42]);
+    let newgw = a6(&[0xfe80, 0, 0, 0, 0, 0, 0, 0x5555]);
+    let r = net::ifnet::Route {
+        family: Family::Inet6,
+        dst: prefix,
+        plen: 64,
+        gateway: net::ifnet::Gateway::Addr(ll2),
+        flags: abi::net::rtf::UP | abi::net::rtf::GATEWAY | abi::net::rtf::STATIC,
+        ifindex: index(&h1, &na),
+        ifa: ll1,
+        mtu: 0,
+        weight: 1,
+        expire: 0,
+        nhidx: 0,
+        fib: 0,
+    };
+    h1.net.lock().add_route(r).unwrap();
+    // The current gateway sends the redirect (RFC 4861: hop limit 255).
+    let rtr = raw6(&h2, 58);
+    rtr.setopt(
+        41,
+        abi::inet::ipv6::IPV6_UNICAST_HOPS,
+        &255i32.to_ne_bytes(),
+        &Cred::root(),
+    )
+    .unwrap();
+    let mut msg = alloc::vec![137u8, 0, 0, 0, 0, 0, 0, 0];
+    msg.extend_from_slice(&newgw);
+    msg.extend_from_slice(&dst);
+    let scope = u32::from(index(&h2, &nb));
+    rtr.send_dgram(&msg, Some(&sockaddr_in6(&ll1, 0, scope)), &Cred::root())
+        .unwrap();
+    crate::advance(SEC);
+    let plen = || h1.net.lock().route6(0, &dst, 0).map(|r| r.plen);
+    assert_eq!(plen(), Some(128), "the host route is in");
+    let now = u64::try_from(net::realtime()).unwrap();
+    h1.net.lock().expire(now + 500);
+    assert_eq!(plen(), Some(128), "and stays");
+    h1.net.lock().expire(now + 600);
+    assert_eq!(plen(), Some(64), "until its time");
+    rtr.close();
+}
+
+#[test]
 fn tcp_over_ipv6_resolves_its_neighbor_and_carries_data() {
     let _g = crate::tests::setup();
     let (h1, h2, _, _) = pair6(1, 2);
