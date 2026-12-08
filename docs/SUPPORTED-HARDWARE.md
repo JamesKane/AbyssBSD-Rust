@@ -21,7 +21,7 @@ Evidence is one of:
 | QEMU `q35` with OVMF (x86) | Supported | CI: `x86_64`, `x86_64-shell`, `x86_64-multiuser`, `x86_64-net` |
 | bhyve with UEFI (x86) | Supported | CI: the `x86_64-bhyve*` cases |
 | QEMU `virt` with edk2 (Arm; QEMU 11 or later for the tests) | Supported | CI: `aarch64`, `aarch64-shell`, `aarch64-multiuser`, `aarch64-net`, `aarch64-el2`, `aarch64-smmu` |
-| Ryzen 9 7900X, Gigabyte X870E AORUS ELITE WIFI7 | Supported | Installed on an NVMe; self-test and performance suites, 2026-12-07 |
+| Ryzen 9 7900X, Gigabyte X870E AORUS ELITE WIFI7 | Supported | Installed on an NVMe; performance suites, 2026-12-07; device tree and network, 2026-12-08 |
 | Orange Pi 6 Plus (CIX P1) | Supported | Installed on an NVMe; performance suites, November 2026, and kyua, 2026-12-03. Not part of v1.0's exit runs: the board is lent out |
 | Core i7-12700KF, MSI PRO Z690-A | Partly | Boots from a SATA SSD with the network up, 2026-11-25. Not part of any suite. Its Radeon card needs `hw.drmn.kms=0` |
 | Ryzen 7 9700X, ASRock B650E Taichi Lite | Not verified | Surveyed from Linux only |
@@ -45,7 +45,7 @@ Evidence is one of:
 |---|---|---|
 | virtio-net | `vtnet` | CI |
 | Realtek RTL8126 (5 GbE) | `rge` | Orange Pi, the board's network |
-| Realtek RTL8125D, revision 1 (2.5 GbE) | `rge` | X870E, 2026-12-07 |
+| Realtek RTL8125D, revision 1 (2.5 GbE) | `rge` | X870E, 2026-12-08 (2.5 Gb, DHCP) |
 | Realtek RTL8125D, revision 2 | `rge` | Host tests only |
 | Intel I225 and I226 (2.5 GbE) | `igc` | Z690-A (I225-V), 2026-11-25: link, DHCP, ping. One queue, no offloads |
 
@@ -58,7 +58,7 @@ Other Realtek parts (RTL8125, RTL8125B, RTL8127), Intel 1 GbE, and Wi-Fi have no
 | UEFI framebuffer console and virtual terminals | `vt`, `fb-console` | CI; X870E |
 | Serial ports (16550, PL011) | `uart` | CI; the Orange Pi's debug header |
 | USB 3 host controllers (xHCI, on PCI or in ACPI) | `xhci` | CI (PCI); X870E (PCI); Orange Pi (ACPI) |
-| USB hubs, keyboards, mice | `uhub`, `hkbd`, `hms` | CI |
+| USB hubs, keyboards, mice | `uhub`, `hkbd`, `hms` | CI; X870E, 2026-12-08 |
 | A keyboard's media and power keys | `hcons`, `hsctrl` | Not verified on a device |
 | virtio input | `vtinput` | CI |
 
