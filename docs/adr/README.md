@@ -39,6 +39,7 @@ Status values: **Proposed** (awaiting owner confirmation) · **Accepted** · **S
 | [0030](0030-kernel-text-dumps.md) | Panics are kept as FreeBSD text dumps on a disk, written by a polled NVMe queue of their own | Accepted |
 | [0031](0031-self-hosting-toolchain-rustup.md) | AbyssBSD builds itself with the pinned toolchain, installed by FreeBSD's `rustup-init` package | Accepted |
 | [0032](0032-v1-scope-and-performance.md) | v1.0's scope, and full performance compliance at its exit | Accepted |
+| [0033](0033-release-2-scope.md) | Release 2: graphics, OpenZFS, a desktop from packages, an installer, and RV64 | Accepted |
 
 Template:
 
