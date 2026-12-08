@@ -61,8 +61,19 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
             let _lock = lock()?;
             ufs_root(arch, opts, cmdline, Root::Board, Some(&key))?
         }
+        // What docs/INSTALL.md puts on a disk: the base as the installer
+        // leaves it and the kernel, with none of the test programs.
+        Some("release") => {
+            let cmdline = if cmdline.is_empty() {
+                "boot_multicons=YES boot_serial=YES"
+            } else {
+                &cmdline
+            };
+            let _lock = lock()?;
+            build_release_root(arch, opts, cmdline)?
+        }
         Some(other) => {
-            return Err(format!("unknown root `{other}` (md, installed, board)").into());
+            return Err(format!("unknown root `{other}` (md, installed, board, release)").into());
         }
     };
     println!("{}", path.display());
@@ -78,6 +89,8 @@ struct Contents<'a> {
     cmdline: &'a str,
     md: Option<&'a [u8]>,
     ufs: Option<&'a [u8]>,
+    /// The GPT labels of the ESP and the root.
+    labels: (&'static str, &'static str),
 }
 
 /// Holds `build/`'s images to one maker at a time across processes (the
@@ -118,6 +131,7 @@ pub(crate) fn build_with(
             cmdline: &cmdline,
             md: md.as_deref(),
             ufs: None,
+            labels: ("efiboot0", "rootfs0"),
         },
     )?;
     let dir = util::root().join("build").join(arch.to_string());
@@ -145,9 +159,13 @@ fn with_shell(cmdline: &str) -> String {
 
 /// The UFS2 root's `/etc/fstab`: its partitions by GPT label, as
 /// FreeBSD's installer writes it.
-const FSTAB: &str = "# Device\t\tMountpoint\tFStype\tOptions\tDump\tPass#\n\
-                     /dev/gpt/rootfs0\t/\t\tufs\trw\t1\t1\n\
-                     /dev/gpt/efiboot0\t/boot/efi\tmsdosfs\trw\t2\t2\n";
+fn fstab(efi: &str, root: &str) -> String {
+    format!(
+        "# Device\t\tMountpoint\tFStype\tOptions\tDump\tPass#\n\
+         /dev/gpt/{root}\t/\t\tufs\trw\t1\t1\n\
+         /dev/gpt/{efi}\t/boot/efi\tmsdosfs\trw\t2\t2\n"
+    )
+}
 
 /// Where the root image keeps the static tools.
 pub(crate) const STATIC_TOOLS: &str = "usr/tests/static";
@@ -384,6 +402,17 @@ pub(crate) fn build_ufs_root(arch: Arch, opts: build::Options, cmdline: &str) ->
     ufs_root(arch, opts, cmdline, Root::Tests, None)
 }
 
+/// The root docs/INSTALL.md installs: [`build_installed_root`]'s system
+/// without the test programs, and with GPT labels (and an `fstab`) that do
+/// not collide with a FreeBSD installation's on the same machine.
+pub(crate) fn build_release_root(
+    arch: Arch,
+    opts: build::Options,
+    cmdline: &str,
+) -> Result<PathBuf> {
+    ufs_root(arch, opts, cmdline, Root::Release, None)
+}
+
 /// As [`build_ufs_root`], with what FreeBSD's installer adds to the base
 /// ([`crate::multiuser::installed_files`]): the multi-user boot's root
 /// (docs/MULTIUSER.md §14).
@@ -426,6 +455,18 @@ enum Root {
     /// The installed root on whatever network a board has, with `sshd`
     /// and root's key ([`crate::net::board_files`]).
     Board,
+    /// The installed root alone: no test programs.
+    Release,
+}
+
+impl Root {
+    /// The GPT labels of the ESP and the root.
+    const fn labels(self) -> (&'static str, &'static str) {
+        match self {
+            Root::Release => ("abyssefi", "abyssroot"),
+            _ => ("efiboot0", "rootfs0"),
+        }
+    }
 }
 
 fn ufs_root(
@@ -446,13 +487,14 @@ fn ufs_root(
         Root::Net => "netroot",
         Root::Kyua => "kyuaroot",
         Root::Board => "boardroot",
+        Root::Release => "releaseroot",
     };
+    let tests = root != Root::Release;
     // What goes over the base: made afresh each time.
     let stage = dir.join(name);
     let _ = fs::remove_dir_all(&stage);
     fs::create_dir_all(stage.join("boot/kernel"))?;
     fs::create_dir_all(stage.join("etc"))?;
-    fs::create_dir_all(stage.join(STATIC_TOOLS))?;
     fs::copy(&images.kernel, stage.join("boot/kernel/kernel"))?;
     // The kernel has no modules: `kldxref`'s hints hold just their
     // version (`LINKER_HINTS_VERSION`), which `devmatch` reads quietly.
@@ -460,7 +502,8 @@ fn ufs_root(
         stage.join("boot/kernel/linker.hints"),
         LINKER_HINTS_VERSION.to_le_bytes(),
     )?;
-    fs::write(stage.join("etc/fstab"), FSTAB)?;
+    let (efi_label, root_label) = root.labels();
+    fs::write(stage.join("etc/fstab"), fstab(efi_label, root_label))?;
     if root != Root::Tests {
         let full = crate::base::full(arch)?;
         let files = if root == Root::Net {
@@ -484,86 +527,9 @@ fn ufs_root(
             fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700))?;
         }
     }
-    if let Some(md) = crate::base::md_image(arch, &[])? {
-        let tar = dir.join(format!("{name}-md.tar"));
-        fs::write(&tar, md)?;
-        util::run(
-            std::process::Command::new("tar")
-                .arg("-xf")
-                .arg(&tar)
-                .arg("-C")
-                .arg(&stage)
-                .arg("usr/tests"),
-        )?;
-        fs::remove_file(&tar)?;
+    if tests {
+        stage_tests(arch, root, &dir, name, &stage)?;
     }
-    for (name, bin) in crate::base::static_tools(arch)? {
-        fs::copy(&bin, stage.join(STATIC_TOOLS).join(name))?;
-    }
-    // FreeBSD's own tests of what has landed, from `tests.txz`, or all
-    // of them.
-    if root == Root::Kyua {
-        util::run(
-            std::process::Command::new("cp")
-                .arg("-R")
-                .arg(crate::base::tests(arch)?.join("usr/tests/."))
-                .arg(stage.join("usr/tests")),
-        )?;
-    }
-    for dir in FREEBSD_TESTS.iter().filter(|_| root != Root::Kyua) {
-        let dst = stage.join(dir);
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        util::run(
-            std::process::Command::new("cp")
-                .arg("-R")
-                .arg(crate::base::tests(arch)?.join(dir))
-                .arg(&dst),
-        )?;
-    }
-    // The differential scenarios and their helpers.
-    crate::diff::stage(arch, &stage)?;
-    // The user tests again, dynamically linked.
-    let dynamic = stage.join(DYNAMIC_TESTS);
-    fs::create_dir_all(&dynamic)?;
-    for (name, bin) in crate::base::dynamic_user_tests(arch, &dir.join("user-dynamic"))? {
-        fs::copy(&bin, dynamic.join(name))?;
-    }
-    {
-        let shim = stage.join(STATIC_TOOLS).join("openssl");
-        fs::write(&shim, OPENSSL_MD5)?;
-        fs::set_permissions(&shim, fs::Permissions::from_mode(0o555))?;
-        let atf = stage.join(STATIC_TOOLS).join("run-atf");
-        let dirs: Vec<String> = atf_only()
-            .unwrap_or_else(|| FREEBSD_TESTS.iter().map(|d| (*d).to_owned()).collect())
-            .iter()
-            .map(|d| format!("/{d}"))
-            .collect();
-        // kyua's 300 seconds, unless `ABYSS_ATF_TIMEOUT` (while working
-        // on a feature) says otherwise.
-        let timeout = std::env::var("ABYSS_ATF_TIMEOUT")
-            .ok()
-            .filter(|t| t.parse::<u32>().is_ok())
-            .unwrap_or_else(|| "300".into());
-        fs::write(
-            &atf,
-            RUN_ATF
-                .replace("@DIRS@", &dirs.join(" "))
-                .replace("@TIMEOUT@", &timeout),
-        )?;
-        fs::set_permissions(&atf, fs::Permissions::from_mode(0o555))?;
-    }
-    util::run(
-        std::process::Command::new("cp")
-            .arg("-R")
-            .arg(crate::base::pjdfstest_suite(arch)?)
-            .arg(stage.join(PJDFSTEST)),
-    )?;
-    // What the root should hold, for its `mtree` to check.
-    let tools = stage.join(STATIC_TOOLS);
-    fs::copy(crate::base::spec(arch)?, tools.join("base.mtree"))?;
-    fs::copy(crate::base::data_spec(arch)?, tools.join("base-data.mtree"))?;
     // Owners and modes for what the base's specification lacks.
     let base_spec = fs::read_to_string(crate::base::spec(arch)?)?;
     let known: std::collections::HashSet<&str> = base_spec
@@ -611,7 +577,9 @@ fn ufs_root(
     fs::remove_file(&img)?;
     let cmdline = match root {
         Root::Tests => with_shell(cmdline),
-        Root::Installed | Root::Net | Root::Kyua | Root::Board => cmdline.to_owned(),
+        Root::Installed | Root::Net | Root::Kyua | Root::Board | Root::Release => {
+            cmdline.to_owned()
+        }
     };
     let disk = make_disk(
         arch,
@@ -621,6 +589,7 @@ fn ufs_root(
             cmdline: &cmdline,
             md: None,
             ufs: Some(&ufs),
+            labels: root.labels(),
         },
     )?;
     let path = dir.join(match root {
@@ -629,9 +598,103 @@ fn ufs_root(
         Root::Net => "disk-net.img",
         Root::Kyua => "disk-kyua.img",
         Root::Board => "disk-board.img",
+        Root::Release => "disk-release.img",
     });
     fs::write(&path, &disk)?;
     Ok(path)
+}
+
+/// The test programs and their tools, onto a root's stage.
+fn stage_tests(
+    arch: Arch,
+    root: Root,
+    dir: &std::path::Path,
+    name: &str,
+    stage: &std::path::Path,
+) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(stage.join(STATIC_TOOLS))?;
+    if let Some(md) = crate::base::md_image(arch, &[])? {
+        let tar = dir.join(format!("{name}-md.tar"));
+        fs::write(&tar, md)?;
+        util::run(
+            std::process::Command::new("tar")
+                .arg("-xf")
+                .arg(&tar)
+                .arg("-C")
+                .arg(stage)
+                .arg("usr/tests"),
+        )?;
+        fs::remove_file(&tar)?;
+    }
+    for (name, bin) in crate::base::static_tools(arch)? {
+        fs::copy(&bin, stage.join(STATIC_TOOLS).join(name))?;
+    }
+    // FreeBSD's own tests of what has landed, from `tests.txz`, or all
+    // of them.
+    if root == Root::Kyua {
+        util::run(
+            std::process::Command::new("cp")
+                .arg("-R")
+                .arg(crate::base::tests(arch)?.join("usr/tests/."))
+                .arg(stage.join("usr/tests")),
+        )?;
+    }
+    for dir in FREEBSD_TESTS.iter().filter(|_| root != Root::Kyua) {
+        let dst = stage.join(dir);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        util::run(
+            std::process::Command::new("cp")
+                .arg("-R")
+                .arg(crate::base::tests(arch)?.join(dir))
+                .arg(&dst),
+        )?;
+    }
+    // The differential scenarios and their helpers.
+    crate::diff::stage(arch, stage)?;
+    // The user tests again, dynamically linked.
+    let dynamic = stage.join(DYNAMIC_TESTS);
+    fs::create_dir_all(&dynamic)?;
+    for (name, bin) in crate::base::dynamic_user_tests(arch, &dir.join("user-dynamic"))? {
+        fs::copy(&bin, dynamic.join(name))?;
+    }
+    {
+        let shim = stage.join(STATIC_TOOLS).join("openssl");
+        fs::write(&shim, OPENSSL_MD5)?;
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o555))?;
+        let atf = stage.join(STATIC_TOOLS).join("run-atf");
+        let dirs: Vec<String> = atf_only()
+            .unwrap_or_else(|| FREEBSD_TESTS.iter().map(|d| (*d).to_owned()).collect())
+            .iter()
+            .map(|d| format!("/{d}"))
+            .collect();
+        // kyua's 300 seconds, unless `ABYSS_ATF_TIMEOUT` (while working
+        // on a feature) says otherwise.
+        let timeout = std::env::var("ABYSS_ATF_TIMEOUT")
+            .ok()
+            .filter(|t| t.parse::<u32>().is_ok())
+            .unwrap_or_else(|| "300".into());
+        fs::write(
+            &atf,
+            RUN_ATF
+                .replace("@DIRS@", &dirs.join(" "))
+                .replace("@TIMEOUT@", &timeout),
+        )?;
+        fs::set_permissions(&atf, fs::Permissions::from_mode(0o555))?;
+    }
+    util::run(
+        std::process::Command::new("cp")
+            .arg("-R")
+            .arg(crate::base::pjdfstest_suite(arch)?)
+            .arg(stage.join(PJDFSTEST)),
+    )?;
+    // What the root should hold, for its `mtree` to check.
+    let tools = stage.join(STATIC_TOOLS);
+    fs::copy(crate::base::spec(arch)?, tools.join("base.mtree"))?;
+    fs::copy(crate::base::data_spec(arch)?, tools.join("base-data.mtree"))?;
+    Ok(())
 }
 
 /// Appends to `spec` an entry, root's, for everything under `at` (within
@@ -726,7 +789,7 @@ fn make_disk(arch: Arch, contents: &Contents<'_>) -> Result<Vec<u8>> {
         first_lba: ESP_FIRST_LBA,
         last_lba: ESP_FIRST_LBA + esp_sectors - 1,
         attributes: 0,
-        name: "efiboot0",
+        name: contents.labels.0,
     };
     // The UFS2 root, 1 MiB-aligned after the ESP; the disk grows to fit
     // it and the backup table.
@@ -737,7 +800,7 @@ fn make_disk(arch: Arch, contents: &Contents<'_>) -> Result<Vec<u8>> {
         first_lba: ufs_first,
         last_lba: ufs_first + (u.len() / gpt::SECTOR) as u64 - 1,
         attributes: 0,
-        name: "rootfs0",
+        name: contents.labels.1,
     });
     let bytes = match contents.ufs {
         Some(u) => (usize::try_from(ufs_first).unwrap_or(0) * gpt::SECTOR + u.len() + MIB)
@@ -812,6 +875,7 @@ mod tests {
             cmdline: "kaslr=0",
             md: Some(b"ustar"),
             ufs: None,
+            labels: ("efiboot0", "rootfs0"),
         };
         let a = make_disk(Arch::X86_64, &contents).unwrap();
         let b = make_disk(Arch::X86_64, &contents).unwrap();

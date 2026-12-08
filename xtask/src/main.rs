@@ -17,6 +17,7 @@ mod fattest;
 mod fs;
 mod graphics;
 mod image;
+mod install;
 mod isotest;
 mod kyua;
 mod multiuser;
@@ -49,6 +50,7 @@ commands:
   build       --arch <a|all> [--release] [--ktest]       build the loader
   image       --arch <a> [--release] [--ktest] [--root md|installed]
                                                          build a GPT disk image with an ESP
+  install-test --arch <a>                                docs/INSTALL.md's steps onto an empty disk, then boot it (server only)
   graphics    --arch <a> --disk IMAGE --key PRIVATE_KEY [--install] [--out DIR]
                                                          the Sway acceptance run (docs/GRAPHICS.md §14, tests/graphics)
   run         --arch <a> [--release] [--ktest] [--smp N] [--mem SIZE] [--gdb] [--display] [--usb] [--el2] [--iommu]
@@ -126,6 +128,7 @@ fn run() -> Result<()> {
     match cmd.as_str() {
         "build" => build::cmd(args),
         "image" => image::cmd(args),
+        "install-test" => install::cmd(args),
         "run" => qemu::cmd_run(args),
         "graphics" => graphics::cmd(args),
         "qmp" => qmp::cmd(args),

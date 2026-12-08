@@ -1080,6 +1080,10 @@ After P11.3-P11.5, which all change what is measured.
 - **Supported hardware list:** from HARDWARE.md's driver matrix, with each entry's evidence.
 - **compat-deviations:** a pass over every row; drop what is no longer so.
 - **Exit:** someone following the guide installs AbyssBSD on a fresh VM disk (scripted).
+- **Done (2026-12-08):** [INSTALL.md](INSTALL.md), [SUPPORTED-HARDWARE.md](SUPPORTED-HARDWARE.md), and the
+  pass over [compat-deviations.md](compat-deviations.md). `cargo xtask --remote install-test --arch <a>` runs
+  the guide's own commands onto an empty disk and boots it; both architectures pass (x86_64 in bhyve, aarch64
+  in QEMU). It found one defect: `swapinfo` could not name a swap device (`vm.swap_info` gave number 0).
 
 ### P11.10 v1.0 exit runs
 On one kernel; a kernel change means they run again.

@@ -241,7 +241,7 @@ SHA-256 is checked before and after the move. `--reboot` restarts the machine an
 come back in AbyssBSD with the same hash; `--dry-run` makes the checks only. The address is the
 last known one (both machines take theirs by DHCP): `--host` or `ABYSS_X870E_HOST` /
 `ABYSS_OPI6P_HOST` overrides it, and host keys go to `~/.ssh/known_hosts.abyss` (`--known-hosts`).
-It does not install AbyssBSD on a blank disk, the loader, or the root file system.
+It does not install AbyssBSD on a blank disk, the loader, or the root file system. That is [INSTALL.md](INSTALL.md), which `cargo xtask --remote install-test --arch <a>` runs as written: the guide's `sh install` blocks onto an empty disk, then a boot of it.
 
 Planned for later phases:
 
