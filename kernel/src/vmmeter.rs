@@ -613,14 +613,17 @@ pub(crate) fn init(s: &Sleepable) {
             Arc::new(|r: &[i32], out: &mut Vec<u8>| match r {
                 [i] => {
                     let info = crate::swap::info();
-                    let (_, pages, used) = usize::try_from(*i)
+                    let (name, pages, used) = usize::try_from(*i)
                         .ok()
                         .and_then(|i| info.get(i))
                         .ok_or(ReadError::Failed(Errno::ENOENT))?;
                     // xsw_version 2, xsw_dev, xsw_flags, xsw_nblks, xsw_used.
                     out.extend_from_slice(&2u32.to_ne_bytes());
                     out.extend_from_slice(&[0; 4]);
-                    out.extend_from_slice(&0u64.to_ne_bytes());
+                    // The device's number, which `swapinfo` names it by
+                    // (`devname(3)`); `NODEV` once its node is gone.
+                    let dev = crate::fs::devfs::rdev_of(name.as_bytes()).unwrap_or(u64::MAX);
+                    out.extend_from_slice(&dev.to_ne_bytes());
                     out.extend_from_slice(&0i32.to_ne_bytes());
                     out.extend_from_slice(&i32::try_from(*pages).unwrap_or(i32::MAX).to_ne_bytes());
                     out.extend_from_slice(&i32::try_from(*used).unwrap_or(i32::MAX).to_ne_bytes());
