@@ -1,7 +1,7 @@
 # Release 2
 
 - Status: **Scope ruled** ([ADR-0033](adr/0033-release-2-scope.md), 2026-12-08). Order, exits and the
-  open questions in §11 are proposals
+  open questions in §12 are proposals
 - Date: 2026-12-08
 - Follows: v1.0 ([PHASE11.md](PHASE11.md))
 
@@ -17,6 +17,8 @@ architecture:
 6. **RV64** (ROADMAP Phase 12).
 7. **Eight behaviors that differ from FreeBSD's** today (§7).
 8. **Readiness for FreeBSD's packaged base system** (§8).
+9. **Three more machines**: the Radxa Dragon Q8B, the Mac Pro (Late 2013), and a Dell OptiPlex 3060
+   (§9).
 
 Scoria, the desktop written in this workspace (M-D, [ADR-0026](adr/0026-desktop-scoria.md)), is not
 part of Release 2. Its design stands.
@@ -58,7 +60,7 @@ this repository and installed for a new user. It is a profile, not new programs.
 
 | DESKTOP.md's piece | Package | Version in 15.1's amd64 repository, 2026-12-08 |
 |---|---|---|
-| Compositor, `scoriad` | `sway` (or `niri`, §11 question 1) | 1.12 (`niri` 26.04) |
+| Compositor, `scoriad` | `sway` (or `niri`, §12 question 1) | 1.12 (`niri` 26.04) |
 | Bar | `waybar` | 0.15.0 |
 | Launcher | `fuzzel` | 1.15.0 |
 | Notifications | `mako` or `swaync` | 1.11.0, 0.12.6 |
@@ -69,7 +71,7 @@ this repository and installed for a new user. It is a profile, not new programs.
 | Clipboard history | `wl-clipboard`, `cliphist` | present |
 | Games | `gamescope` | 3.13.8 |
 | Seat access | `seatd` | 0.9.3 |
-| Login | `ly` or `sddm` (§11 question 3) | 1.4.1, 0.21.0 |
+| Login | `ly` or `sddm` (§12 question 3) | 1.4.1, 0.21.0 |
 
 The arm64 and riscv64 repositories have not been checked.
 
@@ -111,7 +113,7 @@ v1.0 ships a guide of commands ([INSTALL.md](INSTALL.md)). Release 2 replaces th
 installer on a medium that boots the machine to be installed.
 
 [INSTALLER.md](INSTALLER.md) designs a graphical installer as Scoria components, which Release 2
-does not have, so what the installer is made of is open (§11 question 2). Whatever it is:
+does not have, so what the installer is made of is open (§12 question 2). Whatever it is:
 
 - **A live medium** built by `cargo xtask`, booting on both architectures.
 - **Layouts:** UFS first, then ZFS once M-Z allows, then encrypted (`geom_eli`, not yet written).
@@ -181,7 +183,21 @@ Release 2 needs:
 **Exit (proposed):** an install from packages, a base upgrade by `pkg`, and a reboot into
 AbyssBSD's kernel, in QEMU on both architectures.
 
-## 9. Order
+## 9. Three more machines
+
+Planned for Release 2. None has booted AbyssBSD.
+
+| Machine | Where it stands | What it needs |
+|---|---|---|
+| **Radxa Dragon Q8B** (arm64, Qualcomm SC8280XP) | FreeBSD runs on it under ACPI in the sibling project, whose board notes are the ground truth (read `lessons.md` first). The SoC's specifications are written ([HARDWARE.md](HARDWARE.md) §2, §3) | Its serial port, pins, firmware calls, power and clock votes, CPU frequency and sensors, in place of Windows' power driver; the SMMUv2 that Qualcomm's hypervisor polices, which v1.0 deferred; its 2.5 GbE (`tc956x`). Display and GPU are further drivers (`msm`), not yet in §1 |
+| **Mac Pro (Late 2013)** (amd64) | **Parked** on 2026-11-27 before its first boot ([MACPRO.md](MACPRO.md)). Done in QEMU and host tests: the firmware checks, `_OSI` for Darwin, the watchdog, CPU temperature and the fan controller (`asmc`) | The machine's own capture (MP0), the network driver (`bge`), then the first boot from a USB stick and the thermal gate. Its two FirePro D700 cards need a Southern Islands driver for acceleration; without one it draws in software |
+| **Dell OptiPlex 3060** (amd64, Intel) | Nothing recorded: no survey, no profile | A survey from Linux or FreeBSD first. **Expected**, not checked on the unit: an 8th-generation Intel processor, Realtek gigabit Ethernet, which has no driver here, and Intel integrated graphics, which M-G has no driver for |
+
+**Exit (proposed):** as the Mac Pro's track has it, for each: multi-user from its console, `fsx` and
+`fsck_ffs`, and the device tree against FreeBSD's `devinfo`. Correctness only, no performance gate
+(Tier 2, [HARDWARE.md](HARDWARE.md) §2).
+
+## 10. Order
 
 ```
 v1.0 ─┬─► M-G (rest) ──────────┬─► desktop profile ─► installer: UFS ──► ZFS ──► encrypted ─┐
@@ -196,13 +212,15 @@ v1.0 ─┬─► M-G (rest) ──────────┬─► desktop pro
 The installer's UFS layout needs only the desktop profile, so it need not wait for M-Z. Sound does
 not wait for graphics until A4's digital outputs.
 
-## 10. Hardware it depends on
+## 11. Hardware it depends on
 
 - **Orange Pi 6 Plus:** M-G.4's and M-G.5's exits, sound's A6, and the last stage of kernel dumps. It is lent to another project.
 - **Z690-A:** M-G.6's second card, and sound's A4. It is also the build server, so running AbyssBSD on it stops CI.
 - **Banana Pi BPI-SM10:** RV64's board, not yet arrived.
+- **Radxa Dragon Q8B, Mac Pro, OptiPlex 3060:** §9. The Mac Pro is shared with the sibling
+  project's work.
 
-## 11. Open questions
+## 12. Open questions
 
 For the owner.
 
@@ -221,3 +239,6 @@ For the owner.
    until 16.0-RELEASE. If 16.0 comes first, Release 2 moves to it, its packages and its tests.
    **Proposed:** be able to install and upgrade both, and gate on whichever is released when §5
    starts.
+7. **How far do the three machines go?** **Proposed:** Tier 2, with §9's exit; no performance gate,
+   no accelerated graphics for the Q8B or the OptiPlex, and the D700 driver only if M-G's work
+   leaves room. Which OptiPlex 3060 is it (tower, small or micro), and is it in hand?

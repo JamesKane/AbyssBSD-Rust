@@ -316,7 +316,7 @@ Beyond the exit (MP6): Sway, glmark2 and vkmark from packages on the stick, soft
 stick; the device tree against FreeBSD's `devinfo`; 30 minutes of full CPU load with the fan policy.
 Correctness only, no performance gate. Southern Islands graphics is M-G's, later.
 
-Parked by the owner on 2026-11-27, before MP4. The next step is building the stick image
+Parked by the owner on 2026-11-27, before MP4; planned again for Release 2 (2026-12-08). The next step is building the stick image
 (MACPRO.md MP4: `ABYSS_ROOT_FREE=16g`, `--root board`) and the owner writing it to a stick of 32 GB
 or more.
 
@@ -980,7 +980,8 @@ met.
 Plan: [RELEASE2.md](RELEASE2.md), under [ADR-0033](adr/0033-release-2-scope.md). After v1.0:
 graphics (M-G), OpenZFS (M-Z), a desktop from FreeBSD's packages configured to approximate M-D, sound
 ([AUDIO.md](AUDIO.md)), an installer, RV64 (Phase 12, below), and eight behaviors brought to FreeBSD's (RELEASE2.md §7), and readiness
-for FreeBSD's packaged base system (§8). Scoria (M-D) and M-U come after it.
+for FreeBSD's packaged base system (§8). Three more machines are planned for it (§9): the Radxa
+Dragon Q8B, the Mac Pro (Late 2013) and a Dell OptiPlex 3060. Scoria (M-D) and M-U come after it.
 
 ## Phase 12: RV64, Day 2 (L)
 

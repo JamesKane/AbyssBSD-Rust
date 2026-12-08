@@ -36,6 +36,9 @@ scope until we have such a machine: 32-bit EFI on 64-bit CPUs, and T2 Macs.
 | **Tier 2, physical (in hand)**: profiled here, booted at milestone exits, not gating merges, no performance gate | **Mac Pro (Late 2013, `MacPro6,1`)**, Apple EFI 1.10, see [§9](#9-board-profile-amd64-mac-pro-late-2013-macpro61) | — | — |
 | **Tier 2, best effort** | Other UEFI desktops/laptops | Radxa Orion O6 (same SoC), **Radxa Dragon Q8B** (see below), other SystemReady boards, Raspberry Pi 4/5 with community UEFI+ACPI firmware | Other UEFI+ACPI (RVI BRS) boards |
 
+Release 2 plans work on the Radxa Dragon Q8B, the Mac Pro, and a Dell OptiPlex 3060, not yet
+surveyed ([RELEASE2.md](RELEASE2.md) §9).
+
 The three AMD64 reference machines cover both major x86 vendors and microarchitectural families:
 
 - **Ryzen 9 7900X / Gigabyte X870E AORUS ELITE WIFI7** ([§5](#5-board-profile-amd64-ryzen-9-7900x--x870e-aorus-elite-wifi7)): the dedicated AMD64 bare-metal test machine (Zen 4, dual-CCD, dedicated second NVMe for AbyssBSD, Realtek RTL8125 2.5 GbE, ASMedia ASM4242 USB4, RTX 4070 + Radeon 610M).
