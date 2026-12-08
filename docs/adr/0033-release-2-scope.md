@@ -28,7 +28,10 @@ Release 2 is:
 - **readiness for FreeBSD 16's packaged base system** (`pkgbase`): our kernel and loader as
   packages that a base upgrade does not replace, and installs and images made from packages;
 - **three more machines**: the Radxa Dragon Q8B, the Mac Pro (Late 2013, parked until then), and
-  a Dell OptiPlex 3060 Micro.
+  a Dell OptiPlex 3060 Micro;
+- **features missing today**: `pf` with NAT, `vlan`, `lagg`, `gif`, `wg`, bridge spanning tree,
+  GELI and FUSE. Which of the missing features are in Release 2 and which come after is proposed in
+  RELEASE2.md §10.
 
 [RELEASE2.md](../RELEASE2.md) is its plan.
 
@@ -37,7 +40,7 @@ Release 2 is:
 - Scoria (M-D) is not part of Release 2. ADR-0026 stands: it is still the desktop this project
   means to write.
 - [INSTALLER.md](../INSTALLER.md) designs the installer and greeter as Scoria components, so
-  Release 2's installer cannot be that design as written. What it is remains open (RELEASE2.md §12).
+  Release 2's installer cannot be that design as written. What it is remains open (RELEASE2.md §13).
 - RV64 moves from "Day 2", before the other milestones, to one part of Release 2 beside them.
 - M-U (userland) is not in Release 2.
 - Sound's A5 needs isochronous USB transfers, which the USB track left out; they come with it.

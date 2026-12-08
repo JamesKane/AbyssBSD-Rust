@@ -1,7 +1,7 @@
 # Release 2
 
 - Status: **Scope ruled** ([ADR-0033](adr/0033-release-2-scope.md), 2026-12-08). Order, exits and the
-  open questions in §12 are proposals
+  open questions in §13 are proposals
 - Date: 2026-12-08
 - Follows: v1.0 ([PHASE11.md](PHASE11.md))
 
@@ -19,6 +19,7 @@ architecture:
 8. **Readiness for FreeBSD's packaged base system** (§8).
 9. **Three more machines**: the Radxa Dragon Q8B, the Mac Pro (Late 2013), and a Dell OptiPlex 3060
    (§9).
+10. **Firewall, networking, disk encryption and FUSE** features missing today (§10).
 
 Scoria, the desktop written in this workspace (M-D, [ADR-0026](adr/0026-desktop-scoria.md)), is not
 part of Release 2. Its design stands.
@@ -60,7 +61,7 @@ this repository and installed for a new user. It is a profile, not new programs.
 
 | DESKTOP.md's piece | Package | Version in 15.1's amd64 repository, 2026-12-08 |
 |---|---|---|
-| Compositor, `scoriad` | `sway` (or `niri`, §12 question 1) | 1.12 (`niri` 26.04) |
+| Compositor, `scoriad` | `sway` (or `niri`, §13 question 1) | 1.12 (`niri` 26.04) |
 | Bar | `waybar` | 0.15.0 |
 | Launcher | `fuzzel` | 1.15.0 |
 | Notifications | `mako` or `swaync` | 1.11.0, 0.12.6 |
@@ -71,7 +72,7 @@ this repository and installed for a new user. It is a profile, not new programs.
 | Clipboard history | `wl-clipboard`, `cliphist` | present |
 | Games | `gamescope` | 3.13.8 |
 | Seat access | `seatd` | 0.9.3 |
-| Login | `ly` or `sddm` (§12 question 3) | 1.4.1, 0.21.0 |
+| Login | `ly` or `sddm` (§13 question 3) | 1.4.1, 0.21.0 |
 
 The arm64 and riscv64 repositories have not been checked.
 
@@ -113,7 +114,7 @@ v1.0 ships a guide of commands ([INSTALL.md](INSTALL.md)). Release 2 replaces th
 installer on a medium that boots the machine to be installed.
 
 [INSTALLER.md](INSTALLER.md) designs a graphical installer as Scoria components, which Release 2
-does not have, so what the installer is made of is open (§12 question 2). Whatever it is:
+does not have, so what the installer is made of is open (§13 question 2). Whatever it is:
 
 - **A live medium** built by `cargo xtask`, booting on both architectures.
 - **Layouts:** UFS first, then ZFS once M-Z allows, then encrypted (`geom_eli`, not yet written).
@@ -197,7 +198,43 @@ Planned for Release 2. None has booted AbyssBSD.
 `fsck_ffs`, and the device tree against FreeBSD's `devinfo`. Correctness only, no performance gate
 (Tier 2, [HARDWARE.md](HARDWARE.md) §2).
 
-## 10. Order
+## 10. Missing features
+
+None of these exists today (checked 2026-12-08). Which release each is in is **proposed**; sound and
+kernel dumps were already ruled in.
+
+### In Release 2
+
+| Feature | Why now | Notes |
+|---|---|---|
+| **`pf`, with NAT** | An installed machine on a real network wants a firewall; jails and virtual machines want NAT | FreeBSD's `pfctl` unmodified. The largest item here |
+| **`vlan`, `lagg`, `gif`, `wg`** | Ordinary network setups; `wg` is the VPN people use | Each a cloned interface that `ifconfig` already knows |
+| **Bridge spanning tree** | Small, and `bridge` is there | |
+| **GELI** | The installer's encrypted layout (§5) needs it | Before that layout; the loader must unlock it too |
+| **FUSE** (`fusefs`) | Some desktop software and removable-media file systems use it | |
+| Sound (§4) and kernel dumps (§7) | Ruled in already | |
+
+### After Release 2
+
+| Feature | Why later |
+|---|---|
+| Wi-Fi | A wireless stack and each chip's driver: a project the size of one of the sections above. FreeBSD's current Intel driver goes through LinuxKPI, which this project does not take |
+| Suspend and resume | Every driver has to take part. No Release 2 machine is a laptop |
+| NFS, client and server | A large stack of its own (RPC and NFSv4) |
+| DTrace | CDDL code, like OpenZFS: worth doing once M-Z has settled how that is hosted |
+| Security auditing, a kernel debugger | Useful, and nothing in Release 2 depends on them. Dumps come first |
+| UFS snapshots and background `fsck` | ZFS gives snapshots in Release 2 |
+| `gmirror`, `gstripe` and the other GEOM classes; writing BSD disklabels | ZFS mirrors and stripes |
+| IPsec, SCTP, netgraph, `ipfw` | Each on its own merits ([VISION.md](VISION.md)); `pf` is the one firewall for now |
+
+### Not planned
+
+UFS1 (FreeBSD has made UFS2 for twenty years) and `ipf`.
+
+**Exit (proposed) for §10's Release 2 items:** FreeBSD's kyua cases for each pass or are listed, and
+the network component still passes with `pf` loaded and without.
+
+## 11. Order
 
 ```
 v1.0 ─┬─► M-G (rest) ──────────┬─► desktop profile ─► installer: UFS ──► ZFS ──► encrypted ─┐
@@ -207,12 +244,13 @@ v1.0 ─┬─► M-G (rest) ──────────┬─► desktop pro
       └─► RV64 (P12) ───────────────────────────────────────────────────────────────────────┘
 ```
 
-§7's items stand alone and can go in any order.
+§7's and §10's items stand alone and can go in any order, except that GELI comes before the
+installer's encrypted layout.
 
 The installer's UFS layout needs only the desktop profile, so it need not wait for M-Z. Sound does
 not wait for graphics until A4's digital outputs.
 
-## 11. Hardware it depends on
+## 12. Hardware it depends on
 
 - **Orange Pi 6 Plus:** M-G.4's and M-G.5's exits, sound's A6, and the last stage of kernel dumps. It is lent to another project.
 - **Z690-A:** M-G.6's second card, and sound's A4. It is also the build server, so running AbyssBSD on it stops CI.
@@ -220,7 +258,7 @@ not wait for graphics until A4's digital outputs.
 - **Radxa Dragon Q8B, Mac Pro, OptiPlex 3060:** §9. The Mac Pro is shared with the sibling
   project's work.
 
-## 12. Open questions
+## 13. Open questions
 
 For the owner.
 
@@ -232,8 +270,8 @@ For the owner.
    graphical one, with a toolkit that Release 2 otherwise does not build. **Proposed:** (a).
 3. **Login:** `ly` (text) or `sddm` (graphical)? No `greetd` package was found.
 4. **What else a desktop machine wants** and v1.0 deferred
-   ([ADR-0032](adr/0032-v1-scope-and-performance.md)): suspend and resume, CPU idle states, Wi-Fi,
-   a battery driver. **Proposed:** none of them in Release 2; say so in its hardware list.
+   ([ADR-0032](adr/0032-v1-scope-and-performance.md)): CPU idle states and a battery driver.
+   **Proposed:** neither in Release 2. (Wi-Fi and suspend are in §10.)
 5. **Does Scoria's work start during Release 2?** M-D.1 needs no graphics.
 6. **Which FreeBSD does Release 2 target?** [ADR-0004](adr/0004-abi-target.md) holds the ABI at 15.x
    until 16.0-RELEASE. If 16.0 comes first, Release 2 moves to it, its packages and its tests.
