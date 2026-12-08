@@ -28,7 +28,7 @@ Release 2 is:
 - **readiness for FreeBSD 16's packaged base system** (`pkgbase`): our kernel and loader as
   packages that a base upgrade does not replace, and installs and images made from packages;
 - **three more machines**: the Radxa Dragon Q8B, the Mac Pro (Late 2013, parked until then), and
-  a Dell OptiPlex 3060.
+  a Dell OptiPlex 3060 Micro.
 
 [RELEASE2.md](../RELEASE2.md) is its plan.
 

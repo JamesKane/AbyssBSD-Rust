@@ -191,7 +191,7 @@ Planned for Release 2. None has booted AbyssBSD.
 |---|---|---|
 | **Radxa Dragon Q8B** (arm64, Qualcomm SC8280XP) | FreeBSD runs on it under ACPI in the sibling project, whose board notes are the ground truth (read `lessons.md` first). The SoC's specifications are written ([HARDWARE.md](HARDWARE.md) §2, §3) | Its serial port, pins, firmware calls, power and clock votes, CPU frequency and sensors, in place of Windows' power driver; the SMMUv2 that Qualcomm's hypervisor polices, which v1.0 deferred; its 2.5 GbE (`tc956x`). Display and GPU are further drivers (`msm`), not yet in §1 |
 | **Mac Pro (Late 2013)** (amd64) | **Parked** on 2026-11-27 before its first boot ([MACPRO.md](MACPRO.md)). Done in QEMU and host tests: the firmware checks, `_OSI` for Darwin, the watchdog, CPU temperature and the fan controller (`asmc`) | The machine's own capture (MP0), the network driver (`bge`), then the first boot from a USB stick and the thermal gate. The driver for its two FirePro D700 cards is begun and not finished ([GRAPHICS.md](GRAPHICS.md) §18); until it is, the machine draws in software |
-| **Dell OptiPlex 3060** (amd64, Intel) | Nothing recorded: no survey, no profile | A survey from Linux or FreeBSD first. **Expected**, not checked on the unit: an 8th-generation Intel processor, Realtek gigabit Ethernet, which has no driver here, and Intel integrated graphics, which M-G has no driver for |
+| **Dell OptiPlex 3060 Micro** (amd64, Intel) | In hand since 2026-12-08, with no operating system. No survey, no profile | A survey from a FreeBSD 15.1 memory stick first: it gives the ground truth and the baseline. **Expected**, not checked on the unit: an 8th-generation Intel processor, Realtek gigabit Ethernet, which has no driver here, and Intel integrated graphics, which M-G has no driver for |
 
 **Exit (proposed):** as the Mac Pro's track has it, for each: multi-user from its console, `fsx` and
 `fsck_ffs`, and the device tree against FreeBSD's `devinfo`. Correctness only, no performance gate
@@ -241,4 +241,4 @@ For the owner.
    starts.
 7. **How far do the three machines go?** **Proposed:** Tier 2, with §9's exit; no performance gate,
    no accelerated graphics for the Q8B or the OptiPlex, and the D700 driver finished only if M-G's
-   other work leaves room. Which OptiPlex 3060 is it (tower, small or micro), and is it in hand?
+   other work leaves room.
