@@ -1615,6 +1615,8 @@ impl Tty {
                 arg,
                 i32::try_from(self.st.lock(s).d.output_len()).unwrap_or(i32::MAX),
             ),
+            // The device supports non-blocking use (`getty` sets it).
+            FIONBIO => {}
             TIOCGETA => termios_to(self.st.lock(s).d.termios(), arg),
             TIOCSETA | TIOCSETAW | TIOCSETAF => self.set_termios(s, req, termios_from(arg))?,
             TIOCGETD => put_int(arg, TTYDISC.cast_signed()),

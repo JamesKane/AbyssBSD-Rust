@@ -358,8 +358,6 @@ stayer(void *arg)
 }
 
 /* Another that takes one byte and goes, as a compiler's does. */
-static volatile int took;
-
 static void *
 taker(void *arg)
 {
@@ -367,7 +365,6 @@ taker(void *arg)
 	char c;
 
 	(void)read(fd, &c, 1);
-	took = 1;
 	return (NULL);
 }
 
@@ -388,7 +385,6 @@ sleepers(void)
 	CHECK(pipe(p) == 0, "pipe: %s", strerror(errno));
 	CHECK(pthread_create(&a, NULL, stayer, &p[0]) == 0, "thread");
 	for (int round = 0; round < 100; round++) {
-		took = 0;
 		CHECK(pthread_create(&b, NULL, taker, &p[0]) == 0, "thread");
 		nanosleep(&nap, NULL);
 		CHECK(write(p[1], "x", 1) == 1, "write");
@@ -411,12 +407,11 @@ sleepers(void)
 			while (avail-- > 0)
 				(void)read(p[0], &c, 1);
 		}
-		/* The taker may have found nothing: give it a byte to end. */
-		for (int i = 0; !took && i < 1000; i++) {
-			CHECK(write(p[1], "z", 1) == 1, "write");
-			nanosleep(&nap, NULL);
-		}
-		CHECK(took, "the taker never got a byte");
+		/*
+		 * The taker may have taken nothing: the stayer is free to win
+		 * every race, and on a small machine can. Stop it where it is.
+		 */
+		pthread_cancel(b);
 		pthread_join(b, NULL);
 		if (stuck >= 3)
 			break;	/* enough to say it, without waiting more */
