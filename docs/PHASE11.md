@@ -1092,6 +1092,7 @@ On one kernel; a kernel change means they run again.
 - The performance gates on all three platforms.
 - Self-build and boot on both architectures; `sshd` and `pkg install` on both machines.
 - fsx with `fsck_ffs`, and `fsck_msdosfs` of each ESP from the other system.
+- `install-test` on both architectures (P11.9's exit, on the settled kernel).
 - **Exit:** C1-C7, each with its evidence in ROADMAP. Closing the phase is the owner's call.
 
 ## 4. Order

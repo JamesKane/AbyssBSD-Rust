@@ -890,6 +890,7 @@ design was silent or wrong, it made these decisions:
    and `vtnet` copy each frame they send into a heap buffer, which under translation is bounced
    too, a second copy per frame. Receive buffers are coherent memory, mapped once. Stage 6
    should give transmit a payload-only buffer (a cluster zone or a pool) before it measures.
+   (Since then `rge` copies into coherent slots of its own, mapped once; `vtnet` is as above.)
 6. **Mapping in place** also needs the buffer's physical pieces to meet at page boundaries (one
    contiguous IOVA range), its pages below the unit's reach, and its start aligned as the tag
    asks (beyond a page, a page-aligned start, which the domain then aligns); otherwise it is

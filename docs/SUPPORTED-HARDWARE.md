@@ -1,8 +1,8 @@
 # Supported hardware
 
 What AbyssBSD is known to run on, and how that is known. [HARDWARE.md](HARDWARE.md) has the full
-driver matrix, the boards' details, and what is planned; where the two differ on a device's state,
-this list is the narrower claim.
+driver matrix, the boards' details, and what is planned. Its status column is about each driver's
+maturity; this list says only what has been seen to work, and on what.
 
 A machine needs 64-bit UEFI (EFI 1.10 or later on x86) with a framebuffer, and ACPI
 ([HARDWARE.md §1](HARDWARE.md#1-platform-requirements)). x86 processors need x86-64-v2; Arm
