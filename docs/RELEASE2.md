@@ -15,7 +15,7 @@ architecture:
 4. **Sound** ([AUDIO.md](AUDIO.md), all its stages).
 5. **An installer.**
 6. **RV64** (ROADMAP Phase 12).
-7. **Six behaviors that differ from FreeBSD's** today (§7).
+7. **Eight behaviors that differ from FreeBSD's** today (§7).
 
 Scoria, the desktop written in this workspace (M-D, [ADR-0026](adr/0026-desktop-scoria.md)), is not
 part of Release 2. Its design stands.
@@ -140,6 +140,8 @@ Each was checked against the code on 2026-12-08. Their rows are in
 | `nice` values are stored but do not affect scheduling (`rtprio` and `idprio` do) | `setpriority` weighs in the time-sharing scheduler | The scheduler already has a penalty term in its priority; nothing feeds it a process's nice value. Rerun the scheduler benchmarks |
 | The socket buffer, shared mutex, pipe and swap limits are kept but not enforced | `RLIMIT_SBSIZE`, `RLIMIT_UMTXP`, `RLIMIT_PIPEBUF` and `RLIMIT_SWAP` | Needs per-user accounting. The swap limit also needs swap reservation ([SWAP.md](SWAP.md)) |
 | POSIX and System V shared memory is never swapped out | Both can be paged to swap | The kernel reaches those pages directly today, which has to change first |
+| There is no `vm.overcommit` and no swap reservation | `swap_reserve` and `vm.overcommit` as FreeBSD's, which the swap limit above rests on | Every anonymous mapping is then accounted, so the `vm` benchmarks are rerun |
+| The out-of-memory kill ranks processes by resident pages only | It counts what a process has on swap too | Needs swap use counted per process |
 | A panic prints its report and reboots; no dump is saved | Kernel text dumps, as designed and accepted: [DUMP.md](DUMP.md), [ADR-0030](adr/0030-kernel-text-dumps.md), `dumpon` and `savecore` working | NVMe only. A text dump, not a memory image. DUMP.md's last stage uses the Orange Pi |
 | No hardware breakpoints or watchpoints for debuggers | `PT_GETDBREGS` and `PT_SETDBREGS`, with the debug registers switched between threads | amd64, arm64, and RV64 |
 

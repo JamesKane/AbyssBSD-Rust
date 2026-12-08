@@ -21,8 +21,9 @@ Release 2 is:
 - **sound**, [AUDIO.md](../AUDIO.md)'s stages A0 to A6;
 - **an installer**;
 - **RV64** (Phase 12);
-- **six behaviors brought to FreeBSD's**: jail addresses, `nice`, the four unenforced resource
-  limits, swapping of shared memory, kernel dumps ([ADR-0030](0030-kernel-text-dumps.md)), and
+- **eight behaviors brought to FreeBSD's**: jail addresses, `nice`, the four unenforced resource
+  limits, swapping of shared memory, swap reservation with `vm.overcommit`, swap use in the
+  out-of-memory kill, kernel dumps ([ADR-0030](0030-kernel-text-dumps.md)), and
   hardware breakpoints and watchpoints.
 
 [RELEASE2.md](../RELEASE2.md) is its plan.
