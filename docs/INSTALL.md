@@ -19,12 +19,19 @@ tested.
 
 ## 2. Build the image
 
-As your own user on the FreeBSD system:
+As root, once:
 
 ```sh
-doas pkg install rustup-init git
-rustup-init -y --default-toolchain none   # the tree pins its own toolchain
-git clone <this repository> abyss && cd abyss
+pkg install rustup-init git
+```
+
+Then as your own user (`sh` or `bash`; the tree pins its own toolchain):
+
+```sh
+rustup-init -y --default-toolchain none
+. "$HOME/.cargo/env"
+git clone https://github.com/JamesKane/AbyssBSD-Rust.git abyss
+cd abyss
 cargo xtask image --arch x86_64 --release --root release
 ```
 
@@ -32,6 +39,8 @@ For an Arm machine, use `--arch aarch64`. The build downloads FreeBSD's `base.tx
 writes `build/<arch>/disk-release.img`. It prints the path.
 
 ## 3. Choose the disk
+
+Everything from here is run as root, from the tree's directory (`su` keeps you there).
 
 ```sh
 geom disk list          # names, sizes, and serial numbers
@@ -113,7 +122,7 @@ Optional:
 
   ```sh
   mkdir -m 700 /mnt/abyss/root/.ssh
-  cp ~/.ssh/id_ed25519.pub /mnt/abyss/root/.ssh/authorized_keys
+  cp /home/you/.ssh/id_ed25519.pub /mnt/abyss/root/.ssh/authorized_keys
   chmod 600 /mnt/abyss/root/.ssh/authorized_keys
   echo 'sshd_flags="-o PermitRootLogin=prohibit-password"' >> /mnt/abyss/etc/rc.conf
   ```
