@@ -166,3 +166,4 @@ sys/posixshm/posixshm_test:largepage_munmap          # no superpage objects (com
 sys/posixshm/posixshm_test:largepage_pipe            # no superpage objects (compat-deviations: POSIX shared memory); the amd64 baseline skips it, the board's passes
 # P11.10's run (2026-12-08)
 sys/vm/mlock_test:mlock__superpage_fault          # timing: skips when no 2 MiB block is free for the first promotion, which depends on what ran before; passed in two of four runs
+lib/libnv/nvlist_send_recv_test:nvlist_send_recv__send_many_fds__dgram # timing: the test drops datagrams when its reader falls behind (it ignores nvlist_send's ENOBUFS); stock 15.1 failed it in 16 of 300 runs
