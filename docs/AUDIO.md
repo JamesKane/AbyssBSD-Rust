@@ -1,7 +1,8 @@
 # Audio
 
-- Status: **Draft**. A forward design for sound on AbyssBSD. Decisions here become an ADR when
-  audio enters the roadmap (its first step, A1, comes before DESKTOP.md's M-D.3).
+- Status: **Draft**. A forward design for sound on AbyssBSD. Its stages are part of Release 2
+  ([ADR-0033](adr/0033-release-2-scope.md), [RELEASE2.md](RELEASE2.md) §4); its decisions become an
+  ADR at stage A0.
 - Date: 2026-11-23
 - Scope: the kernel's sound engine, its two user interfaces (FreeBSD's `sound(4)` and a native
   stream interface), the driver class, and the order of drivers. Video, codecs for compressed

@@ -1,7 +1,7 @@
 # Release 2
 
 - Status: **Scope ruled** ([ADR-0033](adr/0033-release-2-scope.md), 2026-12-08). Order, exits and the
-  open questions in §8 are proposals
+  open questions in §9 are proposals
 - Date: 2026-12-08
 - Follows: v1.0 ([PHASE11.md](PHASE11.md))
 
@@ -12,8 +12,9 @@ architecture:
 2. **OpenZFS** (ROADMAP M-Z).
 3. **A desktop from FreeBSD's packages**, set up with configuration files to come close to what
    [DESKTOP.md](DESKTOP.md) designs.
-4. **An installer.**
-5. **RV64** (ROADMAP Phase 12).
+4. **Sound** ([AUDIO.md](AUDIO.md), all its stages).
+5. **An installer.**
+6. **RV64** (ROADMAP Phase 12).
 
 Scoria, the desktop written in this workspace (M-D, [ADR-0026](adr/0026-desktop-scoria.md)), is not
 part of Release 2. Its design stands.
@@ -66,7 +67,7 @@ this repository and installed for a new user. It is a profile, not new programs.
 | Clipboard history | `wl-clipboard`, `cliphist` | present |
 | Games | `gamescope` | 3.13.8 |
 | Seat access | `seatd` | 0.9.3 |
-| Login | `ly` or `sddm` (§8 question 3) | 1.4.1, 0.21.0 |
+| Login | `ly` or `sddm` (§9 question 3) | 1.4.1, 0.21.0 |
 
 The arm64 and riscv64 repositories have not been checked.
 
@@ -76,18 +77,39 @@ guarantees as tested requirements; a command palette of every binding; and DESKT
 rules as tests. Some of these packages also bring D-Bus and PipeWire, which Scoria's core session
 does without. All of that remains Scoria's.
 
-**Exit (proposed):** on a machine installed by §4's installer, a new user logs in to the profile
+**Exit (proposed):** on a machine installed by §5's installer, a new user logs in to the profile
 and has a terminal, a browser, the bar, the launcher, notifications, screen lock, a screenshot and
-a recording, accelerated on the X870E; the same profile runs on FreeBSD 15.1 with `drm-kmod`, and
+a recording with its sound, accelerated on the X870E; the same profile runs on FreeBSD 15.1 with `drm-kmod`, and
 differences are listed.
 
-## 4. The installer
+## 4. Sound
+
+[AUDIO.md](AUDIO.md) designs one sound engine in the kernel with two faces, FreeBSD's `sound(4)` and
+a native stream interface. All of its stages are in Release 2. §11 there has each stage's exit.
+
+**Today:** an HD Audio controller driver attaches, reads the codec, and plays a test tone (in QEMU,
+and through the X870E's HDMI). There is no sound engine, no `/dev/dsp`, no mixer, and no recording.
+
+| Stage | Work | Needs besides the stage before |
+|---|---|---|
+| **A0** | FreeBSD 15.1's behavior recorded, and the audio ADR | |
+| **A1** | `lib/pcm`, the engine, the `sound(4)` face, `snd-dummy` | |
+| **A2** | The HD Audio driver on the engine, in QEMU and bhyve, with the performance gate | |
+| **A3** | The native face: streams, control, rerouting, taps | For the desktop's unprivileged real-time threads, `mac_priority`, which is not written |
+| **A4** | Real machines: Realtek codecs and jacks on the X870E and the Z690-A, then sound over DisplayPort and HDMI | M-G.6 for the digital outputs. Idle power needs runtime power management, which v1.0 deferred |
+| **A5** | USB audio (`uaudio`), aggregate devices | **Isochronous transfers in the USB 3 driver**, which no milestone has: Release 2 takes it on |
+| **A6** | The Orange Pi's audio, and raw MIDI | The board |
+
+The desktop profile needs A1 and A2 in a virtual machine and A4 on a real one. AUDIO.md's open
+questions (its §12) are settled in A0's ADR.
+
+## 5. The installer
 
 v1.0 ships a guide of commands ([INSTALL.md](INSTALL.md)). Release 2 replaces the typing with an
 installer on a medium that boots the machine to be installed.
 
 [INSTALLER.md](INSTALLER.md) designs a graphical installer as Scoria components, which Release 2
-does not have, so what the installer is made of is open (§8 question 2). Whatever it is:
+does not have, so what the installer is made of is open (§9 question 2). Whatever it is:
 
 - **A live medium** built by `cargo xtask`, booting on both architectures.
 - **Layouts:** UFS first, then ZFS once M-Z allows, then encrypted (`geom_eli`, not yet written).
@@ -99,30 +121,33 @@ does not have, so what the installer is made of is open (§8 question 2). Whatev
 **Exit (proposed):** each layout installs in QEMU on both architectures and on the X870E's second
 NVMe, and the installed system boots to §3's login.
 
-## 5. RV64
+## 6. RV64
 
 ROADMAP Phase 12, unchanged: `arch/riscv64`, FreeBSD's riscv64 userland multi-user in QEMU, then
 the Banana Pi BPI-SM10 ([ADR-0017](adr/0017-rv64-reference-board-bpi-sm10.md)) if its UEFI and ACPI
 firmware works, and a performance rule for a board FreeBSD does not run on. It depends on none of
-§1 to §4. Release 2 proposes no graphics or desktop for RV64.
+§1 to §5. Release 2 proposes no graphics or desktop for RV64.
 
-## 6. Order
+## 7. Order
 
 ```
-v1.0 ─┬─► M-G (rest) ──► desktop profile ──┐
-      ├─► M-Z: ADR, kernel ──► loader ZFS ─┼─► installer: UFS ──► ZFS ──► encrypted ──► Release 2
-      └─► RV64 (P12) ──────────────────────┘
+v1.0 ─┬─► M-G (rest) ──────────┬─► desktop profile ─► installer: UFS ──► ZFS ──► encrypted ─┐
+      ├─► sound: A0 ─► A1 ─► A2┘                                        ▲                   ├─► Release 2
+      │                        └─► A3 ─► A4 ─► A5, A6                   │                   │
+      ├─► M-Z: ADR, kernel ──► loader ZFS ──────────────────────────────┘                   │
+      └─► RV64 (P12) ───────────────────────────────────────────────────────────────────────┘
 ```
 
-The installer's UFS layout needs only the desktop profile, so it need not wait for M-Z.
+The installer's UFS layout needs only the desktop profile, so it need not wait for M-Z. Sound does
+not wait for graphics until A4's digital outputs.
 
-## 7. Hardware it depends on
+## 8. Hardware it depends on
 
-- **Orange Pi 6 Plus:** M-G.4's and M-G.5's exits. It is lent to another project.
-- **Z690-A:** M-G.6's second card. It is also the build server, so running AbyssBSD on it stops CI.
+- **Orange Pi 6 Plus:** M-G.4's and M-G.5's exits, and sound's A6. It is lent to another project.
+- **Z690-A:** M-G.6's second card, and sound's A4. It is also the build server, so running AbyssBSD on it stops CI.
 - **Banana Pi BPI-SM10:** RV64's board, not yet arrived.
 
-## 8. Open questions
+## 9. Open questions
 
 For the owner.
 
@@ -133,10 +158,7 @@ For the owner.
    AbyssBSD's loader and kernel (not tried); (b) a text installer of our own; (c) INSTALLER.md's
    graphical one, with a toolkit that Release 2 otherwise does not build. **Proposed:** (a).
 3. **Login:** `ly` (text) or `sddm` (graphical)? No `greetd` package was found.
-4. **Sound.** Not named for Release 2, and there is none today: `sound(4)` is not written
-   ([AUDIO.md](AUDIO.md)). A desktop without it is hard to call one. **Proposed:** add AUDIO.md's
-   first steps (the OSS devices, then HD Audio).
-5. **What else a desktop machine wants** and v1.0 deferred
+4. **What else a desktop machine wants** and v1.0 deferred
    ([ADR-0032](adr/0032-v1-scope-and-performance.md)): suspend and resume, CPU idle states, Wi-Fi,
    a battery driver. **Proposed:** none of them in Release 2; say so in its hardware list.
-6. **Does Scoria's work start during Release 2?** M-D.1 needs no graphics.
+5. **Does Scoria's work start during Release 2?** M-D.1 needs no graphics.

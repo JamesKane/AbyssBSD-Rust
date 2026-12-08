@@ -86,7 +86,7 @@ FreeBSD-compatible userland interfaces:
 
 ## Long-term horizon (after Day 1)
 
-**Release 2** ([RELEASE2.md](RELEASE2.md)) takes items 1 and 3 below, with OpenZFS, an installer,
+**Release 2** ([RELEASE2.md](RELEASE2.md)) takes items 1 and 3 below, with OpenZFS, sound, an installer,
 and a desktop from FreeBSD's packages that stands in for item 4 until Scoria is written.
 
 1. **RV64 port** (Day 2).
