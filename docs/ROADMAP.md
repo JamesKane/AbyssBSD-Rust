@@ -979,7 +979,8 @@ met.
 
 Plan: [RELEASE2.md](RELEASE2.md), under [ADR-0033](adr/0033-release-2-scope.md). After v1.0:
 graphics (M-G), OpenZFS (M-Z), a desktop from FreeBSD's packages configured to approximate M-D, sound
-([AUDIO.md](AUDIO.md)), an installer, RV64 (Phase 12, below), and eight behaviors brought to FreeBSD's (RELEASE2.md §7). Scoria (M-D) and M-U come after it.
+([AUDIO.md](AUDIO.md)), an installer, RV64 (Phase 12, below), and eight behaviors brought to FreeBSD's (RELEASE2.md §7), and readiness
+for FreeBSD's packaged base system (§8). Scoria (M-D) and M-U come after it.
 
 ## Phase 12: RV64, Day 2 (L)
 

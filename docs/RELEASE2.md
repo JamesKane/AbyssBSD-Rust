@@ -1,7 +1,7 @@
 # Release 2
 
 - Status: **Scope ruled** ([ADR-0033](adr/0033-release-2-scope.md), 2026-12-08). Order, exits and the
-  open questions in §10 are proposals
+  open questions in §11 are proposals
 - Date: 2026-12-08
 - Follows: v1.0 ([PHASE11.md](PHASE11.md))
 
@@ -16,6 +16,7 @@ architecture:
 5. **An installer.**
 6. **RV64** (ROADMAP Phase 12).
 7. **Eight behaviors that differ from FreeBSD's** today (§7).
+8. **Readiness for FreeBSD's packaged base system** (§8).
 
 Scoria, the desktop written in this workspace (M-D, [ADR-0026](adr/0026-desktop-scoria.md)), is not
 part of Release 2. Its design stands.
@@ -57,7 +58,7 @@ this repository and installed for a new user. It is a profile, not new programs.
 
 | DESKTOP.md's piece | Package | Version in 15.1's amd64 repository, 2026-12-08 |
 |---|---|---|
-| Compositor, `scoriad` | `sway` (or `niri`, §10 question 1) | 1.12 (`niri` 26.04) |
+| Compositor, `scoriad` | `sway` (or `niri`, §11 question 1) | 1.12 (`niri` 26.04) |
 | Bar | `waybar` | 0.15.0 |
 | Launcher | `fuzzel` | 1.15.0 |
 | Notifications | `mako` or `swaync` | 1.11.0, 0.12.6 |
@@ -68,7 +69,7 @@ this repository and installed for a new user. It is a profile, not new programs.
 | Clipboard history | `wl-clipboard`, `cliphist` | present |
 | Games | `gamescope` | 3.13.8 |
 | Seat access | `seatd` | 0.9.3 |
-| Login | `ly` or `sddm` (§10 question 3) | 1.4.1, 0.21.0 |
+| Login | `ly` or `sddm` (§11 question 3) | 1.4.1, 0.21.0 |
 
 The arm64 and riscv64 repositories have not been checked.
 
@@ -110,7 +111,7 @@ v1.0 ships a guide of commands ([INSTALL.md](INSTALL.md)). Release 2 replaces th
 installer on a medium that boots the machine to be installed.
 
 [INSTALLER.md](INSTALLER.md) designs a graphical installer as Scoria components, which Release 2
-does not have, so what the installer is made of is open (§10 question 2). Whatever it is:
+does not have, so what the installer is made of is open (§11 question 2). Whatever it is:
 
 - **A live medium** built by `cargo xtask`, booting on both architectures.
 - **Layouts:** UFS first, then ZFS once M-Z allows, then encrypted (`geom_eli`, not yet written).
@@ -148,7 +149,39 @@ Each was checked against the code on 2026-12-08. Their rows are in
 **Exit (proposed):** each behaves as FreeBSD 15.1 does, shown by its kyua cases, and the
 performance components it touches still pass.
 
-## 8. Order
+## 8. The packaged base system (`pkgbase`)
+
+From FreeBSD 16.0 the base system comes as packages, and its installer installs it no other way.
+15.x is the last release series with the old distribution sets, supported until December 2029
+([FreeBSD Foundation](https://freebsdfoundation.org/blog/pkgbase-a-new-way-to-install-update-and-manage-freebsd/),
+read 2026-12-08). The post expects `freebsd-update` to remain, driving `pkg`, and lists custom
+kernels with a prebuilt userland among the work not finished.
+
+15.1 already has the packages: its `FreeBSD-base` repository is defined and disabled, and holds
+`FreeBSD-kernel-generic` and `FreeBSD-bootloader` among some 500 packages (seen 2026-12-08).
+
+**The hazard.** AbyssBSD is FreeBSD's base with our kernel in place of FreeBSD's. On a packaged
+install the kernel is a package's file, so an ordinary `pkg upgrade` would put FreeBSD's kernel at
+`/boot/kernel/kernel`, where our loader reads it. The v1.0 install is not packaged, so `pkg` leaves
+it alone.
+
+Release 2 needs:
+
+- **Our kernel and loader as packages**, from a repository of our own, standing where FreeBSD's
+  two stand, so that upgrading the base never replaces them.
+- **The installer (§5) installs the base from packages.** FreeBSD's `bsdinstall` has a `pkgbase`
+  step already.
+- **Images and tests built from packages.** `cargo xtask` makes every root from `base.txz` today
+  (`fetch-base`).
+- **Upgrading the base on a running AbyssBSD** works and is tested: `pkg` replacing the C library,
+  the runtime and files with system flags.
+- **`freebsd-update` checked.** What it does to an AbyssBSD install, packaged or not, has not been
+  tried. This one concerns v1.0 installs too.
+
+**Exit (proposed):** an install from packages, a base upgrade by `pkg`, and a reboot into
+AbyssBSD's kernel, in QEMU on both architectures.
+
+## 9. Order
 
 ```
 v1.0 ─┬─► M-G (rest) ──────────┬─► desktop profile ─► installer: UFS ──► ZFS ──► encrypted ─┐
@@ -163,13 +196,13 @@ v1.0 ─┬─► M-G (rest) ──────────┬─► desktop pro
 The installer's UFS layout needs only the desktop profile, so it need not wait for M-Z. Sound does
 not wait for graphics until A4's digital outputs.
 
-## 9. Hardware it depends on
+## 10. Hardware it depends on
 
 - **Orange Pi 6 Plus:** M-G.4's and M-G.5's exits, sound's A6, and the last stage of kernel dumps. It is lent to another project.
 - **Z690-A:** M-G.6's second card, and sound's A4. It is also the build server, so running AbyssBSD on it stops CI.
 - **Banana Pi BPI-SM10:** RV64's board, not yet arrived.
 
-## 10. Open questions
+## 11. Open questions
 
 For the owner.
 
@@ -184,3 +217,7 @@ For the owner.
    ([ADR-0032](adr/0032-v1-scope-and-performance.md)): suspend and resume, CPU idle states, Wi-Fi,
    a battery driver. **Proposed:** none of them in Release 2; say so in its hardware list.
 5. **Does Scoria's work start during Release 2?** M-D.1 needs no graphics.
+6. **Which FreeBSD does Release 2 target?** [ADR-0004](adr/0004-abi-target.md) holds the ABI at 15.x
+   until 16.0-RELEASE. If 16.0 comes first, Release 2 moves to it, its packages and its tests.
+   **Proposed:** be able to install and upgrade both, and gate on whichever is released when §5
+   starts.
