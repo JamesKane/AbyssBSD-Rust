@@ -1,7 +1,7 @@
 # Release 2
 
 - Status: **Scope ruled** ([ADR-0033](adr/0033-release-2-scope.md), 2026-12-08). Order, exits and the
-  open questions in §9 are proposals
+  open questions in §10 are proposals
 - Date: 2026-12-08
 - Follows: v1.0 ([PHASE11.md](PHASE11.md))
 
@@ -15,6 +15,7 @@ architecture:
 4. **Sound** ([AUDIO.md](AUDIO.md), all its stages).
 5. **An installer.**
 6. **RV64** (ROADMAP Phase 12).
+7. **Six behaviors that differ from FreeBSD's** today (§7).
 
 Scoria, the desktop written in this workspace (M-D, [ADR-0026](adr/0026-desktop-scoria.md)), is not
 part of Release 2. Its design stands.
@@ -56,7 +57,7 @@ this repository and installed for a new user. It is a profile, not new programs.
 
 | DESKTOP.md's piece | Package | Version in 15.1's amd64 repository, 2026-12-08 |
 |---|---|---|
-| Compositor, `scoriad` | `sway` (or `niri`, §9 question 1) | 1.12 (`niri` 26.04) |
+| Compositor, `scoriad` | `sway` (or `niri`, §10 question 1) | 1.12 (`niri` 26.04) |
 | Bar | `waybar` | 0.15.0 |
 | Launcher | `fuzzel` | 1.15.0 |
 | Notifications | `mako` or `swaync` | 1.11.0, 0.12.6 |
@@ -67,7 +68,7 @@ this repository and installed for a new user. It is a profile, not new programs.
 | Clipboard history | `wl-clipboard`, `cliphist` | present |
 | Games | `gamescope` | 3.13.8 |
 | Seat access | `seatd` | 0.9.3 |
-| Login | `ly` or `sddm` (§9 question 3) | 1.4.1, 0.21.0 |
+| Login | `ly` or `sddm` (§10 question 3) | 1.4.1, 0.21.0 |
 
 The arm64 and riscv64 repositories have not been checked.
 
@@ -109,7 +110,7 @@ v1.0 ships a guide of commands ([INSTALL.md](INSTALL.md)). Release 2 replaces th
 installer on a medium that boots the machine to be installed.
 
 [INSTALLER.md](INSTALLER.md) designs a graphical installer as Scoria components, which Release 2
-does not have, so what the installer is made of is open (§9 question 2). Whatever it is:
+does not have, so what the installer is made of is open (§10 question 2). Whatever it is:
 
 - **A live medium** built by `cargo xtask`, booting on both architectures.
 - **Layouts:** UFS first, then ZFS once M-Z allows, then encrypted (`geom_eli`, not yet written).
@@ -128,7 +129,24 @@ the Banana Pi BPI-SM10 ([ADR-0017](adr/0017-rv64-reference-board-bpi-sm10.md)) i
 firmware works, and a performance rule for a board FreeBSD does not run on. It depends on none of
 §1 to §5. Release 2 proposes no graphics or desktop for RV64.
 
-## 7. Order
+## 7. Behaviors that differ today
+
+Each was checked against the code on 2026-12-08. Their rows are in
+[compat-deviations.md](compat-deviations.md), and each row goes when its item is done.
+
+| Behavior today | Release 2 | Notes |
+|---|---|---|
+| A jail cannot have its own `ip4.addr` or `ip6.addr` (`jail_set` says unknown parameter). It needs VNET, or shares the host's addresses | Jail addresses, with FreeBSD's rules for what a jail may bind, connect from and see | Touches every address use in `sys/inet`, so the network gate is rerun |
+| `nice` values are stored but do not affect scheduling (`rtprio` and `idprio` do) | `setpriority` weighs in the time-sharing scheduler | The scheduler already has a penalty term in its priority; nothing feeds it a process's nice value. Rerun the scheduler benchmarks |
+| The socket buffer, shared mutex, pipe and swap limits are kept but not enforced | `RLIMIT_SBSIZE`, `RLIMIT_UMTXP`, `RLIMIT_PIPEBUF` and `RLIMIT_SWAP` | Needs per-user accounting. The swap limit also needs swap reservation ([SWAP.md](SWAP.md)) |
+| POSIX and System V shared memory is never swapped out | Both can be paged to swap | The kernel reaches those pages directly today, which has to change first |
+| A panic prints its report and reboots; no dump is saved | Kernel text dumps, as designed and accepted: [DUMP.md](DUMP.md), [ADR-0030](adr/0030-kernel-text-dumps.md), `dumpon` and `savecore` working | NVMe only. A text dump, not a memory image. DUMP.md's last stage uses the Orange Pi |
+| No hardware breakpoints or watchpoints for debuggers | `PT_GETDBREGS` and `PT_SETDBREGS`, with the debug registers switched between threads | amd64, arm64, and RV64 |
+
+**Exit (proposed):** each behaves as FreeBSD 15.1 does, shown by its kyua cases, and the
+performance components it touches still pass.
+
+## 8. Order
 
 ```
 v1.0 ─┬─► M-G (rest) ──────────┬─► desktop profile ─► installer: UFS ──► ZFS ──► encrypted ─┐
@@ -138,16 +156,18 @@ v1.0 ─┬─► M-G (rest) ──────────┬─► desktop pro
       └─► RV64 (P12) ───────────────────────────────────────────────────────────────────────┘
 ```
 
+§7's items stand alone and can go in any order.
+
 The installer's UFS layout needs only the desktop profile, so it need not wait for M-Z. Sound does
 not wait for graphics until A4's digital outputs.
 
-## 8. Hardware it depends on
+## 9. Hardware it depends on
 
-- **Orange Pi 6 Plus:** M-G.4's and M-G.5's exits, and sound's A6. It is lent to another project.
+- **Orange Pi 6 Plus:** M-G.4's and M-G.5's exits, sound's A6, and the last stage of kernel dumps. It is lent to another project.
 - **Z690-A:** M-G.6's second card, and sound's A4. It is also the build server, so running AbyssBSD on it stops CI.
 - **Banana Pi BPI-SM10:** RV64's board, not yet arrived.
 
-## 9. Open questions
+## 10. Open questions
 
 For the owner.
 
