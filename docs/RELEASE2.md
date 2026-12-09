@@ -1,7 +1,7 @@
 # Release 2
 
 - Status: **Scope ruled** ([ADR-0033](adr/0033-release-2-scope.md), 2026-12-08), and §13's decisions.
-  Order, exits and §10's split are proposals
+  Order and exits are proposals
 - Date: 2026-12-08
 - Follows: v1.0 ([PHASE11.md](PHASE11.md))
 
@@ -202,8 +202,8 @@ against FreeBSD's `devinfo`. Correctness only, no performance gate (Tier 2,
 
 ## 10. Missing features
 
-None of these exists today (checked 2026-12-08). Which release each is in is **proposed**; sound and
-kernel dumps were already ruled in.
+None of these exists today (checked 2026-12-08). The split between releases is the owner's
+(2026-12-08).
 
 ### In Release 2
 
@@ -214,7 +214,7 @@ kernel dumps were already ruled in.
 | **Bridge spanning tree** | Small, and `bridge` is there | |
 | **GELI** | The installer's encrypted layout (§5) needs it | Before that layout; the loader must unlock it too |
 | **FUSE** (`fusefs`) | Some desktop software and removable-media file systems use it | |
-| Sound (§4) and kernel dumps (§7) | Ruled in already | |
+| Sound (§4) and kernel dumps (§7) | In their own sections | |
 
 ### After Release 2
 
@@ -272,5 +272,4 @@ The owner, 2026-12-08.
 6. **FreeBSD:** be able to install and upgrade 15.x and 16.0, and gate on whichever is released when
    §5 starts. ([ADR-0004](adr/0004-abi-target.md) holds the ABI at 15.x until 16.0-RELEASE.)
 7. **The three machines (§9):** best effort on all.
-
-**Still open:** which of §10's missing features are in Release 2.
+8. **Missing features:** §10's split.

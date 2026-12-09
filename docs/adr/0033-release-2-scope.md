@@ -29,8 +29,8 @@ Release 2 is:
   packages that a base upgrade does not replace, and installs and images made from packages;
 - **three more machines**: the Radxa Dragon Q8B, the Mac Pro (Late 2013, parked until then), and
   a Dell OptiPlex 3060 Micro;
-- **some of the features missing today**. Which ones is not yet decided; RELEASE2.md §10 proposes
-  `pf` with NAT, `vlan`, `lagg`, `gif`, `wg`, bridge spanning tree, GELI and FUSE.
+- **some of the features missing today**: `pf` with NAT, `vlan`, `lagg`, `gif`, `wg`, bridge
+  spanning tree, GELI and FUSE. RELEASE2.md §10 lists what comes later.
 
 The desktop is Sway with `ly` for login. CPU idle states and a battery driver are not in Release 2.
 The three machines are best effort. FreeBSD 15.x and 16.0 are both installed and upgraded, and the
