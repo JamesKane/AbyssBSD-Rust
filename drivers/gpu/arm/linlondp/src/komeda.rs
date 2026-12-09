@@ -391,6 +391,22 @@ impl Driver for Komeda {
         match drm::register(self.card.clone()) {
             Ok(n) => {
                 crate::dri::publish(cx.sleepable(), n.unit(), false, "platform:komeda", true);
+                // What drm-kmod sends when a monitor comes or goes
+                // (`drm_sysfs_connector_hotplug_event`): libudev-devd turns it
+                // into the "change" event wlroots takes as a hot-plug. The
+                // transmitter calls this from its interrupt thread.
+                let (card, node_unit) = (self.card.clone(), n.unit());
+                sky1_dp::outputs::on_hotplug(
+                    self.unit,
+                    Arc::new(move || {
+                        let id = drm::DrmDriver::kms(&*card)
+                            .and_then(|k| k.connector_ids().first().copied());
+                        if let Some(id) = id {
+                            let data = alloc::format!("cdev=dri/card{node_unit} connector={id}");
+                            bus::manager().notify("DRM", "CONNECTOR", "HOTPLUG", Some(&data));
+                        }
+                    }),
+                );
                 *self.node.lock() = Some(n);
             }
             Err(_) => return Err(AttachError::Device("registering the card")),

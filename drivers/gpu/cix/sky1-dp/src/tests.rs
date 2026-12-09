@@ -105,3 +105,41 @@ fn outputs_pass_between_drivers_by_unit() {
     outputs::withdraw(77);
     assert!(outputs::lookup(77).is_none());
 }
+
+#[test]
+fn a_hotplug_reaches_the_card_of_its_unit_only() {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    let (a, b) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+    let (ac, bc) = (a.clone(), b.clone());
+    outputs::on_hotplug(
+        88,
+        Arc::new(move || {
+            ac.fetch_add(1, Ordering::Relaxed);
+        }),
+    );
+    outputs::on_hotplug(
+        89,
+        Arc::new(move || {
+            bc.fetch_add(1, Ordering::Relaxed);
+        }),
+    );
+    outputs::hotplug(88);
+    outputs::hotplug(88);
+    outputs::hotplug(90); // no card there: nothing happens
+    assert_eq!((a.load(Ordering::Relaxed), b.load(Ordering::Relaxed)), (2, 0));
+    // A card that attaches again replaces its earlier listener.
+    let ac = a.clone();
+    outputs::on_hotplug(
+        88,
+        Arc::new(move || {
+            ac.fetch_add(10, Ordering::Relaxed);
+        }),
+    );
+    outputs::hotplug(88);
+    assert_eq!(a.load(Ordering::Relaxed), 12);
+    // Withdrawing the output withdraws the listener.
+    outputs::withdraw(88);
+    outputs::hotplug(88);
+    assert_eq!(a.load(Ordering::Relaxed), 12);
+    outputs::withdraw(89);
+}

@@ -14,8 +14,8 @@
 //!
 //! Not built: the unit-2 eDP PHY and panel (declined), the video
 //! adapter's second pipeline and YCbCr output, multi-stream, audio, panel
-//! self refresh, and the hot-plug uevent that tells a compositor to look
-//! again (a compositor that polls connectors sees the change).
+//! self refresh. The hot-plug notification that tells a compositor to look
+//! again goes through [`outputs::hotplug`] to the display card.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -433,7 +433,8 @@ fn filter(d: &SkyDp, _: usize, _: &IrqCx) -> Filter {
 /// level is read again here: events bounce.
 fn work(d: &SkyDp, _: usize, s: &Sleepable) {
     let l = &d.link;
-    if d.hpd.swap(false, Ordering::AcqRel) {
+    let changed = d.hpd.swap(false, Ordering::AcqRel);
+    if changed {
         // After any commit under way, and the line's level is read only
         // then: it may drop and rise again while a link is brought up.
         let channel = l.channel.lock(s);
@@ -450,6 +451,11 @@ fn work(d: &SkyDp, _: usize, s: &Sleepable) {
     // A short pulse wants the link checked; retraining on loss is not
     // built, so the pulse only has the sink read again when it is idle.
     let _ = d.attention.swap(false, Ordering::AcqRel);
+    // The channel is let go: the card sends its notification, and a
+    // compositor that answers asks the connector what it sees.
+    if changed {
+        outputs::hotplug(d.unit);
+    }
 }
 
 impl Driver for SkyDp {

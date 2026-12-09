@@ -27,6 +27,33 @@ impl core::fmt::Debug for Output {
 
 static OUTPUTS: SpinLock<Vec<(u32, Output)>> = SpinLock::new(Vec::new());
 
+/// What the display card runs when its transmitter sees a monitor come or go.
+pub type Hotplug = Arc<dyn Fn() + Send + Sync>;
+
+static LISTENERS: SpinLock<Vec<(u32, Hotplug)>> = SpinLock::new(Vec::new());
+
+/// The display card of transmitter `unit` asks to be told of plugs and unplugs
+/// (it sends the notification userland compositors wait for, which a
+/// transmitter has no way to address: the card owns the node and connector).
+pub fn on_hotplug(unit: u32, f: Hotplug) {
+    let mut v = LISTENERS.lock();
+    v.retain(|e| e.0 != unit);
+    v.push((unit, f));
+}
+
+/// Tells the card of transmitter `unit` that a monitor came or went. Called
+/// with none of the transmitter's locks held.
+pub fn hotplug(unit: u32) {
+    let f = LISTENERS
+        .lock()
+        .iter()
+        .find(|e| e.0 == unit)
+        .map(|e| e.1.clone());
+    if let Some(f) = f {
+        f();
+    }
+}
+
 /// Publishes the output of transmitter `unit`.
 pub fn publish(unit: u32, o: Output) {
     let mut v = OUTPUTS.lock();
@@ -37,6 +64,7 @@ pub fn publish(unit: u32, o: Output) {
 /// Withdraws it.
 pub fn withdraw(unit: u32) {
     OUTPUTS.lock().retain(|e| e.0 != unit);
+    LISTENERS.lock().retain(|e| e.0 != unit);
 }
 
 /// The output of transmitter `unit`, if its driver has published it.
