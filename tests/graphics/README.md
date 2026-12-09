@@ -34,6 +34,23 @@ cargo xtask graphics --arch x86_64 --disk disk-board.img --key devvm_key [--inst
 display with what `grim` read: two dumps a second apart must differ somewhere, and outside the
 rectangle that moved the display must show what was drawn.
 
+### igt
+
+```
+cargo xtask graphics --arch x86_64 --disk disk-board.img --key devvm_key --igt [--install]
+```
+
+Boots with `virtio-gpu` as the only card and runs the driver-independent programs of
+`igt-gpu-tools` from the 15.1 packages (`igt/run.sh`). `drm-kmod` has no `virtio-gpu` driver, so
+there is no FreeBSD result to compare case by case (docs/GRAPHICS.md §11): the run passes if every
+failure is in `igt/known-failures.txt`, each a Linux behaviour FreeBSD does not have, and every
+listed case still fails. `igt` insists on a `debugfs`; an empty `tmpfs` at `/debug` stands in, and
+nothing that passes reads it.
+
+2026-12-08, x86_64: 91 passed, 250 skipped, 3 known failures. The skips are tests for Intel
+hardware and Intel tilings, and those that need Linux's `sw_sync` (all of `syncobj_wait` and
+`syncobj_timeline`).
+
 Boots the image in QEMU (a snapshot, unless `--install`, which also installs the packages),
 starts Sway, takes the capture with `grim`, and checks the logs: the pixman renderer, a successful
 modeset commit, and glmark2 on llvmpipe. The capture, `sway.log` and `glmark2.txt` go to `--out`

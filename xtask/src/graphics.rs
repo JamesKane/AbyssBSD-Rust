@@ -12,6 +12,10 @@
 //! With `--virtio-gpu` the card is `vtgpu`'s, a second display. `grim` reads
 //! the compositor's own buffer, so the run also asks QEMU what that display
 //! shows, and compares the two: only that says the pixels reached it.
+//!
+//! With `--igt` the run is instead igt-gpu-tools' driver-independent tests on
+//! `virtio-gpu`, alone (no VGA), and passes if every failure is one listed in
+//! `tests/graphics/igt/known-failures.txt` and every listed one still fails.
 
 use std::fs;
 use std::net::TcpListener;
@@ -29,6 +33,75 @@ const PACKAGES: &str = "sway foot fastfetch glmark2 grim seatd mesa-dri mesa-lib
 
 /// The guest's environment for Wayland clients, as `run-sway.sh` leaves it.
 const WAYLAND_ENV: &str = "XDG_RUNTIME_DIR=/var/run/xdg WAYLAND_DISPLAY=wayland-1";
+
+/// The cases of an igt run that are not as the list of known failures says:
+/// new failures, and listed ones that did not fail.
+fn igt_surprises(results: &str, known: &str) -> (Vec<String>, Vec<String>) {
+    let known: Vec<&str> = known
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    let failed: Vec<&str> = results
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter(|(_, r)| !matches!(*r, "SUCCESS" | "SKIP"))
+        .map(|(case, _)| case)
+        .collect();
+    let only = |a: &[&str], b: &[&str]| {
+        a.iter()
+            .filter(|c| !b.contains(c))
+            .map(|c| (*c).to_string())
+            .collect()
+    };
+    (only(&failed, &known), only(&known, &failed))
+}
+
+/// Runs the igt tests in the guest and judges them.
+fn igt(guest: &Guest, root: &Path, out: &Path, install: bool) -> Result<()> {
+    if install {
+        eprintln!("xtask: installing igt-gpu-tools");
+        util::run(
+            &mut guest
+                .ssh("env ASSUME_ALWAYS_YES=yes IGNORE_OSVERSION=yes pkg install -y igt-gpu-tools"),
+        )?;
+    }
+    guest.scp_to(&[&root.join("tests/graphics/igt/run.sh")])?;
+    eprintln!("xtask: running igt");
+    let results = guest
+        .out("sh /root/run.sh")
+        .ok_or("the igt run did not finish")?;
+    fs::write(out.join("igt-results.txt"), &results)?;
+    guest.scp_from("/root/igt-*.log", out)?;
+    let count = |r: &str| results.lines().filter(|l| l.ends_with(r)).count();
+    let (passed, skipped) = (count(" SUCCESS"), count(" SKIP"));
+    let known = fs::read_to_string(root.join("tests/graphics/igt/known-failures.txt"))?;
+    let (new, gone) = igt_surprises(&results, &known);
+    println!(
+        "igt: {passed} passed, {skipped} skipped, {} failed",
+        results.lines().count() - passed - skipped
+    );
+    for case in &new {
+        println!("FAIL: {case}");
+    }
+    for case in &gone {
+        println!("listed as failing, but did not: {case}");
+    }
+    if passed == 0 || !new.is_empty() || !gone.is_empty() {
+        return Err("the igt run is not as expected".into());
+    }
+    Ok(())
+}
+
+/// Asks the guest to power off and waits: a machine killed instead is a
+/// power cut, which costs an image that keeps its changes (`--install`) the
+/// files not yet on disk.
+fn power_off(guest: &Guest, mut machine: Machine, secs: u64) -> Result<()> {
+    let _ = guest.out("poweroff");
+    wait_for("the guest to power off", secs, || {
+        matches!(machine.0.try_wait(), Ok(Some(_)))
+    })
+}
 
 /// How what a display device shows compares with what was drawn.
 #[derive(Debug, PartialEq, Eq)]
@@ -164,7 +237,8 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
             .unwrap_or_else(|| "build/graphics".into()),
     );
     let install = args.take_flag("--install");
-    let virtio_gpu = args.take_flag("--virtio-gpu");
+    let run_igt = args.take_flag("--igt");
+    let virtio_gpu = args.take_flag("--virtio-gpu") || run_igt;
     // Under emulation (arm64 on an x86 host) everything takes far longer.
     let slow: u64 = if cfg!(target_arch = "x86_64") && arch == Arch::Aarch64 {
         6
@@ -189,6 +263,8 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         ..Vm::new(Vmm::Qemu, arch, PathBuf::from(&disk))
     };
     let mut vm = vm;
+    // The tests take the first card there is.
+    vm.no_vga = run_igt;
     if virtio_gpu {
         vm.devices
             .extend(["-device".into(), "virtio-gpu-pci,id=gpu0".into()]);
@@ -209,6 +285,13 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         key: PathBuf::from(&key),
     };
     wait_for("ssh", 300 * slow, || guest.out("true").is_some())?;
+    if run_igt {
+        let judged = igt(&guest, &root, &out, install);
+        power_off(&guest, machine, 120 * slow)?;
+        judged?;
+        println!("graphics: {arch}: PASS");
+        return Ok(());
+    }
     guest.scp_to(&[
         &root.join("tests/graphics/sway.conf"),
         &root.join("tests/graphics/run-sway.sh"),
@@ -303,15 +386,7 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         println!("{}", l.trim());
     }
     println!("capture: {}", shot.display());
-    // The guest writes what it holds and powers itself off: a machine killed
-    // instead is a power cut, which costs an image that keeps its changes
-    // (`--install`) the files not yet on disk.
-    let mut machine = machine;
-    let _ = guest.out("poweroff");
-    let off = wait_for("the guest to power off", 120 * slow, || {
-        matches!(machine.0.try_wait(), Ok(Some(_)))
-    });
-    drop(machine);
+    let off = power_off(&guest, machine, 120 * slow);
     let _ = fs::remove_file(&qmp);
     if failed {
         return Err("the graphics acceptance run failed".into());
@@ -332,6 +407,16 @@ mod tests {
             height: 1,
             rgb: pixels.iter().flat_map(|&p| [p; 3]).collect(),
         }
+    }
+
+    #[test]
+    fn a_new_failure_and_a_listed_pass_are_both_surprises() {
+        let results = "a SUCCESS\nb/x FAIL\nc CRASH\nd SKIP\n";
+        let (new, gone) = super::igt_surprises(results, "# why\nc dies\nd fails\n");
+        assert_eq!(
+            (new, gone),
+            (vec!["b/x".to_string()], vec!["d".to_string()])
+        );
     }
 
     #[test]

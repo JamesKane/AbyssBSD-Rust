@@ -79,6 +79,12 @@ unsafe impl vm::object::PageOps for HeapPages {
     }
 }
 
+// Who the test says is calling: a process number, and whether it is the
+// superuser.
+std::thread_local! {
+    static CALLER: std::cell::Cell<(i32, bool)> = const { std::cell::Cell::new((1, true)) };
+}
+
 /// How many times a page was taken out of the caches.
 static UNCACHED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
@@ -168,6 +174,10 @@ fn setup() {
         let pages: &'static HeapPages = Box::leak(Box::default());
         crate::init(Env {
             user: arena,
+            caller: || {
+                let (pid, superuser) = CALLER.get();
+                crate::Caller { pid, superuser }
+            },
             pages,
             log: |a| LOG.lock().unwrap().push(std::format!("{a}")),
             now_ns: || 5_000_000_000,
@@ -332,6 +342,14 @@ fn open(c: &Arc<crate::Card>) -> Arc<crate::Open> {
     c.open_file().unwrap()
 }
 
+/// [`open`] by a process that is not the superuser's.
+fn open_by_user(c: &Arc<crate::Card>) -> Arc<crate::Open> {
+    CALLER.set((2, false));
+    let f = open(c);
+    CALLER.set((1, true));
+    f
+}
+
 fn call(f: &Arc<crate::Open>, req: u32, arg: &mut [u8]) -> Result<usize, Errno> {
     f.ioctl_file(&s(), req, arg, 3)
 }
@@ -395,13 +413,52 @@ fn the_first_open_is_master_and_masters_hand_over() {
     let c = card(false, false);
     let a = open(&c);
     let b = open(&c);
-    assert_eq!(call(&b, DRM_IOCTL_SET_MASTER, &mut []), Err(Errno::EINVAL));
+    assert_eq!(call(&b, DRM_IOCTL_SET_MASTER, &mut []), Err(Errno::EBUSY));
     assert_eq!(call(&b, DRM_IOCTL_DROP_MASTER, &mut []), Err(Errno::EINVAL));
     assert_eq!(call(&a, DRM_IOCTL_DROP_MASTER, &mut []), Ok(0));
     assert_eq!(call(&b, DRM_IOCTL_SET_MASTER, &mut []), Ok(0));
     drop(b);
     // Closing the master leaves none; the next to ask gets it.
     assert_eq!(call(&a, DRM_IOCTL_SET_MASTER, &mut []), Ok(0));
+    c.unregister(&s());
+}
+
+#[test]
+fn mastership_is_the_superusers_or_the_one_process_that_had_it() {
+    let c = card(false, false);
+    CALLER.set((7, false));
+    // The first to open is master, whoever it is, and keeps that say.
+    let a = open(&c);
+    let b = open(&c);
+    assert_eq!(call(&a, DRM_IOCTL_DROP_MASTER, &mut []), Ok(0));
+    assert_eq!(call(&a, DRM_IOCTL_SET_MASTER, &mut []), Ok(0));
+    assert_eq!(call(&b, DRM_IOCTL_SET_MASTER, &mut []), Err(Errno::EACCES));
+    // Another process with the same file has no say.
+    CALLER.set((8, false));
+    assert_eq!(call(&a, DRM_IOCTL_DROP_MASTER, &mut []), Err(Errno::EACCES));
+    CALLER.set((8, true));
+    assert_eq!(call(&a, DRM_IOCTL_DROP_MASTER, &mut []), Ok(0));
+    CALLER.set((1, true));
+    c.unregister(&s());
+}
+
+#[test]
+fn a_new_master_does_not_vouch_for_the_old_ones_clients() {
+    let c = card(false, false);
+    let first = open(&c);
+    let client = open(&c);
+    let mut magic = [0u8; 4];
+    call(&client, DRM_IOCTL_GET_MAGIC, &mut magic).unwrap();
+    call(&first, DRM_IOCTL_DROP_MASTER, &mut []).unwrap();
+    let second = open(&c);
+    assert_eq!(
+        call(&second, DRM_IOCTL_AUTH_MAGIC, &mut magic),
+        Err(Errno::EINVAL)
+    );
+    call(&second, DRM_IOCTL_DROP_MASTER, &mut []).unwrap();
+    call(&first, DRM_IOCTL_SET_MASTER, &mut []).unwrap();
+    assert_eq!(call(&first, DRM_IOCTL_AUTH_MAGIC, &mut magic), Ok(0));
+    assert!(client.is_authenticated());
     c.unregister(&s());
 }
 
@@ -445,10 +502,11 @@ fn client_caps_need_kms_and_atomic_turns_on_planes() {
         set(DRM_CLIENT_CAP_WRITEBACK_CONNECTORS, 1),
         Err(Errno::EINVAL)
     );
-    assert_eq!(set(DRM_CLIENT_CAP_ATOMIC, 2), Err(Errno::EINVAL));
+    assert_eq!(set(DRM_CLIENT_CAP_ATOMIC, 3), Err(Errno::EINVAL));
+    assert_eq!(set(DRM_CLIENT_CAP_ATOMIC, 2), Ok(0));
     assert_eq!(set(DRM_CLIENT_CAP_ATOMIC, 1), Ok(0));
     assert_eq!(set(DRM_CLIENT_CAP_WRITEBACK_CONNECTORS, 1), Ok(0));
-    assert_eq!(set(DRM_CLIENT_CAP_ATOMIC, 0), Err(Errno::EINVAL));
+    assert_eq!(set(DRM_CLIENT_CAP_ATOMIC, 0), Ok(0));
     assert_eq!(set(0x99, 1), Err(Errno::EINVAL));
     c.unregister(&s());
 }
@@ -549,9 +607,9 @@ fn dumb_validation() {
     assert_eq!(mk(0, 10, 32), Err(Errno::EINVAL));
     assert_eq!(mk(10, 0, 32), Err(Errno::EINVAL));
     assert_eq!(mk(10, 10, 0), Err(Errno::EINVAL));
-    assert_eq!(mk(16385, 10, 32), Err(Errno::EINVAL));
-    assert_eq!(mk(10, 10, 65), Err(Errno::EINVAL));
-    // 16384 x 16384 x 4 bytes is 1 GiB + a bit over the limit's pitch.
+    // A very wide buffer is fine; the limit is on the bytes.
+    assert_eq!(mk(1 << 18, 1, 32), Ok(0));
+    // 16384 x 16384 x 8 bytes is over the limit of 1 GiB.
     assert_eq!(mk(16384, 16384, 64), Err(Errno::EINVAL));
     assert_eq!(mk(16, 16, 8), Ok(0));
     c.unregister(&s());
@@ -915,8 +973,8 @@ fn the_connector_reports_its_mode() {
     assert_eq!(probe.connector_type, DRM_MODE_CONNECTOR_EDP);
     assert_eq!(probe.connector_type_id, 1);
     assert_eq!((probe.mm_width, probe.mm_height), (344, 194));
-    // Standard properties: DPMS, EDID, CRTC_ID.
-    assert_eq!(probe.count_props, 3);
+    // DPMS and EDID; CRTC_ID is for atomic clients.
+    assert_eq!(probe.count_props, 2);
 
     let full = ctl(
         &f,
@@ -1040,7 +1098,7 @@ fn plane_properties_and_in_formats() {
     let c = card(true, true);
     let f = open(&c);
     let set = DrmSetClientCap {
-        capability: DRM_CLIENT_CAP_UNIVERSAL_PLANES,
+        capability: DRM_CLIENT_CAP_ATOMIC,
         value: 1,
     };
     ctl(&f, DRM_IOCTL_SET_CLIENT_CAP, &set).unwrap();
@@ -1185,7 +1243,7 @@ fn framebuffers() {
     let mut id = good.fb_id.to_ne_bytes().to_vec();
     assert_eq!(
         call(&other, DRM_IOCTL_MODE_RMFB, &mut id),
-        Err(Errno::EINVAL)
+        Err(Errno::ENOENT)
     );
     assert_eq!(call(&f, DRM_IOCTL_MODE_RMFB, &mut id), Ok(0));
     assert_eq!(call(&f, DRM_IOCTL_MODE_RMFB, &mut id), Err(Errno::ENOENT));
@@ -1196,6 +1254,67 @@ fn framebuffers() {
     assert!(k.fb(kms_check::ObjId(g.fb_id)).is_some());
     drop(f);
     assert!(k.fb(kms_check::ObjId(g.fb_id)).is_none());
+    c.unregister(&s());
+}
+
+#[test]
+fn a_framebuffer_is_made_the_old_way_and_read_back() {
+    let c = card(true, true);
+    let f = open(&c);
+    let mut d = create_dumb_arg(64, 128, 32);
+    call(&f, DRM_IOCTL_MODE_CREATE_DUMB, &mut d).unwrap();
+    let handle = u32_of(&d, 16);
+    let old = DrmModeFbCmd {
+        width: 128,
+        height: 64,
+        pitch: 512,
+        bpp: 32,
+        depth: 24,
+        handle,
+        ..Default::default()
+    };
+    let made = ctl(&f, DRM_IOCTL_MODE_ADDFB, &old).unwrap();
+    let bad = DrmModeFbCmd { depth: 8, ..old };
+    assert_eq!(
+        ctl(&f, DRM_IOCTL_MODE_ADDFB, &bad).err(),
+        Some(Errno::EINVAL)
+    );
+    let got = ctl(&f, DRM_IOCTL_MODE_GETFB, &made).unwrap();
+    assert_eq!((got.bpp, got.depth, got.pitch), (32, 24, 512));
+    assert_ne!(got.handle, 0);
+    let two = DrmModeFbCmd2 {
+        fb_id: made.fb_id,
+        ..Default::default()
+    };
+    let got = ctl(&f, DRM_IOCTL_MODE_GETFB2, &two).unwrap();
+    assert_eq!(got.pixel_format, format::XRGB8888.0);
+    assert_ne!(got.handles[0], 0);
+    // Neither master nor superuser: told of it, not given the buffer.
+    let other = open(&c);
+    CALLER.set((9, false));
+    let got = ctl(&other, DRM_IOCTL_MODE_GETFB, &made).unwrap();
+    assert_eq!((got.width, got.handle), (128, 0));
+    CALLER.set((1, true));
+    // A layout no plane shows, and a layout for a plane that is not there.
+    let mut a = DrmModeFbCmd2 {
+        width: 128,
+        height: 64,
+        pixel_format: format::XRGB8888.0,
+        flags: DRM_MODE_FB_MODIFIERS,
+        ..Default::default()
+    };
+    a.handles[0] = handle;
+    a.pitches[0] = 512;
+    a.modifier[0] = u64::MAX;
+    assert_eq!(
+        ctl(&f, DRM_IOCTL_MODE_ADDFB2, &a).err(),
+        Some(Errno::EINVAL)
+    );
+    a.modifier = [0, 1, 0, 0];
+    assert_eq!(
+        ctl(&f, DRM_IOCTL_MODE_ADDFB2, &a).err(),
+        Some(Errno::EINVAL)
+    );
     c.unregister(&s());
 }
 
@@ -1223,7 +1342,7 @@ fn blobs_belong_to_their_file() {
     let kill = DrmModeDestroyBlob { blob_id: b.blob_id };
     assert_eq!(
         ctl(&other, DRM_IOCTL_MODE_DESTROYPROPBLOB, &kill).err(),
-        Some(Errno::EINVAL)
+        Some(Errno::EPERM)
     );
     ctl(&f, DRM_IOCTL_MODE_DESTROYPROPBLOB, &kill).unwrap();
     assert_eq!(
@@ -1265,7 +1384,7 @@ struct Ids {
 /// Turns on universal planes and returns the display's objects.
 fn ids(f: &Arc<crate::Open>) -> Ids {
     let set = DrmSetClientCap {
-        capability: DRM_CLIENT_CAP_UNIVERSAL_PLANES,
+        capability: DRM_CLIENT_CAP_ATOMIC,
         value: 1,
     };
     ctl(f, DRM_IOCTL_SET_CLIENT_CAP, &set).unwrap();
@@ -1582,6 +1701,11 @@ fn atomic_commits_complete_at_the_frame_with_their_event() {
     let modeset = DRM_MODE_ATOMIC_ALLOW_MODESET;
 
     // Atomic is a client capability.
+    let off = DrmSetClientCap {
+        capability: DRM_CLIENT_CAP_ATOMIC,
+        value: 0,
+    };
+    ctl(&f, DRM_IOCTL_SET_CLIENT_CAP, &off).unwrap();
     assert_eq!(atomic(&f, modeset, 0, &changes).err(), Some(Errno::EINVAL));
     let on = DrmSetClientCap {
         capability: DRM_CLIENT_CAP_ATOMIC,
@@ -1844,7 +1968,7 @@ fn immutable_and_unknown_properties_are_refused() {
     // A property of another object.
     let active = pid(&f, i.crtc, DRM_MODE_OBJECT_CRTC, "ACTIVE");
     assert_eq!(set(i.primary, p, active, 1).err(), Some(Errno::EINVAL));
-    assert_eq!(set(i.primary, p, 9999, 1).err(), Some(Errno::ENOENT));
+    assert_eq!(set(i.primary, p, 9999, 1).err(), Some(Errno::EINVAL));
     // A driver property takes only its range.
     let zpos = pid(&f, i.primary, p, "zpos");
     assert_eq!(set(i.primary, p, zpos, 9).err(), Some(Errno::EINVAL));
@@ -2175,7 +2299,7 @@ fn a_write_combined_buffer_is_mapped_write_combined_and_its_pages_are_uncached_w
 fn the_master_vouches_for_a_file_by_its_magic() {
     let c = card(false, true);
     let master = open(&c);
-    let guest = open(&c);
+    let guest = open_by_user(&c);
     assert!(master.is_authenticated(), "the master needs no vouching");
     assert!(!guest.is_authenticated());
 
@@ -2454,7 +2578,7 @@ fn vouch(m: &Arc<crate::Open>, g: &Arc<crate::Open>) {
 fn sharing_buffers_needs_the_masters_say_so() {
     let c = card(true, true);
     let master = open(&c);
-    let guest = open(&c);
+    let guest = open_by_user(&c);
     let handle = dumb(&guest, 16, 16);
     // A file nobody vouched for cannot export or import.
     assert_eq!(
@@ -2964,7 +3088,7 @@ fn a_synchronisation_object_exports_a_sync_file_and_takes_one_back() {
     assert!(f.syncobjs.lock().get(empty).unwrap().fence().is_some());
     // A descriptor that is not one.
     j[8..12].copy_from_slice(&999i32.to_le_bytes());
-    assert_eq!(call(&f, req(0xc2, 24), &mut j), Err(Errno::EBADF));
+    assert_eq!(call(&f, req(0xc2, 24), &mut j), Err(Errno::EINVAL));
 }
 
 #[test]
@@ -3212,7 +3336,7 @@ fn a_synchronisation_object_is_shared_through_a_descriptor() {
     e[4..8].copy_from_slice(&2u32.to_le_bytes());
     assert_eq!(call(&f, sreq(0xc1, 24), &mut e), Err(Errno::EINVAL));
     i[8..12].copy_from_slice(&999i32.to_le_bytes());
-    assert_eq!(call(&g, sreq(0xc2, 24), &mut i), Err(Errno::EBADF));
+    assert_eq!(call(&g, sreq(0xc2, 24), &mut i), Err(Errno::EINVAL));
 }
 
 #[test]

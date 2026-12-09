@@ -67,6 +67,14 @@ pub trait Ticker: Send + Sync {
     fn cancel(&self);
 }
 
+/// Who made a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caller {
+    pub pid: i32,
+    /// Whether it holds the driver privilege (`PRIV_DRIVER`).
+    pub superuser: bool,
+}
+
 /// What the kernel gives the core, once.
 #[allow(
     missing_debug_implementations,
@@ -74,6 +82,8 @@ pub trait Ticker: Send + Sync {
 )]
 pub struct Env {
     pub user: &'static dyn UserMemory,
+    /// The calling process.
+    pub caller: fn() -> Caller,
     /// Where buffer pages come from.
     pub pages: &'static dyn PageOps,
     /// Where the core says what it refused (`kprintln!`).

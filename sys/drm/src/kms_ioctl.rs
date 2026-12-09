@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use abi::drm::*;
 use abi::errno::Errno;
-use drm_fourcc::{FbError, FbRequest, Fourcc, MOD_LINEAR, Modifier, check_fb};
+use drm_fourcc::{FbError, FbRequest, Fourcc, MOD_LINEAR, Modifier, check_fb, format};
 use kms_check::{Mode, ObjId};
 use sched::Sleepable;
 
@@ -62,11 +62,20 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// An object's `(property ids, values)`.
-fn obj_props(k: &Kms, obj: ObjId, ids: &[PropId]) -> (Vec<u32>, Vec<u64>) {
+/// An object's `(property ids, values)`, as file `f` sees them: a client
+/// that has not asked for atomic commits is not told of the properties
+/// only they use.
+fn obj_props(f: &Open, k: &Kms, obj: ObjId, ids: &[PropId]) -> (Vec<u32>, Vec<u64>) {
+    let atomic = f.has_client_cap(client::ATOMIC);
     let mut p = Vec::with_capacity(ids.len());
     let mut v = Vec::with_capacity(ids.len());
     for id in ids {
+        if !atomic
+            && k.prop(*id)
+                .is_some_and(|d| d.flags() & DRM_MODE_PROP_ATOMIC != 0)
+        {
+            continue;
+        }
         p.push(id.0);
         v.push(k.value(obj, *id).unwrap_or(0));
     }
@@ -203,7 +212,7 @@ pub(crate) fn get_connector(f: &Open, a: &mut DrmModeGetConnector) -> Result<usi
     a.count_modes = count(modes.len());
 
     // The legacy call lists every property, as the atomic one does.
-    let (ids, vals) = obj_props(k, c.id, &c.props);
+    let (ids, vals) = obj_props(f, k, c.id, &c.props);
     put_list(a.props_ptr, a.count_props, ids.len(), &u32s(&ids))?;
     put_list(a.prop_values_ptr, a.count_props, ids.len(), &u64s(&vals))?;
     a.count_props = count(ids.len());
@@ -327,27 +336,8 @@ pub(crate) fn obj_get_properties(
 ) -> Result<usize, Errno> {
     let k = kms_of(f)?;
     let id = ObjId(a.obj_id);
-    let ids: &[PropId] = match a.obj_type {
-        DRM_MODE_OBJECT_CRTC => &k.crtcs[k.crtc_index(id).ok_or(Errno::ENOENT)?].props,
-        DRM_MODE_OBJECT_PLANE => &k.planes[k.plane_index(id).ok_or(Errno::ENOENT)?].props,
-        DRM_MODE_OBJECT_CONNECTOR => {
-            &k.connectors[k.connector_index(id).ok_or(Errno::ENOENT)?].props
-        }
-        DRM_MODE_OBJECT_ANY => {
-            if let Some(i) = k.crtc_index(id) {
-                &k.crtcs[i].props
-            } else if let Some(i) = k.plane_index(id) {
-                &k.planes[i].props
-            } else if let Some(i) = k.connector_index(id) {
-                &k.connectors[i].props
-            } else {
-                return Err(Errno::ENOENT);
-            }
-        }
-        DRM_MODE_OBJECT_ENCODER | DRM_MODE_OBJECT_FB | DRM_MODE_OBJECT_BLOB => &[],
-        _ => return Err(Errno::EINVAL),
-    };
-    let (p, v) = obj_props(k, id, ids);
+    let ids = k.object_props(id, a.obj_type)?.ok_or(Errno::EINVAL)?;
+    let (p, v) = obj_props(f, k, id, ids);
     put_list(a.props_ptr, a.count_props, p.len(), &u32s(&p))?;
     put_list(a.prop_values_ptr, a.count_props, p.len(), &u64s(&v))?;
     a.count_props = count(p.len());
@@ -370,6 +360,20 @@ pub(crate) fn add_fb2(f: &Open, a: &mut DrmModeFbCmd2) -> Result<usize, Errno> {
             .zip(a.handles)
             .any(|(x, h)| h != 0 && *x != m)
             || m == drm_fourcc::MOD_INVALID.0
+        {
+            return Err(Errno::EINVAL);
+        }
+        // Some plane shows the format laid out that way, and a plane of
+        // the buffer that is not there has no layout.
+        let known = k.planes.iter().any(|p| {
+            p.hw.formats().iter().any(|f| f.0 == a.pixel_format)
+                && p.hw.modifiers().contains(&Modifier(m))
+        });
+        if !known
+            || a.modifier
+                .iter()
+                .zip(a.handles)
+                .any(|(x, h)| h == 0 && *x != 0)
         {
             return Err(Errno::EINVAL);
         }
@@ -424,6 +428,88 @@ pub(crate) fn add_fb2(f: &Open, a: &mut DrmModeFbCmd2) -> Result<usize, Errno> {
         owner: f.id,
     })?;
     a.fb_id = id.0;
+    Ok(0)
+}
+
+/// The older description of a pixel format: bits per pixel and depth
+/// (`drm_mode_legacy_fb_format`).
+const LEGACY_FORMATS: [(u32, u32, Fourcc); 7] = [
+    (8, 8, format::C8),
+    (16, 15, format::XRGB1555),
+    (16, 16, format::RGB565),
+    (24, 24, format::RGB888),
+    (32, 24, format::XRGB8888),
+    (32, 30, format::XRGB2101010),
+    (32, 32, format::ARGB8888),
+];
+
+/// `ADDFB`: [`add_fb2`] with the older description.
+pub(crate) fn add_fb(f: &Open, a: &mut DrmModeFbCmd) -> Result<usize, Errno> {
+    let (_, _, format) = LEGACY_FORMATS
+        .into_iter()
+        .find(|&(bpp, depth, _)| (bpp, depth) == (a.bpp, a.depth))
+        .ok_or(Errno::EINVAL)?;
+    let mut two = DrmModeFbCmd2 {
+        width: a.width,
+        height: a.height,
+        pixel_format: format.0,
+        ..DrmModeFbCmd2::default()
+    };
+    two.handles[0] = a.handle;
+    two.pitches[0] = a.pitch;
+    add_fb2(f, &mut two)?;
+    a.fb_id = two.fb_id;
+    Ok(0)
+}
+
+/// Whether a file may be handed the buffers under a framebuffer.
+fn may_see_buffers(f: &Open) -> Result<bool, Errno> {
+    Ok(f.is_master() || (crate::env().ok_or(Errno::ENXIO)?.caller)().superuser)
+}
+
+/// `GETFB`: what a framebuffer is, and a handle for its buffer.
+pub(crate) fn get_fb(f: &Open, a: &mut DrmModeFbCmd) -> Result<usize, Errno> {
+    let fb = kms_of(f)?.fb(ObjId(a.fb_id)).ok_or(Errno::ENOENT)?;
+    let mut buffers = fb.gems.iter().flatten();
+    let first = buffers.next().ok_or(Errno::ENODEV)?;
+    if fb.gems[1].is_some() {
+        return Err(Errno::EINVAL);
+    }
+    (a.bpp, a.depth) = LEGACY_FORMATS
+        .into_iter()
+        .find(|&(_, _, format)| format == fb.format)
+        .map_or((0, 0), |(bpp, depth, _)| (bpp, depth));
+    (a.width, a.height, a.pitch) = (fb.width, fb.height, fb.pitches[0]);
+    a.handle = if may_see_buffers(f)? {
+        f.handles.lock().insert(Arc::clone(first))?
+    } else {
+        0
+    };
+    Ok(0)
+}
+
+/// `GETFB2`: the same, plane by plane; planes in one buffer share a handle.
+pub(crate) fn get_fb2(f: &Open, a: &mut DrmModeFbCmd2) -> Result<usize, Errno> {
+    let fb = kms_of(f)?.fb(ObjId(a.fb_id)).ok_or(Errno::ENOENT)?;
+    let see = may_see_buffers(f)?;
+    (a.width, a.height, a.pixel_format) = (fb.width, fb.height, fb.format.0);
+    a.flags = DRM_MODE_FB_MODIFIERS;
+    (a.handles, a.pitches, a.offsets, a.modifier) = ([0; 4], fb.pitches, fb.offsets, [0; 4]);
+    let mut handles = f.handles.lock();
+    for (i, gem) in fb.gems.iter().enumerate() {
+        let Some(gem) = gem else { continue };
+        a.modifier[i] = fb.modifier.0;
+        if !see {
+            continue;
+        }
+        let same = fb.gems[..i]
+            .iter()
+            .position(|g| g.as_ref().is_some_and(|g| Arc::ptr_eq(g, gem)));
+        a.handles[i] = match same {
+            Some(j) => a.handles[j],
+            None => handles.insert(Arc::clone(gem))?,
+        };
+    }
     Ok(0)
 }
 

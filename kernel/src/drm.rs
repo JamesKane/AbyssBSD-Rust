@@ -36,6 +36,10 @@ impl drm::Ticker for FrameTimer {
 pub(crate) fn init() {
     drm::init(drm::Env {
         user: &UserCopies,
+        caller: || drm::Caller {
+            pid: crate::proc::Process::with_current(|p| p.pid()).unwrap_or(0),
+            superuser: crate::fs::priv_check(crate::cred::Priv::Driver).is_ok(),
+        },
         pages: crate::mm::space::page_ops(),
         log: |args| kprintln!("{args}"),
         now_ns: crate::time::now_ns,
