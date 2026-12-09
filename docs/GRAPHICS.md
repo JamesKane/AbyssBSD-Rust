@@ -80,22 +80,22 @@ are dual MIT/GPL). GPL-only DRM core and driver files are never read
  sys/drm      ioctl dispatch · GEM handles · PRIME · syncobj · KMS atomic core · vblank · leases
               render class (RenderDevice)             │ kms class (KmsDevice; CrtcHw, PlaneHw, …)
 ──────────────────────────────────────────────────────┴──────────────────────────────────────────
- sys/fence    Fence · Timeline · Reservation · SyncFile · FenceSignalCx
+ (in sys/drm) Fence (syncobj.rs) · timeline syncobj · Reservation (resv.rs) · SyncFile · sw_sync; no separate crate
  sys/vm       BufferObject (VM object + device pager) · DmaBuf · reclaim hooks
  sys/vm::dma  IoAddressSpace · IoPageTable<F> · BusAddr · ReservedRegion       (+ sys/iommu, after v1.0)
 ──────────────────────────────────────────────────────────────────────────────────────────────────
  drivers      gop-kms   virtio-gpu   panthor   linlondp + sky1-dp + phy + panel   amdgpu   msm …
 ──────────────────────────────────────────────────────────────────────────────────────────────────
- libs         drivers/gpu/common/edid · lib/dp (AUX, link training) · drivers/gpu/common/drm-fourcc · drivers/gpu/common/kms-check (host-tested)
+ libs         drivers/gpu/common/edid · DP AUX and link training (drivers/gpu/cix/sky1-dp-tx, not yet a shared lib) · drivers/gpu/common/drm-fourcc · drivers/gpu/common/kms-check (host-tested)
 ```
 
 | Crate | Contents | `unsafe` |
 |---|---|---|
 | `sys/drm` | DRM files and ioctls, GEM handle tables, PRIME, syncobj, the KMS object model and atomic core, vblank, master and leases, the render and KMS class traits | none beyond the char class |
-| `sys/fence` | Fences, timelines, reservations, sync files, the signalling context | small (callback lists) |
+| (was `sys/fence`) | Fences, timeline objects, reservations, sync files live in `sys/drm` (`syncobj.rs`, `resv.rs`, `sync_file.rs`, `sw_sync.rs`); a separate crate was not needed | none |
 | `sys/vm` (extended) | `BufferObject`, the device pager, `DmaBuf`, reclaim integration | yes (it is the VM) |
 | `sys/vm::dma` (extended) | `IoAddressSpace`, `IoPageTable<F>`, `BusAddr` | yes |
-| `drivers/gpu/common/edid`, `lib/dp`, `drivers/gpu/common/drm-fourcc`, `drivers/gpu/common/kms-check` | Pure logic: EDID and DisplayID, DP link training state machines, pixel formats and modifiers, atomic-state validation | forbidden |
+| `drivers/gpu/common/edid`, `drivers/gpu/common/drm-fourcc`, `drivers/gpu/common/kms-check` | Pure logic: EDID and DisplayID, DP link training state machines, pixel formats and modifiers, atomic-state validation | forbidden |
 | `drivers/gpu/` | GPU and display drivers | **forbidden** |
 
 ## 4. Memory
@@ -393,7 +393,7 @@ GPU is an NVIDIA RTX 4070, and its CPU has an RDNA2 iGPU.
 
 ## 11. Testing
 
-- **Host**: `drivers/gpu/common/edid` and `lib/dp` against captured EDIDs and DP traces (fuzzed); `drivers/gpu/common/kms-check`
+- **Host**: `drivers/gpu/common/edid` and `drivers/gpu/cix/sky1-dp-tx` (its link-training simulator) against captured EDIDs and DP traces (fuzzed); `drivers/gpu/common/kms-check`
   against recorded atomic states; fence, timeline, and wound-wait algorithms model-checked with the
   in-house loom-style checker.
 - **Differential**: the DRM ioctl results from libdrm's test programs (`modetest`, `drmdevice`) and
@@ -475,7 +475,7 @@ it. Frame rates are diagnostics (§12), not gates.
 |---|---|
 | **M-G.0** | This document finalized, the ADR for open decisions 6 and 7, and FreeBSD `drm-kmod` behavior recorded (§13 question 2) |
 | **M-G.1** | `sys/drm` core (files, GEM, KMS atomic core, events), `gop-kms`, `vt` handover. Exit: the acceptance capture on `gop-kms` in QEMU and on both reference machines, with software rendering (Sway on `pixman`, jellyfish on llvmpipe) |
-| **M-G.2** | `sys/fence`, syncobj, sync files, dma-buf, `BufferObject` and its pager, `virtio-gpu` 2D. Exit: igt's core tests pass in QEMU, and the acceptance capture on `virtio-gpu` 2D with software rendering |
+| **M-G.2** | fences (in `sys/drm`), syncobj, sync files, dma-buf, `BufferObject` and its pager, `virtio-gpu` 2D. Exit: igt's core tests pass in QEMU, and the acceptance capture on `virtio-gpu` 2D with software rendering |
 | **M-G.3** | `virtio-gpu` 3D (Venus), with dma-buf import and export through DRM format modifiers. Exit: `vkcube` and Vulkan CTS subsets in QEMU, and the acceptance capture accelerated: Sway on wlroots' Vulkan renderer over Venus (`WLR_RENDERER=vulkan`, with explicit sync), jellyfish on Zink over Venus |
 | **M-G.4** | Sky1 display aggregate. Exit: native modesetting on the Orange Pi 6 Plus, hotplug, backlight, and the acceptance capture on the Sky1 display with software rendering |
 | **M-G.5** | `panthor`. Exit: panvk runs `vkcube` and the CTS subset on the Orange Pi 6 Plus, and the acceptance capture there accelerated: Sway on Vulkan over panvk, jellyfish on panfrost |
@@ -2461,4 +2461,69 @@ shutdown.
 
 **What is left of S2d needs the Mac booted:** the first run (18.27), then a GPU with its picture,
 and the measurements those give.
+
+## 19. Review of `drivers/gpu` against this design (2026-12-09)
+
+Method: every path this document names was checked against the tree, every crate's dependencies and size
+were listed, and the places where two drivers do the same job were read side by side. No production code
+was changed.
+
+### 19.1 Drift, corrected above
+
+- **`sys/fence` does not exist.** Fences, timeline objects, reservations, sync files and the software sync
+  timeline are modules of `sys/drm` (`syncobj.rs`, `resv.rs`, `sync_file.rs`, `sw_sync.rs`). Sections 3
+  and 9 and the M-G.2 row now say so. There is no `FenceSignalCx` type; the rule of 5.3 is kept by
+  the drivers' own signalling paths (checked by review, not by a type: see 19.3).
+- **`lib/dp` does not exist.** DisplayPort AUX, DPCD and link training are inside
+  `drivers/gpu/cix/sky1-dp-tx` (`aux.rs`, `dpcd.rs`, `link.rs`, with the simulator `sim.rs`). The first
+  second user (the Radeon's DisplayPort, or a Mali board's) makes it a shared library; until then it stays.
+- **`unsafe` is forbidden in `drivers/gpu`, and is:** every crate under it has `forbid(unsafe_code)` and no
+  `unsafe` block. Section 9's table is right.
+- **Not in the document at all:** `drivers/gpu/virtio/gpu` (the 2D, Venus and virgl driver, 3,700
+  lines: only the phasing rows mention it), `drivers/gpu/vgapci` (the PCI attach glue for the Radeon),
+  and `drivers/gpu/firmware/fb-console`. Sections for them are due: the virtio one is the render
+  node's reference for a ring-fed device (5.3, 6) and is what the Venus work of M-G.3 added to.
+- `drivers/gpu/drm/amd` in 18.1 is the *reference* tree's path, not ours.
+
+### 19.2 Duplicated components, and where they belong
+
+Ranked by how many drivers repeat them and how little differs:
+
+1. **Publishing the DRM identity (`dri.rs`).** `panthor`, `linlondp` and `virtio-gpu` each carry a ~65-line
+   `dri.rs` that adds `hw.dri.<unit>.busid`, `.modesetting` and `dev.drm.<minor>.busid`; the Radeon's
+   `drmn/src/amd/rdna2/mod.rs` does the same inline. They differ by one flag and one string. This is
+   `sys/drm`'s job: `DrmDriver` already knows its unit, its minors and whether it has a render node, so
+   it can publish them when the card is registered (a `busid()` method, with `modesetting` from
+   `kms()`). Four copies go.
+2. **A fence that a device's answer completes.** `virtio-gpu`'s `Completion`, `panthor`'s `JobFence`,
+   `drmn`'s `JobFence`, `sw_sync`'s `Point` and the syncobj `Done` all hold "a done flag or a number, a
+   list of waiters to wake once, and a wait that sleeps on a queue with a timeout". The `register`
+   race (finished before it was asked: wake at once) is hand-written in `Completion`; the others rely on
+   their device's wake list. A `sys/drm::fence::Signal` (flag, waiters, `complete()`, a `wait` over a given
+   `WaitQueue`) serves the flag-style fences, and is the type 5.3 asks for: `complete()` takes no lock
+   that allocates. The number-style fences (a ring's sequence word) keep their `signaled`.
+3. **The fake mode of a display with no timings.** `gop-kms`, `amd/kms` (for its fallback) and
+   `virtio-gpu` each build the same `Mode` for a width and height (sync equals active, 60 hertz, no
+   blanking). `Mode::framebuffer(width, height)` in `sys/drm` replaces three.
+4. **First-fit range allocators.** `virtio-gpu`'s `Region` (host-visible memory), `panthor`'s `VaRange`,
+   the Radeon's `vram.rs` and `nvgpu`'s `mem::Region` hand out ranges first fit and coalesce. A page-granular
+   `RangeAlloc` in `sys/vm::dma` (or `sys/drm`) with the host-visible one's tests serves all four; the Radeon's and
+   panthor's keep their extra policy (alignment, per-VM state) on top.
+5. **Ioctl argument access.** Every render driver (`virtio-gpu`, `panthor`, `amdgpu`'s `uapi.rs`, `nvgpu`) has
+   its own `u32_at`/`u64_at`/`put_u32` over a byte slice. A small `drm::uapi::Args` reader/writer in
+   `sys/drm` ends that, and is where bounds checks (no panics on user input) are done once.
+6. **Mode-setting hand-off checks** are already shared (`kms-check`, `edid`, `drm-fourcc`): no change.
+
+Not duplicates (different hardware, shared only in shape): the rings (`gcring`, `sdma`, panthor's `ring`,
+virtio's queue), the page-table encoders, and the firmware loaders. Sharing these would be a premature
+abstraction; the common surface is `DrmDriver`, `IoctlCx`, `Gem` and `Fence`, which they already use.
+
+### 19.3 Order of work (no code yet)
+
+1. Move the identity publication into `sys/drm` (item 1), deleting the four copies. It touches every
+   card and needs the boot tier on both architectures and the Radeon's X870E check, so it goes with a
+   phase's closing runs, not alone.
+2. `Signal` and `Mode::framebuffer` (items 2, 3): small, and host-testable in `sys/drm`.
+3. `RangeAlloc` and `Args` (items 4, 5), moving each driver over with its own tests as the guard.
+4. Write the two missing sections (virtio-gpu; `vgapci`), and fold 19.1 into 3 and 9 once the moves land.
 
