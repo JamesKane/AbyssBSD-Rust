@@ -67,9 +67,17 @@ fn count(n: usize) -> u32 {
 /// only they use.
 fn obj_props(f: &Open, k: &Kms, obj: ObjId, ids: &[PropId]) -> (Vec<u32>, Vec<u64>) {
     let atomic = f.has_client_cap(client::ATOMIC);
+    let hotspot = f.has_client_cap(client::HOTSPOT);
     let mut p = Vec::with_capacity(ids.len());
     let mut v = Vec::with_capacity(ids.len());
     for id in ids {
+        // The hot spot of a cursor image is for clients that asked for it.
+        if !hotspot
+            && k.prop(*id)
+                .is_some_and(|d| d.name == "HOTSPOT_X" || d.name == "HOTSPOT_Y")
+        {
+            continue;
+        }
         if !atomic
             && k.prop(*id)
                 .is_some_and(|d| d.flags() & DRM_MODE_PROP_ATOMIC != 0)
@@ -224,10 +232,19 @@ pub(crate) fn get_plane_resources(f: &Open, a: &mut DrmModeGetPlaneRes) -> Resul
     // Without universal planes a client sees overlays only; primary and
     // cursor planes are reached through the display controller calls.
     let universal = f.has_client_cap(client::UNIVERSAL_PLANES);
+    let hotspot = f.has_client_cap(client::HOTSPOT);
     let ids: Vec<u32> = k
         .planes
         .iter()
         .filter(|p| universal || p.kind == PlaneKind::Overlay)
+        // A paravirtualized driver's cursor plane takes only what a mouse
+        // cursor is: it is hidden from a client that did not ask for the
+        // hot spot (`DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT`).
+        .filter(|p| {
+            hotspot
+                || p.kind != PlaneKind::Cursor
+                || !p.hw.properties().iter().any(|s| s.name == "HOTSPOT_X")
+        })
         .map(|p| p.id.0)
         .collect();
     put_list(a.plane_id_ptr, a.count_planes, ids.len(), &u32s(&ids))?;

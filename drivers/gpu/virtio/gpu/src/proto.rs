@@ -16,14 +16,54 @@ pub const CMD_RESOURCE_FLUSH: u32 = 0x0104;
 pub const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
 pub const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
 pub const CMD_RESOURCE_DETACH_BACKING: u32 = 0x0107;
+pub const CMD_GET_CAPSET_INFO: u32 = 0x0108;
 pub const CMD_GET_EDID: u32 = 0x010a;
+pub const CMD_CTX_CREATE: u32 = 0x0200;
+pub const CMD_CTX_DESTROY: u32 = 0x0201;
+/// The cursor queue's commands.
+pub const CMD_UPDATE_CURSOR: u32 = 0x0300;
+pub const CMD_MOVE_CURSOR: u32 = 0x0301;
 
 pub const RESP_OK_NODATA: u32 = 0x1100;
 pub const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
+pub const RESP_OK_CAPSET_INFO: u32 = 0x1102;
 pub const RESP_OK_EDID: u32 = 0x1104;
 
+/// `VIRTIO_GPU_F_VIRGL`: the device does 3D commands.
+pub const F_VIRGL: u64 = 1 << 0;
 /// `VIRTIO_GPU_F_EDID`: the device answers `GET_EDID`.
 pub const F_EDID: u64 = 1 << 1;
+/// `VIRTIO_GPU_F_RESOURCE_BLOB`: resources of host or guest memory with no
+/// format.
+pub const F_RESOURCE_BLOB: u64 = 1 << 3;
+/// `VIRTIO_GPU_F_CONTEXT_INIT`: a context is made for a capability set.
+pub const F_CONTEXT_INIT: u64 = 1 << 4;
+
+/// Capability sets (the host's renderers) by number.
+pub const CAPSET_VIRGL: u32 = 1;
+pub const CAPSET_VIRGL2: u32 = 2;
+pub const CAPSET_GFXSTREAM_VULKAN: u32 = 3;
+pub const CAPSET_VENUS: u32 = 4;
+pub const CAPSET_CROSS_DOMAIN: u32 = 5;
+pub const CAPSET_DRM: u32 = 6;
+
+/// The configuration fields: events to read, to clear, scanouts, capability
+/// sets.
+pub const CFG_NUM_CAPSETS: u16 = 12;
+
+/// A capability set's name.
+#[must_use]
+pub fn capset_name(id: u32) -> &'static str {
+    match id {
+        CAPSET_VIRGL => "virgl",
+        CAPSET_VIRGL2 => "virgl2",
+        CAPSET_GFXSTREAM_VULKAN => "gfxstream-vulkan",
+        CAPSET_VENUS => "venus",
+        CAPSET_CROSS_DOMAIN => "cross-domain",
+        CAPSET_DRM => "drm",
+        _ => "unknown",
+    }
+}
 
 /// The control header: type, flags, fence, context, ring and padding.
 pub const HEADER: usize = 24;
@@ -87,6 +127,34 @@ pub enum Command {
     DetachBacking {
         resource: u32,
     },
+    /// On the cursor queue: the image of `resource` (0: none), its hot
+    /// spot, and where the hot spot is.
+    UpdateCursor {
+        scanout: u32,
+        x: i32,
+        y: i32,
+        resource: u32,
+        hot_x: i32,
+        hot_y: i32,
+    },
+    /// Which capability set the host has at `index`.
+    GetCapsetInfo {
+        index: u32,
+    },
+    /// A rendering context `ctx` for capability set `capset`.
+    CreateContext {
+        ctx: u32,
+        capset: u32,
+    },
+    DestroyContext {
+        ctx: u32,
+    },
+    /// On the cursor queue: the same image elsewhere.
+    MoveCursor {
+        scanout: u32,
+        x: i32,
+        y: i32,
+    },
 }
 
 impl Command {
@@ -104,9 +172,18 @@ impl Command {
             Self::TransferToHost { .. } => CMD_TRANSFER_TO_HOST_2D,
             Self::AttachBacking { .. } => CMD_RESOURCE_ATTACH_BACKING,
             Self::DetachBacking { .. } => CMD_RESOURCE_DETACH_BACKING,
+            Self::GetCapsetInfo { .. } => CMD_GET_CAPSET_INFO,
+            Self::CreateContext { .. } => CMD_CTX_CREATE,
+            Self::DestroyContext { .. } => CMD_CTX_DESTROY,
+            Self::UpdateCursor { .. } => CMD_UPDATE_CURSOR,
+            Self::MoveCursor { .. } => CMD_MOVE_CURSOR,
         };
         b.extend_from_slice(&kind.to_le_bytes());
         b.resize(HEADER, 0);
+        // The context is in the header (after the flags and the fence).
+        if let Self::CreateContext { ctx, .. } | Self::DestroyContext { ctx } = *self {
+            b[16..20].copy_from_slice(&ctx.to_le_bytes());
+        }
         let mut words = |w: &[u32]| {
             for v in w {
                 b.extend_from_slice(&v.to_le_bytes());
@@ -138,6 +215,36 @@ impl Command {
                 words(&[offset as u32, (offset >> 32) as u32, resource, 0]);
             }
             Self::AttachBacking { resource, entries } => words(&[resource, entries]),
+            Self::GetCapsetInfo { index } => words(&[index, 0]),
+            // The name's length and the capability set (`context_init`'s
+            // low byte), then the 64 bytes of the name.
+            Self::CreateContext { capset, .. } => {
+                words(&[0, capset & 0xff]);
+                b.resize(HEADER + 8 + 64, 0);
+            }
+            Self::DestroyContext { .. } => words(&[]),
+            // The position, then the resource and its hot spot; negative
+            // positions are the same bits.
+            Self::UpdateCursor {
+                scanout,
+                x,
+                y,
+                resource,
+                hot_x,
+                hot_y,
+            } => words(&[
+                scanout,
+                x.cast_unsigned(),
+                y.cast_unsigned(),
+                0,
+                resource,
+                hot_x.cast_unsigned(),
+                hot_y.cast_unsigned(),
+                0,
+            ]),
+            Self::MoveCursor { scanout, x, y } => {
+                words(&[scanout, x.cast_unsigned(), y.cast_unsigned(), 0, 0, 0, 0, 0]);
+            }
         }
         b
     }
@@ -148,6 +255,7 @@ impl Command {
         match self {
             Self::GetDisplayInfo => DISPLAY_INFO,
             Self::GetEdid { .. } => EDID_ANSWER,
+            Self::GetCapsetInfo { .. } => HEADER + 16,
             _ => HEADER,
         }
     }
@@ -208,6 +316,16 @@ pub fn display_info(b: &[u8]) -> Vec<(u32, u32, u32)> {
         }
     }
     out
+}
+
+/// A `GET_CAPSET_INFO` answer: the set's number, its highest version and
+/// the size of its data.
+#[must_use]
+pub fn capset_info(b: &[u8]) -> Option<(u32, u32, u32)> {
+    if answer_type(b) != RESP_OK_CAPSET_INFO {
+        return None;
+    }
+    Some((word(b, HEADER)?, word(b, HEADER + 4)?, word(b, HEADER + 8)?))
 }
 
 /// The display identification data of a `GET_EDID` answer.

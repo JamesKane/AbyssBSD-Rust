@@ -147,6 +147,12 @@ impl<F> Scanout<F> {
         true
     }
 
+    /// The scanout shows something else now (the console): nothing here is
+    /// on it.
+    pub(crate) fn forget_shown(&mut self) {
+        self.shown = None;
+    }
+
     /// Turns the scanout off.
     pub(crate) fn hide(&mut self, host: &dyn Host) {
         if self.shown.is_some()

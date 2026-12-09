@@ -238,6 +238,8 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
     );
     let install = args.take_flag("--install");
     let run_igt = args.take_flag("--igt");
+    // arm64: an SMMU in front of the PCIe root complex.
+    let iommu = args.take_flag("--iommu");
     let virtio_gpu = args.take_flag("--virtio-gpu") || run_igt;
     // Under emulation (arm64 on an x86 host) everything takes far longer.
     let slow: u64 = if cfg!(target_arch = "x86_64") && arch == Arch::Aarch64 {
@@ -259,6 +261,7 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         }),
         smp: 4,
         mem: "4G".into(),
+        iommu,
         qmp: Some(qmp.clone()),
         ..Vm::new(Vmm::Qemu, arch, PathBuf::from(&disk))
     };

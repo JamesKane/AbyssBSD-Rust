@@ -28,7 +28,7 @@ fn kms_of(f: &Open) -> Result<&Kms, Errno> {
 }
 
 /// The display is changed only by its master.
-fn master_kms(f: &Open) -> Result<&Kms, Errno> {
+pub(crate) fn master_kms(f: &Open) -> Result<&Kms, Errno> {
     let k = kms_of(f)?;
     if f.is_master() {
         Ok(k)

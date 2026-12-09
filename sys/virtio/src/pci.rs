@@ -297,6 +297,7 @@ impl Driver for Modern {
         let device = caps.device.map(&mut window).transpose()?;
         let mut dev = VirtioDevice {
             bus_id: bus_id(f),
+            pci_class: f.header.ident.class,
             regs: Regs::Modern {
                 grants,
                 common,
@@ -354,6 +355,7 @@ impl Driver for Legacy {
         }
         let mut dev = VirtioDevice {
             bus_id: bus_id(&child.function),
+            pci_class: child.function.header.ident.class,
             regs: Regs::Legacy { io, msix: false },
             device_type: u32::from(i.subdevice),
             vectors: Vectors::None,

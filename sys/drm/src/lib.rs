@@ -23,6 +23,7 @@ mod atomic;
 mod build;
 pub mod card;
 mod commit;
+mod cursor;
 pub mod dmabuf;
 pub mod driver;
 pub mod gem;
@@ -30,6 +31,7 @@ mod ioctl;
 pub mod kms;
 mod kms_ioctl;
 pub mod resv;
+mod sw_sync;
 pub mod sync_file;
 pub mod syncobj;
 #[cfg(test)]

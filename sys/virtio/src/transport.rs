@@ -114,6 +114,8 @@ pub enum NegotiateError {
 pub struct VirtioDevice {
     /// The PCI function it is, as the graphics library names one.
     pub(crate) bus_id: alloc::string::String,
+    /// The PCI class code of the function (base class, subclass, interface).
+    pub(crate) pci_class: u32,
     pub(crate) regs: Regs,
     pub(crate) device_type: u32,
     pub(crate) vectors: Vectors,
@@ -129,6 +131,13 @@ pub struct VirtioDevice {
 const LEGACY_ADDR_BITS: u8 = 44;
 
 impl VirtioDevice {
+    /// The PCI class code of the function: a `virtio-vga` is a VGA controller
+    /// (`0x03_00_00`), a plain `virtio-gpu` a display controller (`0x03_80_00`).
+    #[must_use]
+    pub fn pci_class(&self) -> u32 {
+        self.pci_class
+    }
+
     /// `pci:<domain>:<bus>:<device>.<function>`.
     #[must_use]
     pub fn bus_id(&self) -> &str {

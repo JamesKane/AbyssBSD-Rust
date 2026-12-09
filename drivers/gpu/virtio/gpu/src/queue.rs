@@ -196,6 +196,101 @@ impl Control {
     }
 }
 
+/// A buffer's pages in the device's translation, unmapped when dropped.
+struct Mapped {
+    domain: Arc<dyn vm::dma::IoDomain>,
+    mapping: vm::dma::IoMapping,
+    _gem: Arc<drm::gem::Gem>,
+}
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        self.domain.unmap(&self.mapping);
+    }
+}
+
+impl Control {
+    /// The device's address of each page of `gem`, and what keeps them
+    /// valid: the buffer, and behind a translating unit the mapping made
+    /// for it.
+    pub(crate) fn backing(
+        &self,
+        gem: &Arc<drm::gem::Gem>,
+    ) -> Option<(Vec<u64>, Arc<dyn Any + Send + Sync>)> {
+        let Some(domain) = self.tag.domain() else {
+            return Some((gem.phys_pages().ok()?, Arc::clone(gem) as _));
+        };
+        let frames = gem.frames().ok()?;
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        for f in &frames {
+            let pa = f.addr().get();
+            match runs.last_mut() {
+                Some((start, len)) if *start + *len == pa => *len += 4096,
+                _ => runs.push((pa, 4096)),
+            }
+        }
+        let mapping = domain.map(&runs, false, self.tag.constraints()).ok()?;
+        let pages = (0..frames.len() as u64)
+            .map(|i| mapping.addr + i * 4096)
+            .collect();
+        let keep = Mapped {
+            domain: Arc::clone(domain),
+            mapping,
+            _gem: Arc::clone(gem),
+        };
+        Some((pages, Arc::new(keep)))
+    }
+
+    /// Memory for `n` pixels, zeroed, that the device may read.
+    pub(crate) fn pixels(&self, n: usize) -> Option<DmaCoherent<u32>> {
+        self.tag.coherent::<u32>(n).ok()
+    }
+
+    /// For a panic: copies and shows `rect` of `resource` if nothing holds
+    /// the ring, without waiting for the device or freeing anything.
+    pub(crate) fn try_copy(&self, resource: u32, rect: proto::Rect) {
+        let Some(mut r) = self.ring.try_lock() else {
+            return;
+        };
+        for cmd in [
+            Command::TransferToHost {
+                resource,
+                rect,
+                offset: 0,
+            },
+            Command::Flush { resource, rect },
+        ] {
+            let request = cmd.encode();
+            let Some(slot) = r.free.pop() else {
+                return;
+            };
+            let at = slot * SLOT;
+            r.slots.copy_from_slice(at, &request);
+            r.slots.write_at::<u32>(at + ANSWER_AT, 0);
+            let base = r.slots.bus_addr() + at as u64;
+            let (Ok(len), Ok(alen)) = (u32::try_from(request.len()), u32::try_from(proto::HEADER))
+            else {
+                return;
+            };
+            if let Ok(head) =
+                r.vq.push(&[(base, len)], &[(base + ANSWER_AT as u64, alen)])
+            {
+                if let Some(p) = r.pending.get_mut(usize::from(head)) {
+                    *p = Some(Pending {
+                        slot,
+                        backing: None,
+                        keep: None,
+                    });
+                }
+                r.vq.kick();
+            } else {
+                r.free.push(slot);
+                return;
+            }
+        }
+    }
+}
+
 impl Host for Control {
     fn send(
         &self,

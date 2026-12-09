@@ -208,11 +208,11 @@ impl SyncObj {
     }
 
     /// Puts `fence` at `point`: point 0 is the binary form, others a timeline
-    /// (an empty or binary object turns into one) whose points only grow.
+    /// (an empty or binary object turns into one) whose numbers only grow (an earlier point counts as the last).
     ///
     /// # Errors
     ///
-    /// `EINVAL` for a point not after the last, `ENOSPC` for too many.
+    /// `ENOSPC` for too many.
     pub fn add_point(&self, point: u64, fence: Arc<dyn Fence>) -> Result<(), Errno> {
         if point == 0 {
             self.set(Some(fence));
@@ -233,8 +233,19 @@ impl SyncObj {
                     }
                 }
             };
-            if points.keys().next_back().is_some_and(|last| *last >= point) {
-                return Err(Errno::EINVAL);
+            // A point not after the last is taken as the last (the chain's
+            // numbers never fall): that point then finishes when both
+            // fences have.
+            if let Some(last) = points.keys().next_back().copied()
+                && last >= point
+            {
+                if let Some(old) = points.remove(&last) {
+                    let both: Vec<Arc<dyn Fence>> = alloc::vec![old, fence];
+                    points.insert(last, Arc::new(All(both)));
+                }
+                drop(st);
+                self.arrived();
+                return Ok(());
             }
             // Points that finished, with everything before them, are not
             // needed; keep the latest of them for the query. Dropped at every
@@ -265,7 +276,9 @@ impl SyncObj {
     pub fn find(&self, point: u64) -> Result<Option<Arc<dyn Fence>>, Errno> {
         match &*self.state.lock() {
             State::Binary(f) => {
-                if point == 0 {
+                // An empty object has no fence at any point yet (a wait may
+                // be for submission); one with a fence has only point 0.
+                if point == 0 || f.is_none() {
                     Ok(f.clone())
                 } else {
                     Err(Errno::EINVAL)
@@ -555,6 +568,9 @@ fn destroy(f: &Open, a: &mut [u8]) -> Result<usize, Errno> {
 }
 
 fn reset(f: &Open, a: &mut [u8]) -> Result<usize, Errno> {
+    if u32_at(a, 12)? != 0 {
+        return Err(Errno::EINVAL);
+    }
     let list = handles(u64_at(a, 0)?, u32_at(a, 8)?)?;
     for s in slots(f, &list)? {
         s.set(None);
@@ -563,6 +579,9 @@ fn reset(f: &Open, a: &mut [u8]) -> Result<usize, Errno> {
 }
 
 fn signal(f: &Open, a: &mut [u8]) -> Result<usize, Errno> {
+    if u32_at(a, 12)? != 0 {
+        return Err(Errno::EINVAL);
+    }
     let list = handles(u64_at(a, 0)?, u32_at(a, 8)?)?;
     for s in slots(f, &list)? {
         s.set(Some(Arc::new(Done)));
@@ -573,6 +592,9 @@ fn signal(f: &Open, a: &mut [u8]) -> Result<usize, Errno> {
 /// `SYNCOBJ_TIMELINE_SIGNAL`: each named object's point finished (point 0
 /// is the binary form).
 fn timeline_signal(f: &Open, a: &mut [u8]) -> Result<usize, Errno> {
+    if u32_at(a, 20)? != 0 {
+        return Err(Errno::EINVAL);
+    }
     let count = u32_at(a, 16)?;
     let list = handles(u64_at(a, 0)?, count)?;
     let pts = points(u64_at(a, 8)?, count)?;
@@ -611,7 +633,7 @@ fn transfer(f: &Open, _s: &sched::Sleepable, a: &mut [u8]) -> Result<usize, Errn
     let src_point = u64_at(a, 8)?;
     let dst_point = u64_at(a, 16)?;
     let flags = u32_at(a, 24)?;
-    if flags & !(WAIT_FOR_SUBMIT | WAIT_AVAILABLE) != 0 {
+    if flags & !(WAIT_FOR_SUBMIT | WAIT_AVAILABLE) != 0 || u32_at(a, 28)? != 0 {
         return Err(Errno::EINVAL);
     }
     let (so, d) = {
@@ -641,14 +663,6 @@ fn transfer(f: &Open, _s: &sched::Sleepable, a: &mut [u8]) -> Result<usize, Errn
     };
     d.add_point(dst_point, fence)?;
     Ok(0)
-}
-
-/// What a wait finds for one entry of its list.
-enum Found {
-    /// The fence, which may or may not have finished.
-    Fence(Arc<dyn Fence>),
-    /// No fence at the point (yet).
-    Missing,
 }
 
 /// `SYNCOBJ_WAIT` and `SYNCOBJ_TIMELINE_WAIT`: until one (or all) of the
@@ -684,33 +698,36 @@ fn wait(f: &Open, s: &sched::Sleepable, a: &mut [u8], timeline: bool) -> Result<
     let objects = slots(f, &list)?;
     // Each fence is told the deadline once.
     let mut told: Vec<*const ()> = Vec::new();
+    // The fences are taken once, when the wait starts: a fence put in
+    // later (after a reset) is not waited for. Only an entry that had
+    // none, and a wait for submission, is looked at again.
+    let mut fences: Vec<Option<Arc<dyn Fence>>> = alloc::vec![None; objects.len()];
     loop {
         let mut missing = false;
         let mut first = None;
         let mut done = 0;
         let mut pending: Option<Arc<dyn Fence>> = None;
         for (i, (obj, point)) in objects.iter().zip(&pts).enumerate() {
-            let found = match obj.find(*point)? {
-                Some(fe) => Found::Fence(fe),
-                None => Found::Missing,
-            };
-            match found {
-                Found::Missing => missing = true,
-                Found::Fence(fe) => {
+            if fences[i].is_none() {
+                fences[i] = obj.find(*point)?;
+            }
+            match &fences[i] {
+                None => missing = true,
+                Some(fe) => {
                     // "Available" means the fence exists, finished or not.
                     if flags & WAIT_AVAILABLE != 0 || fe.signaled() {
                         done += 1;
                         first.get_or_insert(i);
                     } else {
                         if let Some(d) = deadline {
-                            let key = Arc::as_ptr(&fe).cast::<()>();
+                            let key = Arc::as_ptr(fe).cast::<()>();
                             if !told.contains(&key) {
                                 told.push(key);
                                 fe.set_deadline(d);
                             }
                         }
                         if pending.is_none() {
-                            pending = Some(fe);
+                            pending = Some(Arc::clone(fe));
                         }
                     }
                 }
