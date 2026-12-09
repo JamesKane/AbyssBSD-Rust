@@ -44,6 +44,7 @@ use virtio::{VirtioDevice, device_type};
 use vm::dma::DmaConstraints;
 
 mod display;
+mod dri;
 pub mod proto;
 mod queue;
 
@@ -308,8 +309,8 @@ impl Driver for VtGpu {
             self.unit,
             card.unit()
         ));
+        dri::publish(cx.sleepable(), card.unit(), self.dev.bus_id());
         *self.card.lock() = Some(card);
-        let _ = cx;
         Ok(())
     }
 

@@ -296,6 +296,7 @@ impl Driver for Modern {
         let isr = window(caps.isr)?;
         let device = caps.device.map(&mut window).transpose()?;
         let mut dev = VirtioDevice {
+            bus_id: bus_id(f),
             regs: Regs::Modern {
                 grants,
                 common,
@@ -352,6 +353,7 @@ impl Driver for Legacy {
             return Err(AttachError::Device("legacy registers too small"));
         }
         let mut dev = VirtioDevice {
+            bus_id: bus_id(&child.function),
             regs: Regs::Legacy { io, msix: false },
             device_type: u32::from(i.subdevice),
             vectors: Vectors::None,
@@ -380,3 +382,14 @@ impl Driver for Legacy {
 pub const MODERN: DriverDecl = DriverDecl::of::<Modern>();
 /// See [`MODERN`].
 pub const LEGACY: DriverDecl = DriverDecl::of::<Legacy>();
+
+fn bus_id(f: &Function) -> String {
+    let a = f.addr;
+    alloc::format!(
+        "pci:{:04x}:{:02x}:{:02x}.{}",
+        a.domain,
+        a.bus,
+        a.slot,
+        a.function
+    )
+}

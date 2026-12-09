@@ -1527,7 +1527,9 @@ dependencies = [
  "drm",
  "drm-fourcc",
  "kms-check",
+ "sched",
  "sync",
+ "sysctl",
  "virtio",
  "vm",
 ]

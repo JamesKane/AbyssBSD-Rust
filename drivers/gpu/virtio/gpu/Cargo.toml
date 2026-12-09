@@ -13,6 +13,8 @@ drm = { path = "../../../../sys/drm" }
 drm-fourcc = { path = "../../common/drm-fourcc" }
 kms-check = { path = "../../common/kms-check" }
 sync = { path = "../../../../sys/sync" }
+sched = { path = "../../../../sys/sched" }
+sysctl = { path = "../../../../sys/sysctl" }
 virtio = { path = "../../../../sys/virtio" }
 vm = { path = "../../../../sys/vm" }
 
