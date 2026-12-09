@@ -1,7 +1,7 @@
 # Release 2
 
-- Status: **Scope ruled** ([ADR-0033](adr/0033-release-2-scope.md), 2026-12-08). Order, exits and the
-  open questions in §13 are proposals
+- Status: **Scope ruled** ([ADR-0033](adr/0033-release-2-scope.md), 2026-12-08), and §13's decisions.
+  Order, exits and §10's split are proposals
 - Date: 2026-12-08
 - Follows: v1.0 ([PHASE11.md](PHASE11.md))
 
@@ -21,8 +21,8 @@ architecture:
    (§9).
 10. **Firewall, networking, disk encryption and FUSE** features missing today (§10).
 
-Scoria, the desktop written in this workspace (M-D, [ADR-0026](adr/0026-desktop-scoria.md)), is not
-part of Release 2. Its design stands.
+Scoria, the desktop written in this workspace (M-D, [ADR-0026](adr/0026-desktop-scoria.md)), is a
+separate scope, not part of Release 2. Its design stands.
 
 ## 1. Graphics (M-G)
 
@@ -61,7 +61,7 @@ this repository and installed for a new user. It is a profile, not new programs.
 
 | DESKTOP.md's piece | Package | Version in 15.1's amd64 repository, 2026-12-08 |
 |---|---|---|
-| Compositor, `scoriad` | `sway` (or `niri`, §13 question 1) | 1.12 (`niri` 26.04) |
+| Compositor, `scoriad` | `sway` | 1.12 |
 | Bar | `waybar` | 0.15.0 |
 | Launcher | `fuzzel` | 1.15.0 |
 | Notifications | `mako` or `swaync` | 1.11.0, 0.12.6 |
@@ -72,7 +72,7 @@ this repository and installed for a new user. It is a profile, not new programs.
 | Clipboard history | `wl-clipboard`, `cliphist` | present |
 | Games | `gamescope` | 3.13.8 |
 | Seat access | `seatd` | 0.9.3 |
-| Login | `ly` or `sddm` (§13 question 3) | 1.4.1, 0.21.0 |
+| Login | `ly` | 1.4.1 |
 
 The arm64 and riscv64 repositories have not been checked.
 
@@ -113,8 +113,9 @@ questions (its §12) are settled in A0's ADR.
 v1.0 ships a guide of commands ([INSTALL.md](INSTALL.md)). Release 2 replaces the typing with an
 installer on a medium that boots the machine to be installed.
 
-[INSTALLER.md](INSTALLER.md) designs a graphical installer as Scoria components, which Release 2
-does not have, so what the installer is made of is open (§13 question 2). Whatever it is:
+The installer is our own, and a text one: the owner asked for text or graphical, whichever is
+easier, and a graphical one would need a toolkit that Release 2 does not otherwise build.
+[INSTALLER.md](INSTALLER.md)'s graphical installer, made of Scoria components, goes with Scoria.
 
 - **A live medium** built by `cargo xtask`, booting on both architectures.
 - **Layouts:** UFS first, then ZFS once M-Z allows, then encrypted (`geom_eli`, not yet written).
@@ -194,9 +195,10 @@ Planned for Release 2. None has booted AbyssBSD.
 | **Mac Pro (Late 2013)** (amd64) | **Parked** on 2026-11-27 before its first boot ([MACPRO.md](MACPRO.md)). Done in QEMU and host tests: the firmware checks, `_OSI` for Darwin, the watchdog, CPU temperature and the fan controller (`asmc`) | The machine's own capture (MP0), the network driver (`bge`), then the first boot from a USB stick and the thermal gate. The driver for its two FirePro D700 cards is begun and not finished ([GRAPHICS.md](GRAPHICS.md) §18); until it is, the machine draws in software |
 | **Dell OptiPlex 3060 Micro** (amd64, Intel) | In hand since 2026-12-08, with no operating system. No survey, no profile | A survey from a FreeBSD 15.1 memory stick first: it gives the ground truth and the baseline. **Expected**, not checked on the unit: an 8th-generation Intel processor, Realtek gigabit Ethernet, which has no driver here, and Intel integrated graphics, which M-G has no driver for |
 
-**Exit (proposed):** as the Mac Pro's track has it, for each: multi-user from its console, `fsx` and
-`fsck_ffs`, and the device tree against FreeBSD's `devinfo`. Correctness only, no performance gate
-(Tier 2, [HARDWARE.md](HARDWARE.md) §2).
+**Best effort on all three** (owner, 2026-12-08): none of them holds back the release. The aim for
+each is the Mac Pro track's: multi-user from its console, `fsx` and `fsck_ffs`, and the device tree
+against FreeBSD's `devinfo`. Correctness only, no performance gate (Tier 2,
+[HARDWARE.md](HARDWARE.md) §2). The release records how far each got.
 
 ## 10. Missing features
 
@@ -258,25 +260,17 @@ not wait for graphics until A4's digital outputs.
 - **Radxa Dragon Q8B, Mac Pro, OptiPlex 3060:** §9. The Mac Pro is shared with the sibling
   project's work.
 
-## 13. Open questions
+## 13. Decisions
 
-For the owner.
+The owner, 2026-12-08.
 
-1. **Which compositor does the profile use?** Sway is what M-G is accepted on and already runs here.
-   `niri` tiles by scrolling, which is Scoria's default layout, but has not been run here.
-   **Proposed:** Sway, with a `niri` profile later.
-2. **What is the installer?** (a) FreeBSD's `bsdinstall`, from the base system, taught to install
-   AbyssBSD's loader and kernel (not tried); (b) a text installer of our own; (c) INSTALLER.md's
-   graphical one, with a toolkit that Release 2 otherwise does not build. **Proposed:** (a).
-3. **Login:** `ly` (text) or `sddm` (graphical)? No `greetd` package was found.
-4. **What else a desktop machine wants** and v1.0 deferred
-   ([ADR-0032](adr/0032-v1-scope-and-performance.md)): CPU idle states and a battery driver.
-   **Proposed:** neither in Release 2. (Wi-Fi and suspend are in §10.)
-5. **Does Scoria's work start during Release 2?** M-D.1 needs no graphics.
-6. **Which FreeBSD does Release 2 target?** [ADR-0004](adr/0004-abi-target.md) holds the ABI at 15.x
-   until 16.0-RELEASE. If 16.0 comes first, Release 2 moves to it, its packages and its tests.
-   **Proposed:** be able to install and upgrade both, and gate on whichever is released when §5
-   starts.
-7. **How far do the three machines go?** **Proposed:** Tier 2, with §9's exit; no performance gate,
-   no accelerated graphics for the Q8B or the OptiPlex, and the D700 driver finished only if M-G's
-   other work leaves room.
+1. **Compositor:** Sway.
+2. **Installer:** our own, in text (§5).
+3. **Login:** `ly`.
+4. **CPU idle states and a battery driver:** neither is in Release 2.
+5. **Scoria:** a separate scope from Release 2.
+6. **FreeBSD:** be able to install and upgrade 15.x and 16.0, and gate on whichever is released when
+   §5 starts. ([ADR-0004](adr/0004-abi-target.md) holds the ABI at 15.x until 16.0-RELEASE.)
+7. **The three machines (§9):** best effort on all.
+
+**Still open:** which of §10's missing features are in Release 2.

@@ -32,14 +32,18 @@ Release 2 is:
 - **some of the features missing today**. Which ones is not yet decided; RELEASE2.md §10 proposes
   `pf` with NAT, `vlan`, `lagg`, `gif`, `wg`, bridge spanning tree, GELI and FUSE.
 
+The desktop is Sway with `ly` for login. CPU idle states and a battery driver are not in Release 2.
+The three machines are best effort. FreeBSD 15.x and 16.0 are both installed and upgraded, and the
+gates are on whichever is released when the installer's work starts.
+
 [RELEASE2.md](../RELEASE2.md) is its plan.
 
 ## Consequences
 
-- Scoria (M-D) is not part of Release 2. ADR-0026 stands: it is still the desktop this project
-  means to write.
+- Scoria (M-D) is a separate scope, not part of Release 2. ADR-0026 stands: it is still the desktop
+  this project means to write.
 - [INSTALLER.md](../INSTALLER.md) designs the installer and greeter as Scoria components, so
-  Release 2's installer cannot be that design as written. What it is remains open (RELEASE2.md §13).
+  Release 2's installer is not that design: it is our own, in text (RELEASE2.md §5).
 - RV64 moves from "Day 2", before the other milestones, to one part of Release 2 beside them.
 - M-U (userland) is not in Release 2.
 - Sound's A5 needs isochronous USB transfers, which the USB track left out; they come with it.
