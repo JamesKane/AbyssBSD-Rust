@@ -398,7 +398,15 @@ impl ThreeD {
         }
         let res = self.next_res.fetch_add(1, Ordering::Relaxed);
         let offset = match region {
-            Some(r) => Some(r.alloc(size).ok_or(Errno::ENOMEM)?),
+            Some(r) => match r.alloc(size) {
+                Some(o) => Some(o),
+                None => {
+                    // Ranges of buffers just closed are the host's until it
+                    // has answered: wait for everything sent so far.
+                    self.barrier(cx, ctx)?;
+                    Some(r.alloc(size).ok_or(Errno::ENOMEM)?)
+                }
+            },
             None => None,
         };
         // A range taken is given back if anything below fails.
@@ -583,6 +591,23 @@ impl ThreeD {
         let done = self.host.send_fenced(cmd, &[], None).ok_or(Errno::EIO)?;
         *c.last.lock() = Some(done);
         Ok(0)
+    }
+
+    /// Returns when the host has answered everything sent before it (a
+    /// fence-only submission on the context), so what it let go of is free.
+    fn barrier(&self, cx: &IoctlCx<'_>, ctx: u32) -> Result<(), Errno> {
+        let id = self.next_fence.fetch_add(1, Ordering::Relaxed) + 1;
+        let c = Command::Submit3d {
+            ctx,
+            ring: None,
+            fence: id,
+            size: 0,
+        };
+        let done = self.host.send_fenced(c, &[], None).ok_or(Errno::EIO)?;
+        let fence: Arc<dyn Fence> = done;
+        Self::wait(cx, &fence)?;
+        self.host.poll();
+        Ok(())
     }
 
     /// `WAIT`: the buffer's last use by the host has finished.
