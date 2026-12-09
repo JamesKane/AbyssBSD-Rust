@@ -144,5 +144,6 @@ thread deadlocks on its own lock). Then:
   also supports, for OpenGL) have no descriptor, as QEMU gives virglrenderer its own EGL display and so no
   GBM device. `vkcube --wsi wayland` and `glmark2-es2-wayland` (Zink over Venus) then run under it
   (`accept-x86_64-venus-sway.png`: 138 frames a second on the jellyfish scene).
-- Open: `glmark2` logs `ZINK: vkQueueWaitIdle failed (VK_ERROR_DEVICE_LOST)` at start while it goes on drawing;
-  the Vulkan CTS is not run (no package; it must be built from source); aarch64 is not tried.
+- `glmark2` (jellyfish 285 frames a second alone, score 265) logs `ZINK: vkQueueWaitIdle failed (VK_ERROR_DEVICE_LOST)`
+  when it is stopped; the host renderer reports nothing. Not yet traced to the teardown call.
+- Open: the Vulkan CTS is not run (no package; it must be built from source); aarch64 is not tried.
