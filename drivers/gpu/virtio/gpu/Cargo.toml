@@ -1,0 +1,20 @@
+[package]
+name = "virtio-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+abi = { path = "../../../../lib/base/abi" }
+bus = { path = "../../../../sys/bus" }
+devtree = { path = "../../../../lib/firmware/devtree" }
+drm = { path = "../../../../sys/drm" }
+drm-fourcc = { path = "../../common/drm-fourcc" }
+kms-check = { path = "../../common/kms-check" }
+sync = { path = "../../../../sys/sync" }
+virtio = { path = "../../../../sys/virtio" }
+vm = { path = "../../../../sys/vm" }
+
+[lints]
+workspace = true

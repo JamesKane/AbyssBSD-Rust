@@ -257,6 +257,8 @@ pub(crate) fn cmd_run(mut args: Args) -> Result<()> {
     let el2 = args.take_flag("--el2");
     let iommu = args.take_flag("--iommu");
     let usb = args.take_flag("--usb");
+    // A second display, driven by the `vtgpu` driver.
+    let virtio_gpu = args.take_flag("--virtio-gpu");
     let qmp = args.take_value("--qmp")?;
     // An image made elsewhere (an installed root from the build
     // server), and the guest's network: `--forward HOST:GUEST` forwards
@@ -309,6 +311,11 @@ pub(crate) fn cmd_run(mut args: Args) -> Result<()> {
         extra_disk,
         ..Vm::new(vmm, arch, disk)
     };
+    let mut vm = vm;
+    if virtio_gpu {
+        vm.devices
+            .extend(["-device".into(), "virtio-gpu-pci".into()]);
+    }
 
     let mut cmd = vm.command()?;
     if vmm == Vmm::Qemu {

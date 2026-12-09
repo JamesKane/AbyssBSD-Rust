@@ -33,8 +33,8 @@ has not been checked against its exit.
 | Step | State on 2026-12-08 | Left |
 |---|---|---|
 | M-G.1: the core, `gop-kms` | Built. Captures on `gop-kms` for both architectures (`tests/graphics/`) | Check the exit's list: both reference machines |
-| M-G.2: fences, buffer sharing, `virtio-gpu` 2D | Synchronization objects, sync files and dma-buf are in `sys/drm` | The `virtio-gpu` driver; the graphics test suite (igt) |
-| M-G.3: `virtio-gpu` 3D | Not started | All of it |
+| M-G.2: fences, buffer sharing, `virtio-gpu` 2D | Synchronization objects, sync files and dma-buf are in `sys/drm`. The `virtio-gpu` driver shows Sway in QEMU on x86_64 (capture in `tests/graphics/`) | The graphics test suite (igt); the console on that display (`virtio-vga`), resizes, the cursor, and a device behind an IOMMU; the capture on arm64 |
+| M-G.3: `virtio-gpu` 3D | Not started. **15.1's `mesa-dri` has no Venus driver** (checked 2026-12-08, amd64), so the exit as written, Vulkan over Venus from stock packages, cannot be met; its OpenGL driver (`virgl`) is there | All of it, and a ruling on the exit |
 | M-G.4: the Orange Pi's display | Mode setting runs; Sway at 4K60 | Hotplug and backlight against the exit. Needs the board |
 | M-G.5: the Orange Pi's GPU (`panthor`) | Sway draws with OpenGL ES on it, using a test build of `libdrm` | **Not met with stock packages**: FreeBSD's `libdrm` does not find a GPU that is not on PCI. No Vulkan driver for it in 15.1's Mesa package. Needs the board |
 | M-G.6: AMD RDNA2 | On the X870E's Radeon 610M: display, video modes, and Sway with OpenGL ES | The Vulkan capture; parity with FreeBSD's `drm-kmod`; the Z690-A's card |

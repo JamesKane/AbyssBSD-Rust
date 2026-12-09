@@ -8,6 +8,10 @@
 //! first time. Without it the run is on a snapshot, so the image stays
 //! as it was. The checks are what the capture's log must say: Sway's
 //! renderer and a successful commit, and glmark2's renderer.
+//!
+//! With `--virtio-gpu` the card is `vtgpu`'s, a second display. `grim` reads
+//! the compositor's own buffer, so the run also asks QEMU what that display
+//! shows, and compares the two: only that says the pixels reached it.
 
 use std::fs;
 use std::net::TcpListener;
@@ -18,6 +22,7 @@ use std::time::{Duration, Instant};
 use crate::arch::Arch;
 use crate::cli::Args;
 use crate::qemu::{Net, Vm, Vmm};
+use crate::qmp::{Ppm, Qmp};
 use crate::util::{self, Result};
 
 const PACKAGES: &str = "sway foot fastfetch glmark2 grim seatd mesa-dri mesa-libs dejavu";
@@ -114,6 +119,7 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
             .unwrap_or_else(|| "build/graphics".into()),
     );
     let install = args.take_flag("--install");
+    let virtio_gpu = args.take_flag("--virtio-gpu");
     // Under emulation (arm64 on an x86 host) everything takes far longer.
     let slow: u64 = if cfg!(target_arch = "x86_64") && arch == Arch::Aarch64 {
         6
@@ -137,6 +143,11 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         qmp: Some(qmp.clone()),
         ..Vm::new(Vmm::Qemu, arch, PathBuf::from(&disk))
     };
+    let mut vm = vm;
+    if virtio_gpu {
+        vm.devices
+            .extend(["-device".into(), "virtio-gpu-pci,id=gpu0".into()]);
+    }
     let mut cmd = vm.command()?;
     vm.serial(
         &mut cmd,
@@ -162,8 +173,12 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         let s = format!("env ASSUME_ALWAYS_YES=yes IGNORE_OSVERSION=yes pkg install -y {PACKAGES}");
         util::run(&mut guest.ssh(&s))?;
     }
+    // The firmware's framebuffer is card0 and the virtio GPU card1.
+    let card = u32::from(virtio_gpu);
     guest
-        .out("chmod +x /root/run-sway.sh; (nohup /root/run-sway.sh >/dev/null 2>&1 &)")
+        .out(&format!(
+            "chmod +x /root/run-sway.sh; (WLR_DRM_DEVICES=/dev/dri/card{card} nohup /root/run-sway.sh >/dev/null 2>&1 &)"
+        ))
         .ok_or("could not start run-sway.sh")?;
     wait_for("the compositor and its clients", 240 * slow, || {
         guest
@@ -177,6 +192,31 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         .out(&format!("{WAYLAND_ENV} grim /root/accept.png"))
         .ok_or("grim failed")?;
     guest.scp_from("/root/accept.png", &shot)?;
+    // What the compositor drew, and what the device shows of it.
+    let shown = virtio_gpu
+        .then(|| -> Result<(usize, usize)> {
+            guest
+                .out(&format!("{WAYLAND_ENV} grim -t ppm /root/drawn.ppm"))
+                .ok_or("grim failed")?;
+            let (drawn, device) = (out.join("drawn.ppm"), out.join("device.ppm"));
+            guest.scp_from("/root/drawn.ppm", &drawn)?;
+            Qmp::connect(&qmp)?.screendump_of("gpu0", &device)?;
+            let drawn = Ppm::parse(&fs::read(&drawn)?)?;
+            let device = Ppm::parse(&fs::read(&device)?)?;
+            if (drawn.width, drawn.height) != (device.width, device.height) {
+                return Ok((0, 1));
+            }
+            let same = drawn
+                .rgb
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(device.rgb.as_chunks::<3>().0)
+                .filter(|(a, b)| a == b)
+                .count();
+            Ok((same, drawn.width * drawn.height))
+        })
+        .transpose()?;
     let log = guest
         .out("cat /var/log/sway.log")
         .ok_or("no /var/log/sway.log")?;
@@ -204,8 +244,13 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         ),
         ("glmark2 drew on llvmpipe", gl.contains("llvmpipe")),
     ];
+    // The jellyfish moves between the two captures; the rest stands still.
+    let device = shown.map(|(same, all)| {
+        println!("the device shows {}% of what was drawn", same * 100 / all);
+        ("the device shows what was drawn", same * 100 >= all * 70)
+    });
     let mut failed = false;
-    for (what, ok) in checks {
+    for (what, ok) in checks.into_iter().chain(device) {
         println!("{}: {what}", if ok { "ok" } else { "FAIL" });
         failed |= !ok;
     }

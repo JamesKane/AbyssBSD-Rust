@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: BSD-2-Clause
+//! The control queue's commands and answers (virtio 1.2 §5.7.6), the two
+//! dimensional set. All fields are little-endian.
+//!
+//! Behavior references: virtio 1.2 §5.7; sys/dev/virtio/gpu/virtio_gpu.h.
+
+use alloc::vec::Vec;
+
+use drm_fourcc::{Fourcc, format};
+
+pub const CMD_GET_DISPLAY_INFO: u32 = 0x0100;
+pub const CMD_RESOURCE_CREATE_2D: u32 = 0x0101;
+pub const CMD_RESOURCE_UNREF: u32 = 0x0102;
+pub const CMD_SET_SCANOUT: u32 = 0x0103;
+pub const CMD_RESOURCE_FLUSH: u32 = 0x0104;
+pub const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
+pub const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+pub const CMD_RESOURCE_DETACH_BACKING: u32 = 0x0107;
+pub const CMD_GET_EDID: u32 = 0x010a;
+
+pub const RESP_OK_NODATA: u32 = 0x1100;
+pub const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
+pub const RESP_OK_EDID: u32 = 0x1104;
+
+/// `VIRTIO_GPU_F_EDID`: the device answers `GET_EDID`.
+pub const F_EDID: u64 = 1 << 1;
+
+/// The control header: type, flags, fence, context, ring and padding.
+pub const HEADER: usize = 24;
+/// The most scanouts a device has.
+pub const MAX_SCANOUTS: usize = 16;
+/// The answer to `GET_DISPLAY_INFO`: a header and each scanout's rectangle,
+/// whether it is enabled, and flags.
+pub const DISPLAY_INFO: usize = HEADER + MAX_SCANOUTS * 24;
+/// The answer to `GET_EDID`: a header, the size, padding, and the bytes.
+pub const EDID_ANSWER: usize = HEADER + 8 + 1024;
+/// One range of a resource's backing: address, length, padding.
+pub const MEM_ENTRY: usize = 16;
+
+/// A rectangle of pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// A command, without its backing entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    GetDisplayInfo,
+    GetEdid {
+        scanout: u32,
+    },
+    Create2d {
+        resource: u32,
+        format: u32,
+        width: u32,
+        height: u32,
+    },
+    Unref {
+        resource: u32,
+    },
+    /// Resource 0 turns the scanout off.
+    SetScanout {
+        scanout: u32,
+        resource: u32,
+        rect: Rect,
+    },
+    Flush {
+        resource: u32,
+        rect: Rect,
+    },
+    /// Copies `rect` of the resource from its backing, whose first pixel of
+    /// the rectangle is `offset` bytes in.
+    TransferToHost {
+        resource: u32,
+        rect: Rect,
+        offset: u64,
+    },
+    /// Followed by `entries` ranges.
+    AttachBacking {
+        resource: u32,
+        entries: u32,
+    },
+    DetachBacking {
+        resource: u32,
+    },
+}
+
+impl Command {
+    /// The request's bytes.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut b = Vec::with_capacity(HEADER + 32);
+        let kind = match self {
+            Self::GetDisplayInfo => CMD_GET_DISPLAY_INFO,
+            Self::GetEdid { .. } => CMD_GET_EDID,
+            Self::Create2d { .. } => CMD_RESOURCE_CREATE_2D,
+            Self::Unref { .. } => CMD_RESOURCE_UNREF,
+            Self::SetScanout { .. } => CMD_SET_SCANOUT,
+            Self::Flush { .. } => CMD_RESOURCE_FLUSH,
+            Self::TransferToHost { .. } => CMD_TRANSFER_TO_HOST_2D,
+            Self::AttachBacking { .. } => CMD_RESOURCE_ATTACH_BACKING,
+            Self::DetachBacking { .. } => CMD_RESOURCE_DETACH_BACKING,
+        };
+        b.extend_from_slice(&kind.to_le_bytes());
+        b.resize(HEADER, 0);
+        let mut words = |w: &[u32]| {
+            for v in w {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+        };
+        match *self {
+            Self::GetDisplayInfo => {}
+            Self::GetEdid { scanout } => words(&[scanout, 0]),
+            Self::Create2d {
+                resource,
+                format,
+                width,
+                height,
+            } => words(&[resource, format, width, height]),
+            Self::Unref { resource } | Self::DetachBacking { resource } => words(&[resource, 0]),
+            Self::SetScanout {
+                scanout,
+                resource,
+                rect: r,
+            } => words(&[r.x, r.y, r.w, r.h, scanout, resource]),
+            Self::Flush { resource, rect: r } => words(&[r.x, r.y, r.w, r.h, resource, 0]),
+            Self::TransferToHost {
+                resource,
+                rect: r,
+                offset,
+            } => {
+                words(&[r.x, r.y, r.w, r.h]);
+                #[allow(clippy::cast_possible_truncation, reason = "the two halves")]
+                words(&[offset as u32, (offset >> 32) as u32, resource, 0]);
+            }
+            Self::AttachBacking { resource, entries } => words(&[resource, entries]),
+        }
+        b
+    }
+
+    /// The size of the answer it expects.
+    #[must_use]
+    pub fn answer_len(&self) -> usize {
+        match self {
+            Self::GetDisplayInfo => DISPLAY_INFO,
+            Self::GetEdid { .. } => EDID_ANSWER,
+            _ => HEADER,
+        }
+    }
+}
+
+/// The ranges of physical memory behind the pages at `pages` (each `page`
+/// bytes), with neighbors joined, as `ATTACH_BACKING` takes them.
+#[must_use]
+pub fn ranges(pages: &[u64], page: u32) -> Vec<(u64, u32)> {
+    let mut out: Vec<(u64, u32)> = Vec::new();
+    for &p in pages {
+        match out.last_mut() {
+            Some((at, len)) if *at + u64::from(*len) == p && len.checked_add(page).is_some() => {
+                *len += page;
+            }
+            _ => out.push((p, page)),
+        }
+    }
+    out
+}
+
+/// The entries' bytes.
+#[must_use]
+pub fn encode_ranges(r: &[(u64, u32)]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(r.len() * MEM_ENTRY);
+    for &(addr, len) in r {
+        b.extend_from_slice(&addr.to_le_bytes());
+        b.extend_from_slice(&len.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+    }
+    b
+}
+
+fn word(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// An answer's type.
+#[must_use]
+pub fn answer_type(b: &[u8]) -> u32 {
+    word(b, 0).unwrap_or(0)
+}
+
+/// The enabled scanouts of a `GET_DISPLAY_INFO` answer: number, width and
+/// height. Empty for any other answer.
+#[must_use]
+pub fn display_info(b: &[u8]) -> Vec<(u32, u32, u32)> {
+    let mut out = Vec::new();
+    if answer_type(b) != RESP_OK_DISPLAY_INFO {
+        return out;
+    }
+    for (n, i) in (0u32..).zip(0..MAX_SCANOUTS) {
+        let at = HEADER + i * 24;
+        if let (Some(w), Some(h), Some(on)) = (word(b, at + 8), word(b, at + 12), word(b, at + 16))
+            && on != 0
+        {
+            out.push((n, w, h));
+        }
+    }
+    out
+}
+
+/// The display identification data of a `GET_EDID` answer.
+#[must_use]
+pub fn edid(b: &[u8]) -> Option<&[u8]> {
+    if answer_type(b) != RESP_OK_EDID {
+        return None;
+    }
+    let n = usize::try_from(word(b, HEADER)?).ok()?;
+    b.get(HEADER + 8..)?
+        .get(..n.min(1024))
+        .filter(|e| !e.is_empty())
+}
+
+/// The device's name for a pixel format (§5.7.6.8, "resource formats": the
+/// bytes in memory order).
+#[must_use]
+pub fn resource_format(f: Fourcc) -> Option<u32> {
+    Some(match f {
+        format::ARGB8888 => 1,
+        format::XRGB8888 => 2,
+        format::ABGR8888 => 67,
+        format::XBGR8888 => 134,
+        _ => return None,
+    })
+}
