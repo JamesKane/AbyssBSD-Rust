@@ -116,6 +116,10 @@ struct Ring {
     pending: Vec<Option<Pending>>,
     /// Answers that were errors.
     errors: u32,
+    /// The last fence number given: numbers are given in the order the
+    /// commands are queued, as the host retires a ring's fences by number
+    /// (a fence queued after a higher one would never be reported).
+    fence_seq: u64,
 }
 
 impl Ring {
@@ -181,6 +185,7 @@ impl Control {
                 free: (0..n).collect(),
                 pending: (0..size).map(|_| None).collect(),
                 errors: 0,
+                fence_seq: 0,
             }),
         })
     }
@@ -196,7 +201,7 @@ impl Control {
         mut fence: Option<Arc<Completion>>,
         tries: u32,
     ) -> Option<u16> {
-        let request = cmd.encode();
+        let mut request = cmd.encode();
         let mut backing = if backing.is_empty() {
             None
         } else {
@@ -211,6 +216,10 @@ impl Control {
                 r.collect(&mut done);
                 r.free.pop().and_then(|slot| {
                     let at = slot * SLOT;
+                    if fence.is_some() {
+                        r.fence_seq += 1;
+                        request[8..16].copy_from_slice(&r.fence_seq.to_le_bytes());
+                    }
                     r.slots.copy_from_slice(at, &request);
                     r.slots.write_at::<u32>(at + ANSWER_AT, 0);
                     let base = r.slots.bus_addr() + u64::try_from(at).ok()?;
@@ -271,7 +280,9 @@ impl Control {
                     .get(usize::from(head))
                     .is_some_and(Option::is_some)
             };
-            drop(done);
+            // Other commands' answers may have come with it: their fences
+            // are finished here, or no one would.
+            self.finish(done);
             if !waiting {
                 let mut out = alloc::vec![0; answer.len()];
                 answer.copy_to_slice(0, &mut out);
