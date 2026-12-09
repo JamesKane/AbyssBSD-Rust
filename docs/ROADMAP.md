@@ -1017,9 +1017,12 @@ The X870E reports are in `tests/perf/x870e/results/2026-12-08-dc057fd-*`.
 down just after AbyssBSD's fifth boot and stopped. An `sshd` session had sent nothing for the
 runner's 5-second connect timeout. A system call trace of the same stall, reproduced later, shows
 `sshd-session` waiting for the reverse lookup of the client's address: the lab's router now and then
-does not answer, and the resolver waits 5 seconds. Stock FreeBSD meets the same thing: of 4,000
-identical queries to the router from each system on this machine, stock got no reply to 3 and
-AbyssBSD to none. The runner now allows 10 seconds. The suite was resumed and ran to 10 boots a side.
+does not answer, and the resolver waits 5 seconds. The counts are small and point both ways, as
+chance would: in short `ssh` logins AbyssBSD stalled 3 times in about 5,800 and stock not once in
+6,000; in 4,000 identical queries to the router from each system on this machine, timed, stock had
+3 that took 5 seconds or more and AbyssBSD none. Stock meets the lost reply too, so it is not ours.
+The runner now asks twice more before it calls the machine down. The suite was resumed and ran to
+10 boots a side.
 
 ## Release 2
 

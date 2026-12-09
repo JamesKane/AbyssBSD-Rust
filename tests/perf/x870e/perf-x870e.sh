@@ -35,8 +35,6 @@ PIN_MHZ=${P2_PIN_MHZ:-3000}
 PIN_PERF=${P2_PIN_PERF:-88}
 HERE=$(cd "$(dirname "$0")" && pwd)
 BUILD="abyss-build"
-# ConnectTimeout is longer than a resolver's 5 s: sshd looks up the client's
-# address before it sends anything, and a lost DNS reply must not read as down.
 SSHOPT="-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 mkdir -p "$S"
 fb() { timeout "${T:-120}" ssh $SSHOPT -o UserKnownHostsFile=$S/freebsd_known_hosts root@$B "$*" 2>/dev/null; }
@@ -229,6 +227,9 @@ for run in $(seq 0 $((RUNS - 1))); do
 				boot_to freebsd
 			fi
 			os=$(which_os)
+			# One silence is not "down": sshd looks up the client's address
+			# before it sends anything, and the router can lose the reply.
+			for retry in 1 2; do [ "$os" != down ] || { sleep 10; os=$(which_os); }; done
 			[ "$os" = "$side" ] || { log "machine is $os, not $side"; exit 1; }
 			push_inputs $side || { log "could not push the inputs to $side"; exit 1; }
 			log "run $((run + 1))/$RUNS: $side ($stage)"
