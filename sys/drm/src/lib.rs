@@ -30,6 +30,7 @@ mod ioctl;
 pub mod kms;
 mod kms_ioctl;
 pub mod resv;
+mod sw_sync;
 pub mod sync_file;
 pub mod syncobj;
 #[cfg(test)]

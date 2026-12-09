@@ -13,8 +13,23 @@ for t in core_* drm_read drm_import_export drm_fdinfo dumb_buffer kms_addfb_basi
 	prime_mmap prime_mmap_kms; do
 	[ -x "./$t" ] || continue
 	log=/root/igt-$t.log
-	timeout -s KILL 180 "./$t" > "$log" 2>&1
-	rc=$?
+	case $t in
+	syncobj_wait|syncobj_timeline)
+		# The "interrupted" cases fail on FreeBSD itself (timer_create takes
+		# SIGEV_SIGNAL | SIGEV_THREAD_ID, which is 5 there and invalid) and leave
+		# igt's hook installed, so the cases after them crash: run them last.
+		# (igt has no "all but" pattern: one run for each case.)
+		: > "$log"; rc=0
+		for sub in $("./$t" --list-subtests | grep -v -e -interrupted) $("./$t" --list-subtests | grep -e -interrupted); do
+			timeout -s KILL 60 "./$t" --run-subtest "$sub" >> "$log" 2>&1
+			r=$?; [ $r -ne 0 ] && [ $r -ne 77 ] && rc=$r
+		done
+		;;
+	*)
+		timeout -s KILL 180 "./$t" > "$log" 2>&1
+		rc=$?
+		;;
+	esac
 	subs=$(sed -n 's/^\(\[thread:[0-9]*\] \)\{0,1\}Subtest \([^ :]*\): \([A-Z]*\).*/\2 \3/p' "$log" | sort -u)
 	if [ -n "$subs" ]; then
 		echo "$subs" | while read -r sub result; do echo "$t/$sub $result"; done

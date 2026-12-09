@@ -127,6 +127,7 @@ pub fn register(driver: Arc<dyn DrmDriver>) -> Result<Arc<Card>, Errno> {
             let _ = card.render_path.set(rpath);
         }
     }
+    crate::sw_sync::register();
     CARDS.lock().insert(unit, Arc::downgrade(&card));
     if let Some(k) = card.driver.kms() {
         k.attach(unit);

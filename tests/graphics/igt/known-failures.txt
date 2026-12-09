@@ -3,3 +3,7 @@
 dumb_buffer/create-clear reads a write-only mapping; FreeBSD gives SIGSEGV (checked on 15.1 with shared memory)
 drm_read/invalid-buffer wants EFAULT before the read waits; on FreeBSD linuxkpi passes the buffer to drm_read unchecked (linux_file_read)
 core_auth/many-magics reopens the card through /proc/self/fd, which FreeBSD does not have
+syncobj_wait/wait-any-interrupted igt makes its signal timer with SIGEV_SIGNAL | SIGEV_THREAD_ID, which is 5 on FreeBSD; timer_create refuses it (kern_ktimer_create)
+syncobj_wait/wait-all-interrupted same
+syncobj_timeline/wait-any-interrupted same
+syncobj_timeline/wait-all-interrupted same

@@ -47,9 +47,13 @@ failure is in `igt/known-failures.txt`, each a Linux behaviour FreeBSD does not 
 listed case still fails. `igt` insists on a `debugfs`; an empty `tmpfs` at `/debug` stands in, and
 nothing that passes reads it.
 
-2026-12-08, x86_64: 91 passed, 250 skipped, 3 known failures. The skips are tests for Intel
-hardware and Intel tilings, and those that need Linux's `sw_sync` (all of `syncobj_wait` and
-`syncobj_timeline`).
+2026-12-08, x86_64: 277 passed, 60 skipped, 7 known failures. The skips are tests for Intel
+hardware and Intel tilings. `syncobj_wait` and `syncobj_timeline` run on `/dev/sw_sync`, a
+root-only timeline device that `sys/drm` makes with the first card (Linux has it in its debugging
+file system); it found five real faults in the synchronization objects, all fixed. Four of the
+failures are the `*-interrupted` cases: `igt` makes its timer with `SIGEV_SIGNAL |
+SIGEV_THREAD_ID`, which is 5 on FreeBSD and which `timer_create` refuses there too. They run last,
+each case in its own process, because a failed one leaves `igt`'s hook set and crashes the next.
 
 Boots the image in QEMU (a snapshot, unless `--install`, which also installs the packages),
 starts Sway, takes the capture with `grim`, and checks the logs: the pixman renderer, a successful

@@ -1258,6 +1258,44 @@ fn framebuffers() {
 }
 
 #[test]
+fn a_sw_sync_timeline_finishes_its_fences_as_it_is_advanced() {
+    use crate::sw_sync::{CREATE_FENCE, INC, Node};
+    use vfs::CharDevice;
+    setup();
+    let line = Node.instance(&s()).unwrap().unwrap();
+    let fence_at = |seqno: u32| {
+        let mut a = [0u8; 40];
+        a[..4].copy_from_slice(&seqno.to_le_bytes());
+        line.ioctl_file(&s(), CREATE_FENCE, &mut a, 3).unwrap();
+        let fd = i32::from_le_bytes(a[36..40].try_into().unwrap());
+        SYNC_FILES.lock().unwrap()[usize::try_from(fd - 201).unwrap()].clone()
+    };
+    let inc = |n: u32| {
+        let mut a = n.to_le_bytes();
+        line.ioctl_file(&s(), INC, &mut a, 3).unwrap();
+    };
+    let (two, zero) = (fence_at(2), fence_at(0));
+    assert!(zero.signaled(), "the timeline starts at 0");
+    assert!(!two.signaled());
+    inc(1);
+    assert!(!two.signaled());
+    inc(1);
+    assert!(two.signaled());
+    // A fence still going when the file closes is finished.
+    let late = fence_at(100);
+    assert!(!late.signaled());
+    drop(line);
+    assert!(late.signaled());
+    // Neither a short argument nor another request.
+    let line = Node.instance(&s()).unwrap().unwrap();
+    assert_eq!(
+        line.ioctl_file(&s(), CREATE_FENCE, &mut [0; 8], 3),
+        Err(Errno::EINVAL)
+    );
+    assert_eq!(line.ioctl_file(&s(), 7, &mut [0; 8], 3), Err(Errno::ENOTTY));
+}
+
+#[test]
 fn a_framebuffer_is_made_the_old_way_and_read_back() {
     let c = card(true, true);
     let f = open(&c);
@@ -3213,8 +3251,8 @@ fn a_timeline_object_signals_waits_and_answers_queries() {
     obj.add_point(3, Arc::new(crate::Done)).unwrap();
     obj.add_point(5, gate.clone() as Arc<dyn crate::Fence>)
         .unwrap();
-    // Points must grow.
-    assert_eq!(obj.add_point(4, Arc::new(crate::Done)), Err(Errno::EINVAL));
+    // A point out of order counts as the last (5): it finishes with the gate.
+    assert_eq!(obj.add_point(4, Arc::new(crate::Done)), Ok(()));
     // Query: last signalled is 3, last submitted 5.
     put(0xb100, &[0; 8]);
     let mut q = [0u8; 24];
