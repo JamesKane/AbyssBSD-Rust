@@ -213,6 +213,32 @@ O(log n) with each entry's largest free gap kept in the tree. `munmap` (`unmap_l
 5. Mesa's per-frame `mmap`/`munmap`/`close` of its own buffers (2+2+1 a frame) is Mesa's: the same on
    FreeBSD; a kernel that makes each cheap is the lever.
 
+### 7.4a Vulkan: `vkmark` on AbyssBSD (2026-12-09)
+
+Section 3's 2,273 is stock FreeBSD 16-CURRENT with the ported `panthor`, not AbyssBSD, so AbyssBSD's own
+`vkmark` had never been measured. Now it is: Mesa 26.2.2 `panvk` built on the board (FreeBSD side, the
+`sys/sysmacros.h` include the only source change; `-Dvulkan-drivers=panfrost -Dllvm=enabled -Dmesa-clc=enabled`,
+`PKG_CONFIG_PATH=/usr/local/llvm19/libdata/pkgconfig`, 1,028 steps, about 25 minutes), `vkmark` 2025.01 and
+its two missing libraries (`assimp`, `minizip`) unpacked from the FreeBSD 15 aarch64 packages, then, on
+AbyssBSD (main at `f3f0dba5`, profiler off): `vkmark --winsys headless -s 800x600`, the default scene list,
+as VectraOS's `esp-board-vkmark` runs it.
+
+| Run | Score |
+|---|---:|
+| unpinned | 8,593, 8,027, 8,655 |
+| big cores (CPUs 0-1, 6-11) | 8,580, 8,282 |
+| VectraOS (section 3) | 9,283 |
+| stock FreeBSD with the ported `panthor` (section 3) | 2,273 |
+
+AbyssBSD is within about 9% of VectraOS (runs differ by up to 8% among themselves) and 3.7 times stock
+FreeBSD's. The 4.1 gap of section 3 was FreeBSD's, not ours. Per scene we sit at 5,900-11,100 frames a
+second; the slowest are `effect2d` blur (5,865) and `shading` cel and phong (6,700).
+
+**So on both GL (4,830 against 4,838) and Vulkan (about 8,400 against 9,283), AbyssBSD's in-kernel stack is
+at or close to the microkernel's.** The evidence that triggered this reassessment does not hold for our
+kernel as it is now. What remains is VectraOS's small lead on the Vulkan scores, about 9%, in a test whose
+spread is 8%.
+
 ### 7.5 Fix 1 done (`f3f0dba5`): `mmap` placement
 
 **Measured without the profiler (the figures that count):** the same board, `gl_frames` 20,000 frames three
