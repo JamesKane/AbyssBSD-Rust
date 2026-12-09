@@ -64,7 +64,7 @@ use proto::{Command, Rect};
 use queue::Control;
 
 /// Entries wanted in the control queue.
-const QUEUE: u16 = 64;
+const QUEUE: u16 = 256;
 
 /// Entries wanted in the cursor queue.
 const CURSOR_QUEUE: u16 = 16;
