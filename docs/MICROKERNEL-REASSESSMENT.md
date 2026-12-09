@@ -117,9 +117,95 @@ through grants, which is what makes Tier 1 plausible.
 - If the gap is the stack and not the kernel: do we adopt VectraOS's techniques (render-target
   compression, write-back handling, the submit path) inside the monolith? That needs no ADR change.
 
-## 7. Next steps (nothing started)
+## 7. Findings, 2026-12-09 (experiments 1 and 2)
 
-1. Experiment 1 and 2 on the Orange Pi (ask first: the board is shared, per the notes).
-2. A one-page reading of VectraOS's submit and wake path against `panthor` in `drivers/gpu/arm`.
-3. After 1 and 2, decide whether experiment 3 is worth building. Then write the ADR amendment, or
-   record why not.
+### 7.1 Experiment 1: the kernel's share of a frame (Orange Pi, AbyssBSD, kernel profiler)
+
+Setup: main at `ed83737a`, release kernel, `abyss.prof` (a sample every 100 us on each CPU, user time one
+bucket), the user's own `tests/graphics/panthor/gl_frames` (an 800x600 clear and draw, `glFinish` each
+frame, no display) on the render node, Mesa 26.2.2 Panfrost, 12 CPUs. Reports are bracketed by
+`echo "kbench NAME" > /dev/console`. The stock FreeBSD kernel could not be profiled the same way (see
+7.3).
+
+| Run | Frame (wall) | Render thread busy | Kernel share of busy time |
+|---|---:|---:|---:|
+| `gl_frames` 30,000 frames | 0.278 ms (0.291 at the end) | 96% of one CPU | 62% (user 38%) |
+| `gl_frames upload` 20,000 frames | 0.95 ms | 93% | 58% |
+| glmark2 `build`, 10 s (0.244 ms a frame, 4,093 FPS) | 0.244 ms | about 0.8 CPUs over all threads | 60% |
+
+Reading: a frame is CPU-bound, not GPU-bound (the thread does not wait for the GPU; the GPU's 0.12 ms
+overlaps the CPU work), and **the kernel is about 0.17 ms of the 0.28 ms**, far above the "30% is a lead"
+mark in section 4. Per frame the process makes about 22 system calls (`truss -c`, 3,000 frames): 15
+`ioctl`, 2 `mmap`, 2 `munmap`, 1 `close`, 2 `_umtx_op`.
+
+Where the kernel's time goes (top 40 functions, grouped; share of all busy samples):
+
+| Group | `gl_frames` | `gl_frames upload` |
+|---|---:|---:|
+| Memory map: `mmap` placement, `munmap`, faults | 17.6% (about 52 us a frame) | 22.1% |
+| DRM, panthor, syncobj (`find`, `add_point`, `wait`, job fences, interrupt thread) | 14.5% | 9.9% |
+| System call entry and `ioctl` dispatch | 9.6% | 8.2% |
+| Heap allocation and `memcpy` | 5.4% | 4.9% |
+| Scheduler, interrupt, wait | 4.4% | 3.0% |
+| DMA cache maintenance, IOMMU invalidate | 1.6% | 0.9% |
+
+The largest single function is `VmMap::first_fit` (6.1%; 4.9% with upload): about 9 us for each of the
+60,000 `mmap` calls of the 30,000-frame run. `mmap` without an address places the mapping at the lowest
+free gap from the mapping base (`kernel/src/syscall/mem.rs`, `Process::mmap_base`), and `first_fit`
+(`sys/vm/src/map.rs`) walks the entries one by one until a gap fits. A render process has 334 entries (123
+of them guard pages), so a call visits hundreds. FreeBSD's `vm_map_findspace` finds the gap in
+O(log n) with each entry's largest free gap kept in the tree. `munmap` (`unmap_locked`, 4.1%) is the next.
+
+### 7.2 Experiment 2: the submit and wake path read against VectraOS (nothing run on VectraOS)
+
+- Submit, ours: `ioctl` entry allocates the argument buffer and copies in; `ensure_booted` takes the core
+  lock before every driver ioctl; per submission two `Vec`s, three to four `BTreeMap` lookups, one
+  `Arc<JobFence>`; one doorbell write, no firmware mailbox on the fast path (`panthor` `render.rs:367`,
+  `work.rs:852`). By reading about 1-3 us, which the profile (the ioctl, syncobj and panthor groups above:
+  about 25% of busy time over 15 ioctls) says is an underestimate: those are the number to look at.
+- Wake, ours: interrupt filter masks the block, the interrupt controller masks the line, a threaded handler
+  takes the core lock, walks the command-stream group slots, touches firmware shared memory, then
+  `wake_all` runs with the lock still held; the waiter was parked through a timer armed and cancelled for
+  each wait. Two thread hops, as on VectraOS. `GROUP_SUBMIT` also blocks in the kernel on each job's
+  in-fences; VectraOS passes the waits to its service and never sleeps for them.
+- VectraOS's 48 us of CPU before the GPU starts and 25 us to wake are client-visible figures, not
+  broken down into recording, IPC, service work and doorbell. VectraOS crosses a process boundary on submit
+  and on completion, and still has that floor. This is not evidence that its architecture is cheaper at the
+  boundary; it is evidence that its path has less work in it.
+
+### 7.3 What this says about the question
+
+- The kernel is not a small part of a frame here: 60% of the CPU time is in it. The Mali gap cannot be
+  said to be "in the stack, not the kernel".
+- The biggest costs are **in our monolith's own paths, not in its structure**: an O(n) placement search, a
+  per-ioctl allocate-and-copy and a global lock, per-submit `Vec`s and map lookups, and a locked wake path.
+  A microkernel would pay the same work and add a crossing; none of these is removed by splitting it.
+- So the evidence so far argues for fixing those paths first (they are needed by experiment 3 as well), and
+  does not yet support reversing ADR-0005. It does not rule out a gain from the split, because experiment 3
+  is still the only one that isolates architecture.
+- Stock FreeBSD on the same board was not measured: the board's `panthor.ko` and `komeda.ko` are built for
+  the debug (`GENERIC-HMP-IOMMU`) kernel and do not load into the no-debug one (`__mtx_assert`), so a
+  FreeBSD frame time would carry WITNESS. A stock baseline needs the modules rebuilt for the no-debug
+  kernel; `kbench p2` already compares the system calls themselves (`mmap`, `munmap`, `ioctl` cost) and
+  stays within the gate.
+
+### 7.4 Candidate fixes, from the largest
+
+1. `mmap` placement: keep each map chunk's largest gap and skip chunks that cannot hold the request
+   (`sys/vm/src/map.rs`, `map/entries.rs`; chunks hold 32 entries). Expected: most of the 17.6%.
+2. Per-ioctl cost: pool or stack-allocate the argument buffer for small ioctls; drop `ensure_booted`'s
+   lock for an atomic flag; keep the group by pointer in the file; no `Vec` per submission.
+3. Wake path: wake the waiter before the firmware bookkeeping, and not under the core lock; arm the wait
+   timer only when a deadline is near.
+4. `GROUP_SUBMIT` should hand waits to the driver's pending list, not sleep in the ioctl.
+5. Mesa's per-frame `mmap`/`munmap`/`close` of its own buffers (2+2+1 a frame) is Mesa's: the same on
+   FreeBSD; a kernel that makes each cheap is the lever.
+
+## 8. Next steps
+
+1. Fix 7.4 item 1 first (largest, and the single clearest algorithmic gap against FreeBSD), then rerun this
+   profile and compare. Then items 2-4.
+2. Time the phases of the wake path with the counter stamps (submit to doorbell, doorbell to interrupt,
+   interrupt to `wake_all`, `wake_all` to the thread running).
+3. Rebuild `panthor` and `komeda` for the no-debug FreeBSD kernel to have a stock frame time.
+4. After 1-3, decide whether experiment 3 is worth building. Then write the ADR amendment, or record why not.
