@@ -116,7 +116,7 @@ pub(crate) struct ThreeD {
     capsets: Vec<Capset>,
     /// The host-visible region, if the device has one.
     region: Option<Region>,
-    caps: SpinLock<Vec<((u32, u32), Arc<Vec<u8>>)>>,
+    caps: SpinLock<Vec<CapsetEntry>>,
     next_ctx: AtomicU32,
     next_res: AtomicU32,
     next_fence: AtomicU64,
@@ -247,7 +247,10 @@ impl ThreeD {
             _ => return Err(Errno::EINVAL),
         };
         // Four bytes: what the other side of this request writes.
-        cx.copy_out(u64_at(arg, 8), &(value as u32).to_le_bytes())?;
+        cx.copy_out(
+            u64_at(arg, 8),
+            &u32::try_from(value).unwrap_or(u32::MAX).to_le_bytes(),
+        )?;
         Ok(0)
     }
 
@@ -320,7 +323,7 @@ impl ThreeD {
             cx.copy_in(&mut raw, ptr)?;
         }
         let mut capset = 0;
-        for p in raw.chunks_exact(16) {
+        for p in raw.as_chunks::<16>().0 {
             let (param, value) = (u64_at(p, 0), u64_at(p, 8));
             match param {
                 CTX_PARAM_CAPSET_ID => {
@@ -687,7 +690,7 @@ impl ThreeD {
         if num_bo > 0 {
             let mut raw = alloc::vec![0u8; num_bo as usize * 4];
             cx.copy_in(&mut raw, bo_handles)?;
-            for h in raw.chunks_exact(4) {
+            for h in raw.as_chunks::<4>().0 {
                 let gem = cx.gem(u32_at(h, 0)).ok_or(Errno::ENOENT)?;
                 let res = blob_of(&gem)
                     .map(|b| b.res)
@@ -697,7 +700,11 @@ impl ThreeD {
                 }
             }
         }
-        let ring = (flags & EXECBUF_RING_IDX != 0).then_some(ring as u8);
+        let ring = if flags & EXECBUF_RING_IDX != 0 {
+            Some(u8::try_from(ring).map_err(|_| Errno::EINVAL)?)
+        } else {
+            None
+        };
         let wanted = flags & EXECBUF_FENCE_FD_OUT != 0 || !outs.is_empty();
         if !wanted {
             let c = Command::Submit3d {
@@ -752,6 +759,9 @@ struct Blob {
     mapped: bool,
     three: Arc<ThreeD>,
 }
+
+/// A capability set the host described: its (identifier, version) and data.
+type CapsetEntry = ((u32, u32), Arc<Vec<u8>>);
 
 /// A classic resource: the host's copy of a buffer with guest pages behind
 /// it, which the program moves between them with transfers. Given back when
