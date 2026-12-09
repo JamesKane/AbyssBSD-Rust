@@ -700,9 +700,6 @@ pub(super) fn flock(s: &Sleepable, fd: u64, how: u64) -> SysResult {
     Ok(0)
 }
 
-/// The largest ioctl argument kept on the stack (FreeBSD's `SYS_IOCTL_SMALL_SIZE`).
-const SMALL_IOCTL: usize = 128;
-
 /// `ioctl(fd, com, data)`.
 pub(super) fn ioctl(s: &Sleepable, fd: u64, com: u64, data: u64) -> SysResult {
     let p = process()?;
@@ -748,30 +745,18 @@ pub(super) fn ioctl(s: &Sleepable, fd: u64, com: u64, data: u64) -> SysResult {
         return Err(Errno::EBADF);
     }
     let len = usize::try_from(size).unwrap_or(0);
-    // A small argument lives on the stack, as FreeBSD's `kern_ioctl` keeps
-    // one of up to `SYS_IOCTL_SMALL_SIZE` bytes: a graphics client makes
-    // many of these a frame, and a heap block each was a visible share of
-    // the kernel's time.
-    let mut small = [0u8; SMALL_IOCTL];
-    let mut large = Vec::new();
-    let arg: &mut [u8] = if len <= SMALL_IOCTL {
-        &mut small[..len]
-    } else {
-        large.resize(len, 0);
-        &mut large[..]
-    };
+    let mut arg = alloc::vec![0u8; len];
     let copy_in = indirect.map_or(com & IOC_IN != 0, |i| i.copy_in);
     let copy_out = indirect.map_or(com & IOC_OUT != 0, |i| i.copy_out);
     if copy_in && len > 0 {
-        uaccess::copy_in(arg, data)?;
+        uaccess::copy_in(&mut arg, data)?;
     } else if indirect.is_none() && com & IOC_VOID != 0 && len == 4 {
         // An `int` passed by value.
         arg.copy_from_slice(&int(data).to_ne_bytes());
     } else if indirect.is_none() && com & IOC_VOID != 0 && len == 0 {
         // No argument: the driver gets the caller's value itself, as
         // FreeBSD's `data = &uap->data` (`HIDIOCGRDESC`'s pointer).
-        small[..8].copy_from_slice(&data.to_ne_bytes());
-        arg = &mut small[..8];
+        arg = data.to_ne_bytes().to_vec();
     }
     let ret = match com {
         FIONBIO | FIOASYNC => {
@@ -781,7 +766,7 @@ pub(super) fn ioctl(s: &Sleepable, fd: u64, com: u64, data: u64) -> SysResult {
             // has no asynchronous I/O: `EINVAL`). A file here that does
             // not know the request has nothing to do for it.
             if (f.flags() & bit != 0) != on {
-                match f.ioctl(s, com, arg) {
+                match f.ioctl(s, com, &mut arg) {
                     Ok(_) | Err(Errno::ENOTTY) => {}
                     Err(e) => return Err(e),
                 }
@@ -789,10 +774,10 @@ pub(super) fn ioctl(s: &Sleepable, fd: u64, com: u64, data: u64) -> SysResult {
             f.set_flags(bit, if on { bit } else { 0 });
             0
         }
-        _ => f.ioctl(s, com, arg)?,
+        _ => f.ioctl(s, com, &mut arg)?,
     };
     if copy_out && len > 0 {
-        uaccess::copy_out(data, arg)?;
+        uaccess::copy_out(data, &arg)?;
     }
     Ok(u64::try_from(ret).unwrap_or(0))
 }

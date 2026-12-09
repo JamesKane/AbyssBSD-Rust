@@ -152,8 +152,6 @@ pub(crate) struct Dev {
     pub(crate) core: Mutex<work::Core>,
     /// Why the firmware did not boot, once it failed; what `dev.panthor.N.mcu` says.
     boot_failed: SpinLock<Option<&'static str>>,
-    /// The firmware is running (`core.fw` is set): what every ioctl asks first, with no lock.
-    booted: AtomicBool,
     status: SpinLock<String>,
     /// Woken when jobs may have finished; and the waiters that asked to be told.
     pub(crate) done: WaitQueue,
@@ -201,10 +199,6 @@ impl Dev {
     /// Boots the firmware if it is not running yet (on the caller's thread: the image is read
     /// from the root file system).
     pub(crate) fn ensure_booted(&self, s: &Sleepable) -> Result<(), Errno> {
-        // The common case, once the firmware runs: no lock.
-        if self.booted.load(Ordering::Acquire) && !self.gone() {
-            return Ok(());
-        }
         if self.gone() || self.boot_failed.lock().is_some() {
             return Err(Errno::ENODEV);
         }
@@ -246,7 +240,6 @@ impl Dev {
                     b.git_sha
                 );
                 core.fw = Some(b);
-                self.booted.store(true, Ordering::Release);
                 // The firmware's events from here on come through the JOB interrupt.
                 control::unmask_block(&self.regs, panthor::regs::JOB_INT, u32::MAX);
                 Ok(())
@@ -533,7 +526,6 @@ impl Driver for Panthor {
                 queue: WaitQueue::new(),
                 core: Mutex::new(&CORE_LOCK, work::Core::new(info.as_present)),
                 boot_failed: SpinLock::new(None),
-                booted: AtomicBool::new(false),
                 status: SpinLock::new("MCU not started".into()),
                 done: WaitQueue::new(),
                 wakers: SpinLock::new(Vec::new()),
@@ -634,7 +626,6 @@ impl Driver for Panthor {
         // No job finishes from here on: each one's fence is signaled, with an error status, so
         // nothing waits for a GPU that is not there.
         d.fail_all(&mut core);
-        d.booted.store(false, Ordering::Release);
         if let Some(b) = core.fw.take() {
             b.shut_down(&d.regs, &|a| d.log(a));
         }
