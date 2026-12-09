@@ -169,6 +169,11 @@ thread deadlocks on its own lock). Then:
   without the "disabling linux-drm-syncobj-v1" message, so the manager is created (our kernel passes its
   `DRM_CAP_SYNCOBJ_TIMELINE` and `SYNCOBJ_EVENTFD`-returns-`ENOENT` probes), and `vkcube --wsi wayland` runs 35 s
   under it with no error from the driver. The port needs the patch; no kernel change was required.
+  A `WAYLAND_DEBUG=client` trace of `vkcube` shows Sway advertising `wp_linux_drm_syncobj_manager_v1`; Mesa binds
+  it only for its format and image-count queries and never for the window's surface (no `get_surface`,
+  `set_acquire_point` or `set_release_point`), so vkcube's frames go out with implicit sync. That is Mesa's Venus
+  window system code (explicit sync there needs the driver's timeline semaphore export through a syncobj), not
+  ours; the compositor side (advertised, sync file import/export, KMS fences) is what this checks.
 - **aarch64** (2026-12-09; QEMU `virt` under emulation on the x86_64 host, the host side being the same RADV
   device): the Venus driver and `deqp-vk` were built natively on the Orange Pi 6 Plus (FreeBSD 16-CURRENT; 2.5
   minutes for Mesa, with `venus/guest-mesa.sh`'s two changes) and run in the 15.1 aarch64 guest, which has no
