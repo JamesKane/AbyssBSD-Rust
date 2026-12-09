@@ -1,0 +1,31 @@
+perf on the Ryzen 9 7900X / X870E: AbyssBSD dc057fda vs FreeBSD 15.1-RELEASE GENERIC (stock)
+3 FreeBSD runs, 3 AbyssBSD runs; FreeBSD 15.1 userland on both
+
+freebsd: side=freebsd freq=3000 levels=4700/5875,3000/2550 cx=C1 ident=GENERIC
+abyss: side=abyss ident=ABYSSBSD freq=5439
+
+core class workers, AbyssBSD dc057fda vs FreeBSD 15.1-RELEASE GENERIC (stock), 3/3 runs
+ratio = median(AbyssBSD) / median(FreeBSD); pass <= 1.02; noisy = FreeBSD CV > 1%
+
+benchmark                     FreeBSD       AbyssBSD   ratio  95% CI              CV  verdict
+aml.load                 1322319.0 ns     91718.0 ns   0.069  [0.067, 0.070]   1.9%  Noisy
+aml.sta_crs             19044.6 ns/op   4466.9 ns/op   0.235  [0.228, 0.236]   1.7%  Noisy
+blk.nda.qd1.p50            71333.0 ns     71060.0 ns   0.996  [0.990, 0.996]   0.3%  Win
+blk.nda.qd1.p99            79188.0 ns     78924.0 ns   0.997  [0.991, 0.997]   0.3%  Win
+blk.nda.qd32             7800.5 ns/op   7778.7 ns/op   0.997  [0.996, 1.001]   0.1%  Pass
+blk.nda.seq             90356.7 ns/op  90917.5 ns/op   1.006  [0.994, 1.008]   0.4%  Pass
+dma.map                    11.7 ns/op      8.3 ns/op   0.714  [0.714, 0.714]   0.0%  Win
+gate.t1                    10.6 ns/op      8.6 ns/op   0.805  [0.805, 0.806]   0.0%  Win
+gate.t8                    17.6 ns/op      1.1 ns/op   0.061  [0.061, 0.061]   0.3%  Win
+intr.latency.p50              47.0 ns        36.0 ns   0.766  [0.553, 0.787]   0.0%  Win
+intr.latency.p99            1209.0 ns        86.0 ns   0.071  [0.063, 0.073]   0.5%  Win
+
+geometric mean ratio 0.389; 2 pass, 7 win, 0 slower, 2 noisy, 0 missing
+
+components (gate: geometric mean <= 1.02):
+aml                      2 benchmarks   0.128  pass
+blk                      4 benchmarks   0.999  pass
+dma                      1 benchmarks   0.714  pass
+gate                     2 benchmarks   0.222  pass
+intr                     2 benchmarks   0.233  pass
+xtask: perf: report in /home/jkane/.cache/abyss-p11/exit/perf-x870e/p3/report.txt

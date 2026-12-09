@@ -1,0 +1,57 @@
+perf on the Ryzen 9 7900X / X870E: AbyssBSD dc057fda vs FreeBSD 15.1-RELEASE GENERIC (stock)
+3 FreeBSD runs, 3 AbyssBSD runs; FreeBSD 15.1 userland on both
+
+freebsd: side=freebsd ident=GENERIC 15.1-RELEASE
+freebsd: cpu0 freq=3000 cx=C1
+freebsd: clock cpu0=2992
+freebsd: clock cpu6=2992
+freebsd: clock cpu14=2992
+freebsd: processes=46 load={ 0.02 0.01 0.00 }
+freebsd: side=freebsd ident=GENERIC 15.1-RELEASE
+freebsd: cpu0 freq=3000 cx=C1
+freebsd: clock cpu0=2992
+freebsd: clock cpu6=2992
+freebsd: clock cpu14=2992
+freebsd: processes=46 load={ 0.02 0.01 0.00 }
+abyss: side=abyss ident=ABYSSBSD 15.1-RELEASE
+abyss: cpu0 freq=2994 cx=none
+abyss: clock cpu0=2993
+abyss: clock cpu6=2994
+abyss: clock cpu14=2994
+abyss: processes=26 load={ 0.02 0.01 0.00 }
+abyss: side=abyss ident=ABYSSBSD 15.1-RELEASE
+abyss: cpu0 freq=2994 cx=none
+abyss: clock cpu0=2993
+abyss: clock cpu6=2994
+abyss: clock cpu14=2994
+abyss: processes=26 load={ 0.02 0.01 0.00 }
+
+core class all, AbyssBSD dc057fda vs FreeBSD 15.1-RELEASE GENERIC (stock), 3/3 runs
+ratio = median(AbyssBSD) / median(FreeBSD); pass <= 1.02; noisy = FreeBSD CV > 1%
+
+benchmark                     FreeBSD       AbyssBSD   ratio  95% CI              CV  verdict
+build.clean            408711650095.0 ns/op 410086240810.0 ns/op   1.003  [0.503, 1.008]  43.1%  Noisy
+build.incr             364172483151.0 ns/op 364888037063.0 ns/op   1.002  [0.487, 1.004]  45.2%  Noisy
+fs.suj.create            3321.8 ns/op   3963.2 ns/op   1.193  [1.170, 1.274]   1.0%  Slower
+fs.suj.extract         366735669.0 ns/op 365241565.0 ns/op   0.996  [0.656, 1.012]  25.8%  Noisy
+fs.suj.fsync            33632.3 ns/op   8617.4 ns/op   0.256  [0.256, 0.258]   0.2%  Win
+fs.suj.par_create        1584.0 ns/op   4802.6 ns/op   3.032  [2.823, 3.127]   4.8%  Noisy
+fs.suj.par_rename       10695.3 ns/op   7353.7 ns/op   0.688  [0.671, 0.706]   1.8%  Noisy
+fs.suj.par_unlink        3182.4 ns/op   2716.6 ns/op   0.854  [0.815, 0.873]   3.0%  Noisy
+fs.suj.remove          220116780.0 ns/op 86934817.0 ns/op   0.395  [0.389, 0.408]   2.3%  Noisy
+fs.suj.rename            5647.9 ns/op   5039.7 ns/op   0.892  [0.843, 0.916]   3.1%  Noisy
+fs.suj.unlink            3862.6 ns/op   2449.4 ns/op   0.634  [0.612, 0.637]   2.1%  Noisy
+kbuild.kernel          217505737796.0 ns/op 221221596613.0 ns/op   1.017  [0.992, 1.021]   1.5%  Noisy
+kbuild.toolchain       65048205667.0 ns/op 66276925074.0 ns/op   1.019  [0.982, 1.022]   1.7%  Noisy
+swap.in                  2817.4 ns/op   3698.7 ns/op   1.313  [1.259, 1.357]   2.4%  Noisy
+swap.out                10841.5 ns/op   4495.0 ns/op   0.415  [0.403, 0.436]   3.1%  Noisy
+swap.rand               63760.1 ns/op  84245.0 ns/op   1.321  [0.860, 1.439]   2.9%  Noisy
+
+geometric mean ratio 0.861; 0 pass, 1 win, 1 slower, 14 noisy, 0 missing
+
+components (gate: geometric mean <= 1.02):
+build                    2 benchmarks   1.003  pass
+fs.suj                   9 benchmarks   0.791  pass
+kbuild                   2 benchmarks   1.018  pass
+swap                     3 benchmarks   0.896  pass
+xtask: perf: report in /home/jkane/.cache/abyss-p11/exit/perf-x870e/p11/report.txt

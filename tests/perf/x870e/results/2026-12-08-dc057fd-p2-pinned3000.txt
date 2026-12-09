@@ -1,0 +1,61 @@
+perf on the Ryzen 9 7900X / X870E: AbyssBSD dc057fda vs FreeBSD 15.1-RELEASE GENERIC (stock)
+3 FreeBSD runs, 3 AbyssBSD runs; FreeBSD 15.1 userland on both
+
+freebsd: side=freebsd freq=3000 levels=4700/5875,3000/2550 cx=C1 ident=GENERIC
+abyss: side=abyss ident=ABYSSBSD freq=5434
+
+core class workers, AbyssBSD dc057fda vs FreeBSD 15.1-RELEASE GENERIC (stock), 3/3 runs
+ratio = median(AbyssBSD) / median(FreeBSD); pass <= 1.02; noisy = FreeBSD CV > 1%
+
+benchmark                     FreeBSD       AbyssBSD   ratio  95% CI              CV  verdict
+callout.armcancel          40.3 ns/op     26.1 ns/op   0.647  [0.638, 0.648]   0.9%  Win
+callout.latency.p50          616.0 ns       863.0 ns   1.401  [1.394, 1.441]   0.9%  Slower
+callout.latency.p99          856.0 ns       929.0 ns   1.085  [1.054, 1.162]   1.2%  Noisy
+ctxsw.cross               554.2 ns/op    394.8 ns/op   0.712  [0.697, 0.719]   0.4%  Win
+ctxsw.same                272.0 ns/op    174.1 ns/op   0.640  [0.639, 0.647]   0.3%  Win
+ipi.rtt                   619.5 ns/op    440.9 ns/op   0.712  [0.711, 0.712]   0.0%  Win
+malloc.hit.t1              18.1 ns/op     11.7 ns/op   0.649  [0.648, 0.650]   0.1%  Win
+malloc.hit.t8               2.3 ns/op      1.5 ns/op   0.646  [0.645, 0.659]   0.0%  Win
+malloc.miss.t1             20.8 ns/op     13.5 ns/op   0.645  [0.628, 0.670]   1.2%  Noisy
+malloc.miss.t8              3.6 ns/op      3.2 ns/op   0.886  [0.881, 0.894]   0.3%  Win
+mtx.t1                      5.8 ns/op      5.8 ns/op   1.000  [0.994, 1.003]   0.4%  Pass
+mtx.t2                      9.2 ns/op      6.9 ns/op   0.753  [0.666, 0.783]   7.0%  Noisy
+mtx.t4                     11.5 ns/op      7.5 ns/op   0.656  [0.645, 0.666]   1.0%  Noisy
+mtx.t8                     12.4 ns/op      7.2 ns/op   0.579  [0.558, 0.588]   2.2%  Noisy
+page.hit.t1                25.6 ns/op      8.9 ns/op   0.347  [0.329, 0.349]   3.2%  Noisy
+page.hit.t8                 3.2 ns/op      1.1 ns/op   0.344  [0.342, 0.346]   0.5%  Win
+page.miss.t1               25.9 ns/op     10.7 ns/op   0.414  [0.113, 0.439]  76.4%  Noisy
+rw.rd.t1                    6.9 ns/op      4.8 ns/op   0.695  [0.694, 0.697]   0.1%  Win
+rw.rd.t2                   38.5 ns/op     11.9 ns/op   0.308  [0.307, 0.310]   0.3%  Win
+rw.rd.t4                   47.0 ns/op     14.2 ns/op   0.301  [0.300, 0.304]   0.2%  Win
+rw.rd.t8                   98.4 ns/op     22.7 ns/op   0.231  [0.230, 0.232]   0.2%  Win
+rw.wr.t1                    5.8 ns/op      5.9 ns/op   1.023  [1.020, 1.035]   0.3%  Slower
+rw.wr.t2                    8.5 ns/op      6.9 ns/op   0.816  [0.799, 0.839]   0.5%  Win
+rw.wr.t4                   11.6 ns/op      7.7 ns/op   0.668  [0.665, 0.674]   0.3%  Win
+rw.wr.t8                   11.3 ns/op      7.6 ns/op   0.667  [0.634, 0.681]   3.1%  Noisy
+sx.rd.t1                    6.9 ns/op      4.9 ns/op   0.712  [0.708, 0.714]   0.0%  Win
+sx.rd.t2                   38.7 ns/op     18.9 ns/op   0.489  [0.486, 0.495]   0.1%  Win
+sx.rd.t4                   46.1 ns/op     15.3 ns/op   0.332  [0.331, 0.337]   0.3%  Win
+sx.rd.t8                   97.5 ns/op     23.9 ns/op   0.245  [0.243, 0.246]   0.4%  Win
+sx.wr.t1                    5.8 ns/op      6.0 ns/op   1.031  [1.023, 1.033]   0.5%  Slower
+sx.wr.t2                    8.6 ns/op      6.7 ns/op   0.778  [0.761, 0.805]   1.7%  Noisy
+sx.wr.t4                   12.5 ns/op      7.7 ns/op   0.618  [0.614, 0.634]   1.1%  Noisy
+sx.wr.t8                   12.7 ns/op      7.6 ns/op   0.599  [0.580, 0.606]   2.0%  Noisy
+tlb.shootdown            1647.2 ns/op   1545.5 ns/op   0.938  [0.935, 0.939]   0.2%  Win
+wakeup.latency.p50           941.0 ns       821.0 ns   0.872  [0.863, 0.882]   1.1%  Noisy
+wakeup.latency.p99           991.0 ns       861.0 ns   0.869  [0.849, 0.878]   0.6%  Win
+
+geometric mean ratio 0.621; 1 pass, 20 win, 3 slower, 12 noisy, 0 missing
+
+components (gate: geometric mean <= 1.02):
+callout                  3 benchmarks   0.994  pass
+ctxsw                    2 benchmarks   0.675  pass
+ipi                      1 benchmarks   0.712  pass
+malloc                   4 benchmarks   0.700  pass
+mtx                      4 benchmarks   0.732  pass
+page                     3 benchmarks   0.367  pass
+rw                       8 benchmarks   0.522  pass
+sx                       8 benchmarks   0.550  pass
+tlb                      1 benchmarks   0.938  pass
+wakeup                   2 benchmarks   0.871  pass
+xtask: perf: report in /home/jkane/.cache/abyss-p11/exit/perf-x870e/p2/report.txt

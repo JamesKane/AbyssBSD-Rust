@@ -1,0 +1,21 @@
+perf on the Ryzen 9 7900X / X870E: AbyssBSD dc057fda vs FreeBSD 15.1-RELEASE GENERIC (stock)
+10 FreeBSD runs, 10 AbyssBSD runs; FreeBSD 15.1 userland on both
+
+freebsd: side=freebsd ident=GENERIC 15.1-RELEASE
+freebsd: boot age=33 s
+freebsd: boot init_at=1189205 us getty_at=9112570 us
+abyss: side=abyss ident=ABYSSBSD 15.1-RELEASE
+abyss: boot age=28 s
+abyss: boot init_at=2159720 us getty_at=7784309 us
+
+core class all, AbyssBSD dc057fda vs FreeBSD 15.1-RELEASE GENERIC (stock), 10/10 runs
+ratio = median(AbyssBSD) / median(FreeBSD); pass <= 1.02; noisy = FreeBSD CV > 1%
+
+benchmark                     FreeBSD       AbyssBSD   ratio  95% CI              CV  verdict
+boot.kernel            9128240000.0 ns 7807432500.0 ns   0.855  [0.853, 0.857]   6.7%  Noisy
+
+geometric mean ratio 0.855; 0 pass, 0 win, 0 slower, 1 noisy, 0 missing
+
+components (gate: geometric mean <= 1.02):
+boot                     1 benchmarks   0.855  pass
+xtask: perf: report in /home/jkane/.cache/abyss-p11/exit/perf-x870e/boot/report.txt

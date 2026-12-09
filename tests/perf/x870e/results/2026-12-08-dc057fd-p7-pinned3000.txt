@@ -1,0 +1,48 @@
+perf on the Ryzen 9 7900X / X870E: AbyssBSD dc057fda vs FreeBSD 15.1-RELEASE GENERIC (stock)
+3 FreeBSD runs, 3 AbyssBSD runs; FreeBSD 15.1 userland on both
+
+freebsd: side=freebsd ident=GENERIC 15.1-RELEASE
+freebsd: cpu0 freq=3000 cx=C1
+freebsd: clock cpu0=2992
+freebsd: clock cpu6=2992
+freebsd: clock cpu14=2992
+freebsd: processes=46 load={ 0.08 0.04 0.01 }
+abyss: side=abyss ident=ABYSSBSD 15.1-RELEASE
+abyss: cpu0 freq=2991 cx=none
+abyss: clock cpu0=2992
+abyss: clock cpu6=2992
+abyss: clock cpu14=2994
+abyss: processes=26 load={ 0.03 0.01 0.00 }
+
+core class all, AbyssBSD dc057fda vs FreeBSD 15.1-RELEASE GENERIC (stock), 3/3 runs
+ratio = median(AbyssBSD) / median(FreeBSD); pass <= 1.02; noisy = FreeBSD CV > 1%
+
+benchmark                     FreeBSD       AbyssBSD   ratio  95% CI              CV  verdict
+sendfile.ktls            3487.7 ns/op   3493.9 ns/op   1.002  [1.002, 1.005]   0.2%  Pass
+sendfile.plain           3480.3 ns/op   3480.2 ns/op   1.000  [0.999, 1.000]   0.0%  Pass
+tcp.connect.lo          21040.0 ns/op  14049.5 ns/op   0.668  [0.666, 0.689]   1.0%  Win
+tcp.connect.net        205393.6 ns/op 216611.1 ns/op   1.055  [1.032, 1.055]   1.0%  Noisy
+tcp.cpu.rx               1044.9 ns/op    780.5 ns/op   0.747  [0.729, 1.070]  16.2%  Noisy
+tcp.cpu.tx                999.8 ns/op    964.4 ns/op   0.965  [0.784, 1.049]  10.2%  Noisy
+tcp.lo.s1                 204.6 ns/op    121.1 ns/op   0.592  [0.568, 0.704]  10.2%  Noisy
+tcp.lo.s4                 119.1 ns/op     93.3 ns/op   0.783  [0.681, 1.083]   3.1%  Noisy
+tcp.rr.lo.p50              14117.0 ns      6722.0 ns   0.476  [0.457, 0.484]   1.9%  Noisy
+tcp.rr.lo.p99              14968.0 ns      8104.0 ns   0.541  [0.523, 0.556]   1.7%  Noisy
+tcp.rr.net.p50             93876.0 ns     90198.0 ns   0.961  [0.960, 0.961]   0.0%  Win
+tcp.rr.net.p99            184346.0 ns    184123.0 ns   0.999  [0.999, 0.999]   0.0%  Win
+tcp.rx.s1                3480.5 ns/op   3480.3 ns/op   1.000  [1.000, 1.000]   0.0%  Pass
+tcp.rx.s4                3480.5 ns/op   3480.6 ns/op   1.000  [1.000, 1.000]   0.0%  Pass
+tcp.tx.s1                3480.4 ns/op   3480.4 ns/op   1.000  [1.000, 1.014]   0.0%  Pass
+tcp.tx.s4                3480.4 ns/op   3480.3 ns/op   1.000  [1.000, 1.000]   0.0%  Pass
+udp.rx.bulk              3426.1 ns/op   3426.1 ns/op   1.000  [1.000, 1.000]   0.0%  Win
+udp.rx.small             1246.5 ns/op   1238.4 ns/op   0.993  [0.970, 1.050]   1.6%  Noisy
+udp.tx.bulk              3532.4 ns/op   3426.1 ns/op   0.970  [0.969, 0.977]   0.5%  Win
+udp.tx.small              700.6 ns/op    709.6 ns/op   1.013  [0.998, 1.018]   0.7%  Pass
+
+geometric mean ratio 0.866; 7 pass, 5 win, 0 slower, 8 noisy, 0 missing
+
+components (gate: geometric mean <= 1.02):
+sendfile                 2 benchmarks   1.001  pass
+tcp                     14 benchmarks   0.816  pass
+udp                      4 benchmarks   0.994  pass
+xtask: perf: report in /home/jkane/.cache/abyss-p11/exit/perf-x870e/p7/report.txt

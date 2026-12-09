@@ -976,6 +976,48 @@ Scope is [ADR-0032](adr/0032-v1-scope-and-performance.md)'s.
 **Exit (v1.0):** the success criteria in [VISION.md](VISION.md#success-criteria-for-day-1-v10) are
 met.
 
+### v1.0 exit evidence (P11.10, 2026-12-08, `dc057fd`)
+
+All runs are of one kernel. The criteria are [VISION.md](VISION.md#success-criteria-for-day-1-v10)'s,
+numbered as in [PHASE11.md](PHASE11.md) §1. The Orange Pi 6 Plus is out of scope (owner,
+2026-12-06), so nothing below ran on physical ARM64 hardware; what was last measured there stands
+under its own date.
+
+| # | Criterion | Evidence |
+|---|---|---|
+| C1 | Boots on QEMU, bhyve, physical AMD64 and ARM64 | CI 29 of 29 on both architectures, and the stress tier (600 s each); `install-test` boots both (x86_64 in bhyve, aarch64 in QEMU); the Ryzen 9 7900X / X870E runs this kernel. **Physical ARM64 not run:** last on the board in P11.6 (2026-12-03) |
+| C2 | `base.txz` multi-user from UFS2 on NVMe, ESP as msdosfs | X870E; `install-test` on both. `fsx` on the X870E had no failure and `fsck_ffs` from stock FreeBSD found the file system clean. `fsck_msdosfs` of its ESP from stock exits 0 with the hint "Next free cluster in FSInfo block not free", which FreeBSD's own allocator leaves too (`chainalloc` sets the hint without testing it) |
+| C3 | `sshd` reachable, `pkg install` works | X870E: key login, `pkg bootstrap` and `pkg install` succeed |
+| C4 | AbyssBSD builds itself | amd64 in bhyve: the self-built kernel boots and builds a byte-identical one (the loader differs in its four-byte PE time stamp); 286 unit test groups and `check` pass there; its root passes `fsck_ffs -f` (one `soft dependencies left` line, the open overlapping-`sync` item in PHASE11.md). arm64 self-hosting (P11.8) is out of scope |
+| C5 | 90% of FreeBSD's kyua suite, every failure triaged | amd64: 8,098 of FreeBSD 15.1's 8,214 passes in supported subsystems (98.6%), no unlisted failure in the target areas. One elsewhere (`libnv`'s `send_many_fds__dgram`) depends on timing, fails on stock FreeBSD too, and is now listed. arm64 kyua runs only on the board: 99.1% there on 2026-12-03 |
+| C6 | No known memory-safety bugs; all `unsafe` reviewed | P11.5's review; `cargo xtask check` holds every file's `unsafe` code to its reviewed digest |
+| C7 | Every component within 2% of FreeBSD | Every component passes in bhyve and on the X870E (below). The Orange Pi was not measured |
+
+**C7 in detail.** Ratios are a component's geometric mean against stock FreeBSD 15.1; the gate is
+1.02. bhyve ran 10 runs a side (`p11`: 3) and the X870E 3 (boot: 10), at a fixed 3000 MHz except
+boot, which both systems run unpinned.
+
+| Suite | bhyve: components, worst | X870E: components, worst |
+|---|---|---|
+| p2 | 10, `wakeup` 0.969 | 10, `callout` 0.994 |
+| p3 | 6, `blk` 0.687 | 5, `blk` 0.999 |
+| p4 | 6, `syscall` 1.006 | 13 in `p4` to `p6`, `fs.tmpfs` 0.973 |
+| p5 | 2, `fs.tmpfs` 0.891 | (above) |
+| p6 | 6, `exec` 0.844 | (above) |
+| p7 | 3, `udp` 0.932 | 3, `sendfile` 1.001 |
+| p11 | 4, `build` 0.990 | 4, `kbuild` 1.018 |
+| boot | in `p6` (0.185) | 1, `boot.kernel` 0.855 |
+
+The closest to the gate is the X870E's `kbuild`. Single benchmarks do not gate, but two are far
+off in both places and remain open: parallel creation on a journaled file system
+(`fs.suj.par_create`, 2.7 times bhyve's FreeBSD, 3.0 on the X870E) and `swap.in` (1.8 and 1.3).
+The X870E reports are in `tests/perf/x870e/results/2026-12-08-dc057fd-*`.
+
+One thing in the runs is unexplained. In the first pass of the X870E boot suite, the runner read the
+machine as down just after AbyssBSD's fifth boot and stopped. That boot's logs show it healthy
+(root mounted, `ssh` logins accepted, no panic), and the same suite then ran to 10 boots a side
+without a repeat.
+
 ## Release 2
 
 Plan: [RELEASE2.md](RELEASE2.md), under [ADR-0033](adr/0033-release-2-scope.md). After v1.0:

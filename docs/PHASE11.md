@@ -18,10 +18,10 @@
 | C1 | Boots on QEMU, bhyve, a physical AMD64 and a physical ARM64 machine | Met (P8-P10) | Kept at exit |
 | C2 | `base.txz` multi-user from UFS2 on NVMe, ESP as msdosfs | Met | The damage found on the X870E's ESP is explained and fixed ([ROADMAP.md](ROADMAP.md), P10's carried item): a second mount, now refused, and a firmware that refuses some large writes, which the loader now avoids. The Orange Pi still has the old loader |
 | C3 | `sshd` reachable, `pkg install` works | Met in QEMU and bhyve (the networked boot cases install a package) | Confirm on both machines at exit |
-| C4 | AbyssBSD builds itself, with the pinned toolchain from `rustup-init` (§2) | Built and rebuilt on amd64 in bhyve (P11.1, P11.2); arm64 and the board are out of scope (2026-12-06) | The exit runs |
+| C4 | AbyssBSD builds itself, with the pinned toolchain from `rustup-init` (§2) | Built and rebuilt on amd64 in bhyve (P11.1, P11.2, and again at P11.10); arm64 and the board are out of scope (2026-12-06) | Nothing |
 | C5 | At least 90% of FreeBSD's kyua suite for supported subsystems, **every failure triaged** | **Met (P11.6, 2026-12-03):** 98.6% (amd64) and 99.1% (arm64) of FreeBSD's passes in supported subsystems, no unlisted failure | P11.6 |
 | C6 | No known memory-safety bugs; all `unsafe` documented **and reviewed** | **Met (P11.5, 2026-12-02).** Documented: Clippy denies an `unsafe` block without `SAFETY:`. Reviewed: every file with `unsafe` code (203) has a section in [UNSAFE-REVIEW.md](UNSAFE-REVIEW.md) and a digest in `docs/unsafe-review.tsv`; `cargo xtask check` fails when a file's `unsafe` code no longer matches its digest. The review found 20 defects, all fixed; the known-defect list ([HARDENING.md](HARDENING.md) §5) has no open memory-safety item | P11.5 |
-| C7 | Every component within 2% of FreeBSD, in bhyve and on both machines, no exceptions | P10's gates passed with exceptions that do not carry (below). The Orange Pi last gated at P9 | P11.7 |
+| C7 | Every component within 2% of FreeBSD, in bhyve and on both machines, no exceptions | **Met in bhyve and on the X870E** (P11.10, 2026-12-08). The Orange Pi last gated at P9 | The board, out of scope |
 
 **Owner's rulings (2026-12-06):** the X870E `syscall.getpid` timing is accepted. P11.8 and every run on the Orange Pi are out of scope.
 
@@ -1094,6 +1094,10 @@ On one kernel; a kernel change means they run again.
 - fsx with `fsck_ffs`, and `fsck_msdosfs` of each ESP from the other system.
 - `install-test` on both architectures (P11.9's exit, on the settled kernel).
 - **Exit:** C1-C7, each with its evidence in ROADMAP. Closing the phase is the owner's call.
+- **Run (2026-12-08, `dc057fd`):** everything above that does not need the Orange Pi passed; the
+  evidence is in [ROADMAP.md](ROADMAP.md) (Phase 11, "v1.0 exit evidence"). Not run, because the
+  board is out of scope: arm64 kyua, self-build, `sshd` and `pkg install`, and the board's gates.
+  The phase is not closed.
 
 ## 4. Order
 
