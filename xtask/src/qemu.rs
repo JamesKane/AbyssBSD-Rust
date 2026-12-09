@@ -124,6 +124,10 @@ pub(crate) struct Vm {
     pub(crate) nvme: bool,
     /// x86_64: no VGA, so the firmware has no framebuffer to leave behind.
     pub(crate) no_vga: bool,
+    /// A `virtio-gpu` with the host's Vulkan behind it (Venus): its memory
+    /// is shared with the host, and the host draws on its own display
+    /// (`egl-headless`). Needs a host GPU.
+    pub(crate) venus: bool,
     pub(crate) smp: u32,
     pub(crate) mem: String,
     pub(crate) gdb: bool,
@@ -262,6 +266,7 @@ pub(crate) fn cmd_run(mut args: Args) -> Result<()> {
     // A second display, driven by the `vtgpu` driver.
     let virtio_gpu = args.take_flag("--virtio-gpu");
     let no_vga = args.take_flag("--no-vga");
+    let venus = args.take_flag("--venus");
     let qmp = args.take_value("--qmp")?;
     // An image made elsewhere (an installed root from the build
     // server), and the guest's network: `--forward HOST:GUEST` forwards
@@ -315,7 +320,8 @@ pub(crate) fn cmd_run(mut args: Args) -> Result<()> {
         ..Vm::new(vmm, arch, disk)
     };
     let mut vm = vm;
-    vm.no_vga = no_vga;
+    vm.no_vga = no_vga || venus;
+    vm.venus = venus;
     if virtio_gpu {
         vm.devices
             .extend(["-device".into(), "virtio-gpu-pci".into()]);
@@ -387,6 +393,7 @@ impl Vm {
             disk,
             nvme: false,
             no_vga: false,
+            venus: false,
             smp: 4,
             mem: "1G".into(),
             gdb: false,
@@ -596,6 +603,18 @@ impl Vm {
         c.args(["-accel", accel, "-cpu", cpu]);
         c.arg("-smp").arg(self.smp.to_string());
         c.arg("-m").arg(&self.mem);
+        if self.venus {
+            // Blob resources are host-visible memory of the guest's.
+            c.arg("-object").arg(format!(
+                "memory-backend-memfd,id=mem1,size={},share=on",
+                self.mem
+            ));
+            c.args(["-machine", "memory-backend=mem1"]);
+            c.args([
+                "-device",
+                "virtio-gpu-gl-pci,id=gpu0,venus=on,blob=on,hostmem=512M",
+            ]);
+        }
         c.arg("-drive").arg(pflash(0, &code, true));
         c.arg("-drive").arg(pflash(1, &vars_copy, false));
         if self.arch == Arch::X86_64 {
@@ -667,11 +686,16 @@ impl Vm {
         if let Some(extra) = std::env::var_os("ABYSS_QEMU_EXTRA") {
             c.args(extra.to_string_lossy().split_whitespace());
         }
-        if let Some(vnc) = std::env::var_os("ABYSS_QEMU_VNC") {
+        if let Some(d) = std::env::var_os("ABYSS_QEMU_DISPLAY") {
+            // Any QEMU display (`egl-headless` for the 3D tests).
+            c.arg("-display").arg(d);
+        } else if let Some(vnc) = std::env::var_os("ABYSS_QEMU_VNC") {
             // A remote display, for tests that resize it (`127.0.0.1:77`).
             let mut spec = std::ffi::OsString::from("vnc=");
             spec.push(vnc);
             c.arg("-display").arg(spec);
+        } else if self.venus {
+            c.args(["-display", "egl-headless"]);
         } else if !self.display {
             c.args(["-display", "none"]);
         }

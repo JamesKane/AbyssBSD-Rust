@@ -57,7 +57,7 @@ mod dri;
 pub mod proto;
 mod queue;
 
-use display::{Layout, Memory, Scanout};
+use display::{Host, Layout, Memory, Scanout};
 use proto::{Command, Rect};
 use queue::Control;
 
@@ -281,6 +281,8 @@ pub struct VtGpu {
     /// The cursor queue, if the device has one.
     cursor: Option<Arc<Control>>,
     edid: bool,
+    /// What was negotiated.
+    features: u64,
     card: SpinLock<Option<Arc<Card>>>,
     screen: SpinLock<Option<Arc<Screen>>>,
     /// The interrupt for configuration changes (with its index), until
@@ -316,6 +318,54 @@ fn handler(d: &VtGpu, _: usize, s: &Sleepable) {
 }
 
 impl VtGpu {
+    /// What the host can render: its capability sets are listed, and, for
+    /// the one Venus is (Vulkan), a context is made and given back, to
+    /// know the host will serve it.
+    fn look_at_3d(&self) {
+        if self.features & proto::F_VIRGL == 0 {
+            return;
+        }
+        let n = self.dev.config32(proto::CFG_NUM_CAPSETS).min(16);
+        let blob = self.features & proto::F_RESOURCE_BLOB != 0;
+        let init = self.features & proto::F_CONTEXT_INIT != 0;
+        bus::manager().log(format_args!(
+            "vtgpu{}: 3D: {n} capability set(s){}{}",
+            self.unit,
+            if blob { ", blob resources" } else { "" },
+            if init { ", context init" } else { "" },
+        ));
+        for index in 0..n {
+            let Some((id, version, size)) = self
+                .host
+                .ask(Command::GetCapsetInfo { index })
+                .and_then(|a| proto::capset_info(&a))
+            else {
+                continue;
+            };
+            bus::manager().log(format_args!(
+                "vtgpu{}: capability set {id} ({}), version {version}, {size} bytes",
+                self.unit,
+                proto::capset_name(id)
+            ));
+            if id == proto::CAPSET_VENUS && init {
+                let made = self
+                    .host
+                    .ask(Command::CreateContext { ctx: 1, capset: id })
+                    .map(|a| proto::answer_type(&a));
+                bus::manager().log(format_args!(
+                    "vtgpu{}: a Venus context: answer {:#x}",
+                    self.unit,
+                    made.unwrap_or(0)
+                ));
+                self.host.send(
+                    Command::DestroyContext { ctx: 1 },
+                    alloc::vec::Vec::new(),
+                    None,
+                );
+            }
+        }
+    }
+
     /// The device says its display changed (`events_read`, then
     /// `events_clear`): its size is asked again; a new size becomes the
     /// connector's mode, the console follows it, and programs are told as
@@ -402,7 +452,9 @@ impl Driver for VtGpu {
             .bus_data_arc::<VirtioDevice>()
             .ok_or(AttachError::Decline)?;
         let features = dev
-            .negotiate(proto::F_EDID)
+            .negotiate(
+                proto::F_EDID | proto::F_VIRGL | proto::F_RESOURCE_BLOB | proto::F_CONTEXT_INIT,
+            )
             .map_err(|_| AttachError::Device("feature negotiation failed"))?;
         // Once a queue is set up the device may DMA: any failure from here
         // resets it before the memory goes.
@@ -443,6 +495,7 @@ impl Driver for VtGpu {
             host: Arc::new(host),
             cursor,
             edid: features & proto::F_EDID != 0,
+            features,
             card: SpinLock::new(None),
             screen: SpinLock::new(None),
             lines: SpinLock::new(lines),
@@ -523,6 +576,7 @@ impl Driver for VtGpu {
         }
         *self.screen.lock() = Some(screen);
         *self.card.lock() = Some(card);
+        self.look_at_3d();
         // Changes of the display's size arrive as configuration changes.
         let lines = core::mem::take(&mut *self.lines.lock());
         for (line, irq) in lines {

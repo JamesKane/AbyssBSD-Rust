@@ -204,6 +204,54 @@ fn commands_are_encoded_as_the_specification_lays_them_out() {
 }
 
 #[test]
+fn the_3d_commands_are_encoded_as_the_specification_lays_them_out() {
+    let words = |b: &[u8]| -> Vec<u32> {
+        b.chunks(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect()
+    };
+    let b = Command::GetCapsetInfo { index: 2 }.encode();
+    assert_eq!(words(&b), [0x108, 0, 0, 0, 0, 0, 2, 0]);
+    // The context is in the header; the capability set is the low byte of
+    // `context_init`; the name is 64 bytes.
+    let b = Command::CreateContext { ctx: 5, capset: 4 }.encode();
+    assert_eq!(b.len(), proto::HEADER + 8 + 64);
+    assert_eq!(words(&b[..proto::HEADER]), [0x200, 0, 0, 0, 5, 0]);
+    assert_eq!(words(&b[proto::HEADER..proto::HEADER + 8]), [0, 4]);
+    let b = Command::DestroyContext { ctx: 5 }.encode();
+    assert_eq!(words(&b), [0x201, 0, 0, 0, 5, 0]);
+    // The cursor queue's: position, resource, hot spot; negative positions
+    // are the same bits.
+    let b = Command::UpdateCursor {
+        scanout: 0,
+        x: -1,
+        y: 7,
+        resource: 9,
+        hot_x: 3,
+        hot_y: 4,
+    }
+    .encode();
+    assert_eq!(
+        words(&b),
+        [0x300, 0, 0, 0, 0, 0, 0, u32::MAX, 7, 0, 9, 3, 4, 0]
+    );
+    let b = Command::MoveCursor {
+        scanout: 0,
+        x: 5,
+        y: 6,
+    }
+    .encode();
+    assert_eq!(words(&b[proto::HEADER..]), [0, 5, 6, 0, 0, 0, 0, 0]);
+    // A capability set's description.
+    let mut a = vec![0u8; proto::HEADER + 16];
+    a[..4].copy_from_slice(&0x1102u32.to_le_bytes());
+    a[proto::HEADER..proto::HEADER + 12].copy_from_slice(&[4, 0, 0, 0, 1, 0, 0, 0, 160, 0, 0, 0]);
+    assert_eq!(proto::capset_info(&a), Some((4, 1, 160)));
+    assert_eq!(proto::capset_name(4), "venus");
+    assert_eq!(proto::capset_info(&a[..proto::HEADER]), None);
+}
+
+#[test]
 fn display_info_lists_the_enabled_scanouts() {
     let mut b = vec![0u8; proto::DISPLAY_INFO];
     let mut put = |at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
