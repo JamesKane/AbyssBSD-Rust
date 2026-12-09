@@ -126,7 +126,10 @@ fn a_hotplug_reaches_the_card_of_its_unit_only() {
     outputs::hotplug(88);
     outputs::hotplug(88);
     outputs::hotplug(90); // no card there: nothing happens
-    assert_eq!((a.load(Ordering::Relaxed), b.load(Ordering::Relaxed)), (2, 0));
+    assert_eq!(
+        (a.load(Ordering::Relaxed), b.load(Ordering::Relaxed)),
+        (2, 0)
+    );
     // A card that attaches again replaces its earlier listener.
     let ac = a.clone();
     outputs::on_hotplug(

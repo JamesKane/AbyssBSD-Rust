@@ -190,6 +190,14 @@ struct Link {
     /// The link was shut down: the next bring-up re-initialises the host
     /// side with a reset first (section 2.11.2, 2.1).
     reinit_next: AtomicBool,
+    /// The mode the encoder was enabled with, until it is disabled: a monitor
+    /// plugged in again gets the link and stream of this mode back, as the
+    /// display stack does not know the cable was out.
+    shown: SpinLock<Option<Mode>>,
+    /// Whether a monitor was there when the hot-plug line was last handled.
+    /// Bringing a link up moves the line itself (the block and the PHY are
+    /// reset), and an event that finds the same level as before is only that.
+    plugged: AtomicBool,
     /// What the monitor said, when last read.
     edid: SpinLock<Option<(Vec<u8>, edid::Edid)>>,
     sink_bpc: SpinLock<u32>,
@@ -210,6 +218,78 @@ impl Link {
         self.phy.power_down(s);
         self.phy.prepare();
         self.dptx.host_init(self.apb_mhz);
+    }
+
+    /// The link trained and the stream started for `m` (the part of an
+    /// enable that follows the host side's reset, which `again` asks for).
+    fn light(&self, s: &Sleepable, _channel: &Channel<'_>, m: &Mode, bpc: u32, again: bool) {
+        let l = self;
+        if again {
+            l.reinit(s);
+        }
+        // A sink just woken after the last link was shut down can refuse
+        // (NACK) the first requests (seen on the board between two
+        // modes): try again after a pause, and once more from a full
+        // re-initialisation of the host side.
+        let mut tried = l.dptx.link_up(s, m, bpc);
+        for attempt in 0..2 {
+            let Err(e) = &tried else { break };
+            let (hpd, status) = l.dptx.aux_snapshot();
+            bus::manager().log(format_args!(
+                "sky1_dp: link did not come up: {e:?} (hpd {hpd}, aux status {status:#x}), trying again"
+            ));
+            bus::manager().delay_us(100_000);
+            if attempt == 1 {
+                l.reinit(s);
+            }
+            tried = l.dptx.link_up(s, m, bpc);
+        }
+        let up = match tried {
+            Ok(up) => up,
+            Err(e) => {
+                let (hpd, status) = l.dptx.aux_snapshot();
+                bus::manager().log(format_args!(
+                    "sky1_dp: link did not come up: {e:?} (hpd {hpd}, aux status {status:#x})"
+                ));
+                return;
+            }
+        };
+        bus::manager().log(format_args!(
+            "sky1_dp: link up, {:?} x{}, {} bits a component",
+            up.trained.link.rate, up.trained.link.lanes, up.bpc
+        ));
+        let mut c = l.vid_clk0.lock().take();
+        if let Some(h) = c.as_mut() {
+            let _ = h.enable(s);
+        }
+        *l.vid_clk0.lock() = c;
+        if let Some(a) = &l.adapter {
+            a.set_pipeline0(sky1_dp_tx::stream::pixels_per_clock(m.clock_khz) == 2);
+        }
+        if let Err(e) = l.dptx.stream_on(m) {
+            bus::manager().log(format_args!("sky1_dp: stream did not start: {e:?}"));
+        }
+    }
+
+    /// The mode of a stream taken over from firmware: the monitor's mode whose
+    /// timing the running stream has, else its preferred one. Nothing enabled
+    /// the encoder, so nothing else says which it is.
+    fn running_mode(&self) -> Option<Mode> {
+        let modes = self
+            .edid
+            .lock()
+            .as_ref()
+            .map(|(_, e)| e.modes.clone())
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(edid::fallback_modes);
+        let offered: Vec<Mode> = modes.iter().map(|m| self.dptx.offered(m)).collect();
+        // Firmware lights the monitor's preferred mode, the first of its list,
+        // when the registers do not say otherwise.
+        offered
+            .iter()
+            .find(|m| self.dptx.stream_matches(m))
+            .or_else(|| offered.first())
+            .copied()
     }
 
     /// Reads the sink: capabilities, then the monitor's data. Whether a
@@ -255,7 +335,8 @@ impl EncoderHw for Encoder {
         let _channel = l.channel.lock(s);
         let bpc = *l.sink_bpc.lock();
         let m = *mode;
-        if l.adopted.swap(false, Ordering::AcqRel) {
+        *l.shown.lock() = Some(m);
+        let again = if l.adopted.swap(false, Ordering::AcqRel) {
             if l.dptx.stream_matches(&m) {
                 // The display is showing this already: join its video
                 // clock and leave everything as it is.
@@ -268,51 +349,11 @@ impl EncoderHw for Encoder {
                 return;
             }
             l.reinit(s);
-        } else if l.reinit_next.swap(false, Ordering::AcqRel) {
-            l.reinit(s);
-        }
-        // A sink just woken after the last link was shut down can refuse
-        // (NACK) the first requests (seen on the board between two
-        // modes): try again after a pause, and once more from a full
-        // re-initialisation of the host side.
-        let mut tried = l.dptx.link_up(s, &m, bpc);
-        for attempt in 0..2 {
-            let Err(e) = &tried else { break };
-            let (hpd, status) = l.dptx.aux_snapshot();
-            bus::manager().log(format_args!(
-                "sky1_dp: link did not come up: {e:?} (hpd {hpd}, aux status {status:#x}), trying again"
-            ));
-            bus::manager().delay_us(100_000);
-            if attempt == 1 {
-                l.reinit(s);
-            }
-            tried = l.dptx.link_up(s, &m, bpc);
-        }
-        let up = match tried {
-            Ok(up) => up,
-            Err(e) => {
-                let (hpd, status) = l.dptx.aux_snapshot();
-                bus::manager().log(format_args!(
-                    "sky1_dp: link did not come up: {e:?} (hpd {hpd}, aux status {status:#x})"
-                ));
-                return;
-            }
+            false
+        } else {
+            l.reinit_next.swap(false, Ordering::AcqRel)
         };
-        bus::manager().log(format_args!(
-            "sky1_dp: link up, {:?} x{}, {} bits a component",
-            up.trained.link.rate, up.trained.link.lanes, up.bpc
-        ));
-        let mut c = l.vid_clk0.lock().take();
-        if let Some(h) = c.as_mut() {
-            let _ = h.enable(s);
-        }
-        *l.vid_clk0.lock() = c;
-        if let Some(a) = &l.adapter {
-            a.set_pipeline0(sky1_dp_tx::stream::pixels_per_clock(m.clock_khz) == 2);
-        }
-        if let Err(e) = l.dptx.stream_on(&m) {
-            bus::manager().log(format_args!("sky1_dp: stream did not start: {e:?}"));
-        }
+        l.light(s, &_channel, &m, bpc, again);
     }
 
     fn disable(&self, s: &Sleepable) {
@@ -327,6 +368,7 @@ impl EncoderHw for Encoder {
         l.dptx.link_down();
         l.phy.link_off();
         l.reinit_next.store(true, Ordering::Release);
+        *l.shown.lock() = None;
     }
 }
 
@@ -433,18 +475,55 @@ fn filter(d: &SkyDp, _: usize, _: &IrqCx) -> Filter {
 /// level is read again here: events bounce.
 fn work(d: &SkyDp, _: usize, s: &Sleepable) {
     let l = &d.link;
-    let changed = d.hpd.swap(false, Ordering::AcqRel);
-    if changed {
+    let mut changed = false;
+    if d.hpd.swap(false, Ordering::AcqRel) {
         // After any commit under way, and the line's level is read only
         // then: it may drop and rise again while a link is brought up.
         let channel = l.channel.lock(s);
-        if l.dptx.connected() {
-            l.read_sink(&channel);
+        let now = l.dptx.connected();
+        changed = l.plugged.swap(now, Ordering::AcqRel) != now;
+        if !changed {
+            // The line's level is as it was: our own bring-up moved it.
+        } else if now {
+            let usable = l.read_sink(&channel);
+            let shown = *l.shown.lock();
+            bus::manager().log(format_args!(
+                "sky1_dp: monitor plugged in (sink {}, mode shown {})",
+                if usable { "read" } else { "not read" },
+                if shown.is_some() { "yes" } else { "no" }
+            ));
+            // The display stack was not told the cable was out, so the
+            // mode it has enabled is lit again here.
+            if let (true, Some(m)) = (usable, shown) {
+                let bpc = *l.sink_bpc.lock();
+                l.adopted.store(false, Ordering::Release);
+                l.reinit_next.store(false, Ordering::Release);
+                l.light(s, &channel, &m, bpc, true);
+            }
         } else {
+            // A stream firmware left running is the display stack's, though
+            // nothing enabled the encoder: its mode is found before the link
+            // goes, to be lit again when the monitor returns.
+            if l.adopted.load(Ordering::Acquire) && l.shown.lock().is_none() {
+                *l.shown.lock() = l.running_mode();
+            }
+            bus::manager().log(format_args!(
+                "sky1_dp: monitor unplugged (firmware stream {}, mode {})",
+                if l.adopted.load(Ordering::Acquire) {
+                    "kept"
+                } else {
+                    "replaced"
+                },
+                match *l.shown.lock() {
+                    Some(m) => alloc::format!("{}x{} {} kHz", m.hdisplay, m.vdisplay, m.clock_khz),
+                    None => alloc::string::String::from("not found"),
+                }
+            ));
             // Down at once, even before the display stack disables it.
             l.dptx.stream_off();
             l.dptx.link_down();
             l.phy.link_off();
+            l.reinit_next.store(true, Ordering::Release);
             *l.edid.lock() = None;
         }
     }
@@ -550,9 +629,12 @@ impl Driver for SkyDp {
             apb_mhz,
             adopted: AtomicBool::new(lit),
             reinit_next: AtomicBool::new(false),
+            shown: SpinLock::new(None),
+            plugged: AtomicBool::new(false),
             edid: SpinLock::new(None),
             sink_bpc: SpinLock::new(8),
         });
+        link.plugged.store(link.dptx.connected(), Ordering::Release);
         let irq = cx.irq(0)?;
         Ok(Self {
             link,
