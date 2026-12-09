@@ -263,3 +263,24 @@ fn display_info_lists_the_enabled_scanouts() {
     assert_eq!(proto::display_info(&b), [(1, 1280, 800)]);
     assert!(proto::display_info(&b[..proto::HEADER]).is_empty());
 }
+
+#[test]
+fn the_host_visible_region_is_first_fit_and_coalesces() {
+    let r = crate::region::Region::new(0x10_0000_0000, 16 * 4096);
+    let a = r.alloc(4096).unwrap();
+    let b = r.alloc(5000).unwrap();
+    let c = r.alloc(4096).unwrap();
+    assert_eq!((a, b, c), (0, 4096, 12288));
+    assert_eq!(r.phys(b), 0x10_0000_1000);
+    // A hole is filled before the end is used.
+    r.release(a, 4096);
+    assert_eq!(r.alloc(4096), Some(0));
+    r.release(0, 4096);
+    r.release(c, 4096);
+    r.release(b, 5000);
+    assert_eq!(r.free_bytes(), 16 * 4096);
+    // Everything coalesced: the whole region is one range again.
+    assert_eq!(r.alloc(16 * 4096), Some(0));
+    assert_eq!(r.alloc(1), None);
+    assert_eq!(r.alloc(0), None);
+}

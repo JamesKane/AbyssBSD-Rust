@@ -423,6 +423,37 @@ fn modern_capabilities_as_qemu_lays_them_out() {
 }
 
 #[test]
+fn shared_memory_regions_have_64_bit_offsets_and_lengths() {
+    let (cfg, f) = function(&[(8, 4, 0x1000, 0x2000)]);
+    // The 64-bit form: length 24, region ID 1, high halves after the 16
+    // bytes of the common part.
+    let at = 0x40;
+    {
+        let mut s = cfg.0.borrow_mut();
+        s[at + 2] = 24;
+        s[at + 5] = 1;
+        s[at + 16..at + 24].copy_from_slice(&[0; 8]);
+    }
+    // Zero high halves: the 32-bit values hold; the region is in the BAR
+    // (16 KiB) at base 0x8000_0000.
+    let r = crate::pci::shared_regions(|a| cfg.read32(f.addr, a), &f);
+    assert_eq!(
+        r,
+        [crate::SharedRegion {
+            id: 1,
+            phys: 0x8000_1000,
+            len: 0x2000
+        }]
+    );
+    // Too big for its BAR, a repeated ID, a short capability: left out.
+    let (cfg, f) = function(&[(8, 4, 0x3000, 0x2000)]);
+    cfg.0.borrow_mut()[0x42] = 24;
+    assert!(crate::pci::shared_regions(|a| cfg.read32(f.addr, a), &f).is_empty());
+    let (cfg, f) = function(&[(8, 4, 0, 0x1000)]);
+    assert!(crate::pci::shared_regions(|a| cfg.read32(f.addr, a), &f).is_empty());
+}
+
+#[test]
 fn modern_capabilities_are_validated() {
     // Common configuration outside its BAR, then a good one: the first
     // that fits wins.

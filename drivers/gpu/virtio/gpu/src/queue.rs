@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! The control queue: commands go in, and what each one held is given back
-//! when the device answers. No interrupt: answers are collected when the
-//! next command is sent.
+//! when the device answers. Answers are collected when the next command is
+//! sent, and, once the driver has set up the queue's interrupt, when the
+//! device raises it ([`Control::poll`]). A command with a fence is answered
+//! when its work is done, which finishes the fence.
 
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::any::Any;
+use core::sync::atomic::{AtomicBool, Ordering};
 
+use drm::Fence;
 use sync::SpinLock;
+use vfs::event::Wake;
 use virtio::Virtqueue;
 use vm::dma::{DmaCoherent, DmaTag};
 
@@ -15,12 +20,82 @@ use crate::display::Host;
 use crate::proto::{self, Command};
 
 /// A command's slot: the request, then the short answer.
-const SLOT: usize = 128;
-const ANSWER_AT: usize = 64;
+const SLOT: usize = 192;
+const ANSWER_AT: usize = 128;
 
 /// How long to wait for the device, in steps of [`STEP_US`]: a second.
 const TRIES: u32 = 10_000;
+/// For room in the queue behind work that may take long: a minute.
+const WAIT_TRIES: u32 = 600_000;
 const STEP_US: u64 = 100;
+
+/// The end of a command with a fence: the device's answer to it.
+pub(crate) struct Completion {
+    done: AtomicBool,
+    waiters: SpinLock<Vec<Arc<dyn Wake>>>,
+    control: Weak<Control>,
+}
+
+impl Completion {
+    fn complete(&self) {
+        self.done.store(true, Ordering::Release);
+        // Woken outside any lock of the queue: a waiter looks again.
+        let waiters = core::mem::take(&mut *self.waiters.lock());
+        for w in waiters {
+            w.wake();
+        }
+    }
+}
+
+impl Fence for Completion {
+    fn signaled(&self) -> bool {
+        if self.done.load(Ordering::Acquire) {
+            return true;
+        }
+        // Without waiting for the interrupt: whoever looks collects.
+        if let Some(c) = self.control.upgrade() {
+            c.poll();
+        }
+        self.done.load(Ordering::Acquire)
+    }
+
+    fn wait(&self, s: &sched::Sleepable, ns: u64) -> bool {
+        if self.signaled() {
+            return true;
+        }
+        let Some(c) = self.control.upgrade() else {
+            return self.signaled();
+        };
+        // Asleep until the interrupt collects the answer; a lost interrupt
+        // costs the timeout, not the wait.
+        let step = ns.min(5_000_000);
+        let mut left = ns;
+        while left > 0 {
+            if bus::manager().wait_timeout(
+                s,
+                &c.answers,
+                &mut || self.done.load(Ordering::Acquire),
+                step,
+            ) || self.signaled()
+            {
+                return true;
+            }
+            left = left.saturating_sub(step);
+        }
+        false
+    }
+
+    fn register(&self, w: &Arc<dyn Wake>) {
+        self.waiters.lock().push(Arc::clone(w));
+        // It may have finished before it was asked.
+        if self.done.load(Ordering::Acquire) {
+            let waiters = core::mem::take(&mut *self.waiters.lock());
+            for w in waiters {
+                w.wake();
+            }
+        }
+    }
+}
 
 /// What a command holds until the device answers it.
 struct Pending {
@@ -28,6 +103,9 @@ struct Pending {
     /// The backing entries it carries.
     backing: Option<DmaCoherent<u8>>,
     keep: Option<Arc<dyn Any + Send + Sync>>,
+    /// Finished when it is answered (an error answer finishes it too: the
+    /// work is over).
+    fence: Option<Arc<Completion>>,
 }
 
 struct Ring {
@@ -73,6 +151,9 @@ impl Ring {
 pub(crate) struct Control {
     tag: DmaTag,
     ring: SpinLock<Ring>,
+    /// Where those waiting for a fence sleep; woken when answers are
+    /// collected.
+    answers: sched::WaitQueue,
 }
 
 impl core::fmt::Debug for Control {
@@ -93,6 +174,7 @@ impl Control {
         let slots = tag.coherent::<u8>(n * SLOT).ok()?;
         Some(Self {
             tag,
+            answers: sched::WaitQueue::new(),
             ring: SpinLock::new(Ring {
                 vq,
                 slots,
@@ -111,6 +193,8 @@ impl Control {
         backing: &[u8],
         mut keep: Option<Arc<dyn Any + Send + Sync>>,
         answer: Option<&DmaCoherent<u8>>,
+        mut fence: Option<Arc<Completion>>,
+        tries: u32,
     ) -> Option<u16> {
         let request = cmd.encode();
         let mut backing = if backing.is_empty() {
@@ -120,7 +204,7 @@ impl Control {
             b.copy_from_slice(0, backing);
             Some(b)
         };
-        for _ in 0..TRIES {
+        for _ in 0..tries {
             let mut done = Vec::new();
             let head = {
                 let mut r = self.ring.lock();
@@ -149,6 +233,7 @@ impl Control {
                             slot,
                             backing: backing.take(),
                             keep: keep.take(),
+                            fence: fence.take(),
                         });
                     }
                     r.vq.kick();
@@ -156,9 +241,7 @@ impl Control {
                 })
             };
             // Freeing memory is not for a spin lock's holder.
-            for p in done {
-                drop((p.backing, p.keep));
-            }
+            self.finish(done);
             if head.is_some() {
                 return head;
             }
@@ -170,9 +253,15 @@ impl Control {
     /// Sends `cmd` and waits for its answer, `len` bytes or fewer: for the
     /// few questions asked at attach.
     pub(crate) fn ask(&self, cmd: Command) -> Option<Vec<u8>> {
-        let answer = self.tag.coherent::<u8>(cmd.answer_len()).ok()?;
+        self.ask_len(cmd, &[], cmd.answer_len())
+    }
+
+    /// As [`Control::ask`], for a command with `payload` after it and an
+    /// answer of `len` bytes.
+    pub(crate) fn ask_len(&self, cmd: Command, payload: &[u8], len: usize) -> Option<Vec<u8>> {
+        let answer = self.tag.coherent::<u8>(len).ok()?;
         answer.write_at::<u32>(0, 0);
-        let head = self.submit(cmd, &[], None, Some(&answer))?;
+        let head = self.submit(cmd, payload, None, Some(&answer), None, TRIES)?;
         for _ in 0..TRIES {
             let mut done = Vec::new();
             let waiting = {
@@ -280,6 +369,7 @@ impl Control {
                         slot,
                         backing: None,
                         keep: None,
+                        fence: None,
                     });
                 }
                 r.vq.kick();
@@ -291,6 +381,76 @@ impl Control {
     }
 }
 
+impl Control {
+    /// Sends `cmd` with `payload` after it, answered when its work is done:
+    /// the fence it gives finishes then. The caller may be made to wait for
+    /// room in the queue, as long as the work in it takes.
+    pub(crate) fn send_fenced(
+        self: &Arc<Self>,
+        cmd: Command,
+        payload: &[u8],
+        keep: Option<Arc<dyn Any + Send + Sync>>,
+    ) -> Option<Arc<Completion>> {
+        let fence = Arc::new(Completion {
+            done: AtomicBool::new(false),
+            waiters: SpinLock::new(Vec::new()),
+            control: Arc::downgrade(self),
+        });
+        self.submit(
+            cmd,
+            payload,
+            keep,
+            None,
+            Some(Arc::clone(&fence)),
+            WAIT_TRIES,
+        )?;
+        Some(fence)
+    }
+
+    /// Sends `cmd` with `payload` and waits as long as the device takes to
+    /// answer: the error of its answer is `false`.
+    pub(crate) fn run(&self, cmd: Command, payload: &[u8]) -> bool {
+        self.code(cmd, payload).is_some_and(|c| c < 0x1200)
+    }
+
+    /// As [`Control::run`], with the answer's type (`None` if there was
+    /// none).
+    pub(crate) fn code(&self, cmd: Command, payload: &[u8]) -> Option<u32> {
+        self.ask_len(cmd, payload, proto::HEADER)
+            .map(|a| proto::answer_type(&a))
+    }
+
+    /// Collects the answers there are, finishing their fences: what the
+    /// queue's interrupt does, and what waiting for a fence does.
+    pub(crate) fn poll(&self) {
+        let mut done = Vec::new();
+        if let Some(mut r) = self.ring.try_lock() {
+            r.collect(&mut done);
+        }
+        self.finish(done);
+    }
+
+    /// Finishes the fences of answered commands, wakes whoever sleeps for
+    /// them, and lets go of what the commands held.
+    fn finish(&self, done: Vec<Pending>) {
+        if done.is_empty() {
+            return;
+        }
+        for p in done {
+            if let Some(f) = &p.fence {
+                f.complete();
+            }
+            drop((p.backing, p.keep));
+        }
+        self.answers.wake_all();
+    }
+
+    /// Lets the device interrupt for the answers it puts back.
+    pub(crate) fn enable_interrupts(&self) {
+        self.ring.lock().vq.set_interrupts(true);
+    }
+}
+
 impl Host for Control {
     fn send(
         &self,
@@ -298,7 +458,9 @@ impl Host for Control {
         backing: Vec<u8>,
         keep: Option<Arc<dyn Any + Send + Sync>>,
     ) -> bool {
-        let ok = self.submit(cmd, &backing, keep, None).is_some();
+        let ok = self
+            .submit(cmd, &backing, keep, None, None, TRIES)
+            .is_some();
         if !ok {
             bus::manager().log(format_args!("vtgpu: the device is not answering"));
         }

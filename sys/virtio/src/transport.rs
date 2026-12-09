@@ -116,6 +116,8 @@ pub struct VirtioDevice {
     pub(crate) bus_id: alloc::string::String,
     /// The PCI class code of the function (base class, subclass, interface).
     pub(crate) pci_class: u32,
+    /// The shared memory regions the device offers.
+    pub(crate) shared: alloc::vec::Vec<SharedRegion>,
     pub(crate) regs: Regs,
     pub(crate) device_type: u32,
     pub(crate) vectors: Vectors,
@@ -127,10 +129,28 @@ pub struct VirtioDevice {
     pub(crate) access_platform: core::sync::atomic::AtomicBool,
 }
 
+/// A range of a device's memory that the processor and the device share
+/// (virtio 1.2 §2.10): for the GPU, memory the host maps its buffers into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SharedRegion {
+    /// The device type's number for what it is.
+    pub id: u8,
+    /// Where it starts, as the processor addresses it.
+    pub phys: u64,
+    /// Its size in bytes.
+    pub len: u64,
+}
+
 /// Address bits a legacy device reaches: a 32-bit page number of 4 KiB pages.
 const LEGACY_ADDR_BITS: u8 = 44;
 
 impl VirtioDevice {
+    /// The shared memory region `id`, if the device has one.
+    #[must_use]
+    pub fn shared_memory(&self, id: u8) -> Option<SharedRegion> {
+        self.shared.iter().find(|r| r.id == id).copied()
+    }
+
     /// The PCI class code of the function: a `virtio-vga` is a VGA controller
     /// (`0x03_00_00`), a plain `virtio-gpu` a display controller (`0x03_80_00`).
     #[must_use]

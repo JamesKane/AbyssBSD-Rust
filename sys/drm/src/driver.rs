@@ -139,6 +139,68 @@ impl IoctlCx<'_> {
         Ok((handle, gem))
     }
 
+    /// As [`IoctlCx::new_device_gem`], cached as `attr` says.
+    ///
+    /// # Errors
+    ///
+    /// As [`IoctlCx::new_device_gem`].
+    pub fn new_device_gem_with(
+        &self,
+        size: u64,
+        base: vm::Pfn,
+        range: Arc<dyn core::any::Any + Send + Sync>,
+        attr: vm::object::MemAttr,
+    ) -> Result<(u32, Arc<Gem>), Errno> {
+        let env = crate::env().ok_or(Errno::ENXIO)?;
+        let pages = size.div_ceil(addr::PAGE_SIZE);
+        let offset = self.file.card.alloc_offset(pages)?;
+        let gem = Gem::new_device_with(env.pages, size, offset, base, range, attr)?;
+        let handle = self.file.handles.lock().insert(Arc::clone(&gem))?;
+        Ok((handle, gem))
+    }
+
+    /// Makes a buffer of system memory (populated when touched) that
+    /// carries `tag`, and names it in this file.
+    ///
+    /// # Errors
+    ///
+    /// As [`IoctlCx::new_gem`].
+    pub fn new_tagged_gem(
+        &self,
+        size: u64,
+        placement: Placement,
+        tag: Arc<dyn core::any::Any + Send + Sync>,
+    ) -> Result<(u32, Arc<Gem>), Errno> {
+        let env = crate::env().ok_or(Errno::ENXIO)?;
+        let pages = size.div_ceil(addr::PAGE_SIZE);
+        let offset = self.file.card.alloc_offset(pages)?;
+        let gem = Gem::new_tagged(env.pages, size, offset, placement, tag)?;
+        let handle = self.file.handles.lock().insert(Arc::clone(&gem))?;
+        Ok((handle, gem))
+    }
+
+    /// The sync file the calling process's descriptor `fd` names, as the
+    /// fence it is.
+    ///
+    /// # Errors
+    ///
+    /// `EBADF`, `EINVAL` as the descriptor's kind says.
+    pub fn import_sync_file(&self, fd: i32) -> Result<Arc<dyn crate::Fence>, Errno> {
+        let env = crate::env().ok_or(Errno::ENXIO)?;
+        Ok((env.import_syncfile)(self.s, fd)?.fence())
+    }
+
+    /// Gives the calling process a descriptor (close on exec) for a sync
+    /// file of `fence`.
+    ///
+    /// # Errors
+    ///
+    /// The descriptor table's.
+    pub fn export_sync_file(&self, fence: Arc<dyn crate::Fence>) -> Result<i32, Errno> {
+        let env = crate::env().ok_or(Errno::ENXIO)?;
+        (env.export_syncfile)(self.s, crate::SyncFile::new(alloc::vec![fence]), true)
+    }
+
     /// The synchronisation object `handle` names in this file: its slot
     /// holds the fence of the last submission put there.
     #[must_use]

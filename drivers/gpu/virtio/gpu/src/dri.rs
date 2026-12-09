@@ -6,8 +6,8 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 
-/// Publishes `busid` for the card of `unit` (minor `unit`; it does not render).
-pub(crate) fn publish(s: &sched::Sleepable, unit: u32, busid: &str) {
+/// Publishes `busid` for the card of `unit` (minor `unit`, and `128 + unit` if it renders).
+pub(crate) fn publish(s: &sched::Sleepable, unit: u32, render: bool, busid: &str) {
     bus::manager().sysctl(s, &mut |t| {
         let root = t.root();
         let node = |t: &mut sysctl::Tree, parent, name: &str, desc: &str| {
@@ -41,18 +41,22 @@ pub(crate) fn publish(s: &sched::Sleepable, unit: u32, busid: &str) {
                 sysctl::Value::Int(Box::new(|| 1)),
             );
         }
-        if let Some(n) = node(t, root, "dev", "")
-            .and_then(|dev| node(t, dev, "drm", "Direct rendering nodes"))
-            .and_then(|drm| node(t, drm, &format!("{unit}"), "A node"))
+        if let Some(drm) =
+            node(t, root, "dev", "").and_then(|dev| node(t, dev, "drm", "Direct rendering nodes"))
         {
-            let busid = String::from(busid);
-            let _ = t.add_value(
-                n,
-                sysctl::Number::Auto,
-                "busid",
-                "Its device's bus address",
-                sysctl::Value::Str(Box::new(move |out| out.push_str(&busid))),
-            );
+            let minors = [Some(unit), render.then_some(128 + unit)];
+            for minor in minors.into_iter().flatten() {
+                if let Some(n) = node(t, drm, &format!("{minor}"), "A node") {
+                    let busid = String::from(busid);
+                    let _ = t.add_value(
+                        n,
+                        sysctl::Number::Auto,
+                        "busid",
+                        "Its device's bus address",
+                        sysctl::Value::Str(Box::new(move |out| out.push_str(&busid))),
+                    );
+                }
+            }
         }
     });
 }

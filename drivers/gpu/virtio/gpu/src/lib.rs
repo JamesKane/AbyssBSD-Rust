@@ -56,8 +56,10 @@ mod display;
 mod dri;
 pub mod proto;
 mod queue;
+mod region;
+mod render3d;
 
-use display::{Host, Layout, Memory, Scanout};
+use display::{Layout, Memory, Scanout};
 use proto::{Command, Rect};
 use queue::Control;
 
@@ -201,6 +203,9 @@ impl ConnectorHw for Connector {
 struct GpuCard {
     kms: Kms,
     screen: Arc<Screen>,
+    /// The 3D requests, if the host has them: the card then also has a
+    /// render node.
+    three: Option<Arc<render3d::ThreeD>>,
 }
 
 impl DrmDriver for GpuCard {
@@ -217,6 +222,23 @@ impl DrmDriver for GpuCard {
 
     fn kms(&self) -> Option<&Kms> {
         Some(&self.kms)
+    }
+
+    fn render(&self) -> bool {
+        self.three.is_some()
+    }
+
+    fn ioctl_cx(&self, cx: &drm::IoctlCx<'_>, nr: u8, arg: &mut [u8]) -> Result<usize, Errno> {
+        match &self.three {
+            Some(t) => t.ioctl(cx, nr, arg),
+            None => Err(Errno::ENOTTY),
+        }
+    }
+
+    fn file_closed(&self, file: u64) {
+        if let Some(t) = &self.three {
+            t.file_closed(file);
+        }
     }
 
     fn last_close(&self) {
@@ -245,7 +267,11 @@ impl DrmDriver for GpuCard {
     }
 }
 
-fn card(screen: &Arc<Screen>, cursor: Option<Arc<cursor::Cursor>>) -> Option<GpuCard> {
+fn card(
+    screen: &Arc<Screen>,
+    cursor: Option<Arc<cursor::Cursor>>,
+    three: Option<Arc<render3d::ThreeD>>,
+) -> Option<GpuCard> {
     let mut b = KmsBuilder::new(KmsLimits {
         min_width: 1,
         max_width: MAX_SIZE,
@@ -270,6 +296,7 @@ fn card(screen: &Arc<Screen>, cursor: Option<Arc<cursor::Cursor>>) -> Option<Gpu
     Some(GpuCard {
         kms: b.build().ok()?,
         screen: Arc::clone(screen),
+        three,
     })
 }
 
@@ -290,6 +317,10 @@ pub struct VtGpu {
     lines: SpinLock<Vec<(IrqLine, usize)>>,
     /// The device said its configuration changed.
     changed: AtomicBool,
+    /// The device put answers on the control queue.
+    answers: AtomicBool,
+    /// The 3D side, if the host has it.
+    three: SpinLock<Option<Arc<render3d::ThreeD>>>,
 }
 
 impl core::fmt::Debug for VtGpu {
@@ -298,78 +329,41 @@ impl core::fmt::Debug for VtGpu {
     }
 }
 
-/// The device's interrupt: only a configuration change is looked for (the
-/// control queue is polled).
-fn filter(d: &VtGpu, _: usize, _: &IrqCx) -> Filter {
+/// The device's interrupt: the control queue has answers, or the
+/// configuration changed.
+fn filter(d: &VtGpu, irq: usize, _: &IrqCx) -> Filter {
     // On a shared line the status byte says whether it was this device
-    // (reading it clears it); a vector of its own is the device's.
-    let isr = if d.dev.shared_line() { d.dev.isr() } else { 2 };
-    if isr & 2 == 0 {
+    // (reading it clears it); a vector of its own is the device's, for
+    // what it was given to.
+    let isr = if d.dev.shared_line() {
+        d.dev.isr()
+    } else {
+        let queue = d.dev.queue_irq(0) == Some(irq);
+        let config = d.dev.config_irq() == Some(irq);
+        u8::from(queue) | u8::from(config) << 1
+    };
+    if isr & 3 == 0 {
         return Filter::Stray;
     }
-    d.changed.store(true, Ordering::Release);
+    if isr & 1 != 0 {
+        d.answers.store(true, Ordering::Release);
+    }
+    if isr & 2 != 0 {
+        d.changed.store(true, Ordering::Release);
+    }
     Filter::Schedule
 }
 
 fn handler(d: &VtGpu, _: usize, s: &Sleepable) {
+    if d.answers.swap(false, Ordering::AcqRel) {
+        d.host.poll();
+    }
     if d.changed.swap(false, Ordering::AcqRel) {
         d.display_changed(s);
     }
 }
 
 impl VtGpu {
-    /// What the host can render: its capability sets are listed, and, for
-    /// the one Venus is (Vulkan), a context is made and given back, to
-    /// know the host will serve it.
-    fn look_at_3d(&self) {
-        if self.features & proto::F_VIRGL == 0 {
-            return;
-        }
-        let n = self.dev.config32(proto::CFG_NUM_CAPSETS).min(16);
-        let blob = self.features & proto::F_RESOURCE_BLOB != 0;
-        let init = self.features & proto::F_CONTEXT_INIT != 0;
-        bus::manager().log(format_args!(
-            "vtgpu{}: 3D: {n} capability set(s){}{}",
-            self.unit,
-            if blob { ", blob resources" } else { "" },
-            if init { ", context init" } else { "" },
-        ));
-        for index in 0..n {
-            let Some((id, version, size)) = self
-                .host
-                .ask(Command::GetCapsetInfo { index })
-                .and_then(|a| proto::capset_info(&a))
-            else {
-                continue;
-            };
-            bus::manager().log(format_args!(
-                "vtgpu{}: capability set {id} ({}), version {version}, {size} bytes",
-                self.unit,
-                proto::capset_name(id)
-            ));
-            if id == proto::CAPSET_VENUS && init {
-                let made = self
-                    .host
-                    .ask(Command::CreateContext { ctx: 1, capset: id })
-                    .map(|a| proto::answer_type(&a));
-                bus::manager().log(format_args!(
-                    "vtgpu{}: a Venus context: answer {:#x}",
-                    self.unit,
-                    made.unwrap_or(0)
-                ));
-                self.host.send(
-                    Command::DestroyContext { ctx: 1 },
-                    alloc::vec::Vec::new(),
-                    None,
-                );
-            }
-        }
-    }
-
-    /// The device says its display changed (`events_read`, then
-    /// `events_clear`): its size is asked again; a new size becomes the
-    /// connector's mode, the console follows it, and programs are told as
-    /// for a monitor that was plugged in.
     fn display_changed(&self, s: &Sleepable) {
         let events = self.dev.config32(CFG_EVENTS_READ);
         if events & EVENT_DISPLAY == 0 {
@@ -482,12 +476,15 @@ impl Driver for VtGpu {
             Ok((control, cursor))
         })();
         let (host, cursor) = built.inspect_err(|_| dev.reset())?;
-        // Without an interrupt for it, the display keeps the size it had.
+        // Without an interrupt for it, the display keeps the size it had,
+        // and the control queue's answers are collected when it is next used.
         let mut lines = Vec::new();
-        if let Some(irq) = dev.config_irq()
-            && let Ok(line) = cx.irq(irq)
-        {
-            lines.push((line, irq));
+        for irq in [dev.config_irq(), dev.queue_irq(0)].into_iter().flatten() {
+            if !lines.iter().any(|&(_, i)| i == irq)
+                && let Ok(line) = cx.irq(irq)
+            {
+                lines.push((line, irq));
+            }
         }
         Ok(Self {
             dev,
@@ -500,6 +497,8 @@ impl Driver for VtGpu {
             screen: SpinLock::new(None),
             lines: SpinLock::new(lines),
             changed: AtomicBool::new(false),
+            answers: AtomicBool::new(false),
+            three: SpinLock::new(None),
         })
     }
 
@@ -534,7 +533,9 @@ impl Driver for VtGpu {
             .cursor
             .clone()
             .map(|queue| Arc::new(cursor::Cursor::new(number, Arc::clone(&self.host), queue)));
-        let driver = card(&screen, cursor).ok_or(AttachError::Device("no card"))?;
+        let three = render3d::ThreeD::probe(&self.host, &self.dev, self.unit, self.features);
+        *self.three.lock() = three.clone();
+        let driver = card(&screen, cursor, three).ok_or(AttachError::Device("no card"))?;
         let card = drm::register(Arc::new(driver))
             .map_err(|_| AttachError::Device("registering the card"))?;
         bus::manager().log(format_args!(
@@ -542,7 +543,12 @@ impl Driver for VtGpu {
             self.unit,
             card.unit()
         ));
-        dri::publish(cx.sleepable(), card.unit(), self.dev.bus_id());
+        dri::publish(
+            cx.sleepable(),
+            card.unit(),
+            self.three.lock().is_some(),
+            self.dev.bus_id(),
+        );
         // The console moves to this display, in place of the firmware's.
         match console::Console::new(&self.host, number, width, height, None) {
             None => bus::manager().log(format_args!(
@@ -576,11 +582,15 @@ impl Driver for VtGpu {
         }
         *self.screen.lock() = Some(screen);
         *self.card.lock() = Some(card);
-        self.look_at_3d();
-        // Changes of the display's size arrive as configuration changes.
+        // Changes of the display's size, and the control queue's answers,
+        // arrive as interrupts.
         let lines = core::mem::take(&mut *self.lines.lock());
+        let any = !lines.is_empty();
         for (line, irq) in lines {
             cx.interrupt(line, Some(filter), Some(handler), irq)?;
+        }
+        if any {
+            self.host.enable_interrupts();
         }
         Ok(())
     }

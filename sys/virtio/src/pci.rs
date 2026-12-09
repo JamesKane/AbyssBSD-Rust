@@ -22,7 +22,7 @@ use pci::bus::PciChild;
 use pci::{BarKind, Function, caps};
 
 use crate::transport::{COMMON_SIZE, Regs, Vectors, Window};
-use crate::{VENDOR, VirtioDevice, device_name};
+use crate::{SharedRegion, VENDOR, VirtioDevice, device_name};
 
 /// Device IDs: transitional devices, then modern-only ones.
 const DEVICE_MIN: u16 = 0x1000;
@@ -44,6 +44,7 @@ const CAP_COMMON: u8 = 1;
 const CAP_NOTIFY: u8 = 2;
 const CAP_ISR: u8 = 3;
 const CAP_DEVICE: u8 = 4;
+const CAP_SHARED_MEMORY: u8 = 8;
 
 /// The device type a function carries, if it is a virtio device.
 fn device_type(i: &PciIdent) -> Option<u32> {
@@ -124,6 +125,45 @@ pub(crate) fn modern_caps(read32: impl Fn(u16) -> u32, f: &Function) -> Option<M
         isr: isr?,
         device,
     })
+}
+
+/// The shared memory regions the device offers (virtio 1.2 §4.1.4.7): each
+/// is a range of a memory BAR, named by an ID the device type defines (the
+/// GPU's host-visible memory is ID 1). The capability is the common one
+/// with the high halves of the offset and the length after it; a region
+/// outside its BAR, or an ID given twice, is left out.
+pub(crate) fn shared_regions(read32: impl Fn(u16) -> u32, f: &Function) -> Vec<SharedRegion> {
+    let read8 = |at: u16| read32(at & !3).to_le_bytes()[usize::from(at & 3)];
+    let mut found: Vec<SharedRegion> = Vec::new();
+    for c in f.caps.iter().filter(|c| c.id == caps::id::VENDOR) {
+        let at = u16::from(c.offset);
+        if read8(at + 3) != CAP_SHARED_MEMORY || read8(at + 2) < 24 {
+            continue;
+        }
+        let id = read8(at + 5);
+        let bar = read8(at + 4);
+        let offset = u64::from(read32(at + 8)) | u64::from(read32(at + 16)) << 32;
+        let len = u64::from(read32(at + 12)) | u64::from(read32(at + 20)) << 32;
+        let Some(b) = f
+            .bars
+            .iter()
+            .find(|b| b.index == bar && b.kind != BarKind::Io)
+        else {
+            continue;
+        };
+        let Some(end) = offset.checked_add(len) else {
+            continue;
+        };
+        if len == 0 || end > b.size || found.iter().any(|r| r.id == id) {
+            continue;
+        }
+        found.push(SharedRegion {
+            id,
+            phys: b.base + offset,
+            len,
+        });
+    }
+    found
 }
 
 /// A `virtio_pciN` instance (either interface).
@@ -298,6 +338,7 @@ impl Driver for Modern {
         let mut dev = VirtioDevice {
             bus_id: bus_id(f),
             pci_class: f.header.ident.class,
+            shared: shared_regions(|at| child.read32(at), f),
             regs: Regs::Modern {
                 grants,
                 common,
@@ -356,6 +397,7 @@ impl Driver for Legacy {
         let mut dev = VirtioDevice {
             bus_id: bus_id(&child.function),
             pci_class: child.function.header.ident.class,
+            shared: Vec::new(),
             regs: Regs::Legacy { io, msix: false },
             device_type: u32::from(i.subdevice),
             vectors: Vectors::None,

@@ -155,31 +155,82 @@ impl Gem {
         base: vm::Pfn,
         range: Arc<dyn core::any::Any + Send + Sync>,
     ) -> Result<Arc<Self>, Errno> {
+        Self::new_device_with(
+            pages,
+            size,
+            offset,
+            base,
+            range,
+            vm::object::MemAttr::WriteCombining,
+        )
+    }
+
+    /// As [`Gem::new_device`], with the way the processor caches the pages:
+    /// memory that the device and the processor share as ordinary memory
+    /// (a virtual GPU's host buffers) is cached, as its atomic operations
+    /// need.
+    ///
+    /// # Errors
+    ///
+    /// `EINVAL` for a zero size.
+    pub fn new_device_with(
+        pages: &'static dyn PageOps,
+        size: u64,
+        offset: PageIndex,
+        base: vm::Pfn,
+        range: Arc<dyn core::any::Any + Send + Sync>,
+        attr: vm::object::MemAttr,
+    ) -> Result<Arc<Self>, Errno> {
         if size == 0 {
             return Err(Errno::EINVAL);
         }
         let size = size
             .checked_next_multiple_of(PAGE_SIZE)
             .ok_or(Errno::EINVAL)?;
-        let object = Object::device_at(
-            pages,
-            base,
-            offset,
-            size / PAGE_SIZE,
-            vm::object::MemAttr::WriteCombining,
-        );
+        let object = Object::device_at(pages, base, offset, size / PAGE_SIZE, attr);
         Ok(Arc::new(Self {
             object,
             size,
             placement: Placement {
                 backing: Backing::DeviceLocal,
-                cache: CacheMode::WriteCombine,
-                coherent: false,
+                cache: match attr {
+                    vm::object::MemAttr::WriteBack => CacheMode::WriteBack,
+                    vm::object::MemAttr::WriteCombining => CacheMode::WriteCombine,
+                    vm::object::MemAttr::Device => CacheMode::Uncached,
+                },
+                coherent: matches!(attr, vm::object::MemAttr::WriteBack),
             },
             offset,
             resv: sync::SpinLock::new(crate::resv::Reservation::default()),
             range: Some(range),
         }))
+    }
+
+    /// A buffer of system memory that a driver tags with something of its
+    /// own, dropped with the buffer (what a driver finds the buffer's
+    /// resource by).
+    ///
+    /// # Errors
+    ///
+    /// As [`Gem::new`].
+    pub fn new_tagged(
+        pages: &'static dyn PageOps,
+        size: u64,
+        offset: PageIndex,
+        placement: Placement,
+        tag: Arc<dyn core::any::Any + Send + Sync>,
+    ) -> Result<Arc<Self>, Errno> {
+        let g = Self::new(pages, size, offset, placement)?;
+        let mut g = Arc::into_inner(g).unwrap_or_else(|| unreachable!("a new buffer"));
+        g.range = Some(tag);
+        Ok(Arc::new(g))
+    }
+
+    /// What the driver tagged it with (the memory range a device buffer
+    /// holds, or the tag of [`Gem::new_tagged`]).
+    #[must_use]
+    pub fn tag(&self) -> Option<&Arc<dyn core::any::Any + Send + Sync>> {
+        self.range.as_ref()
     }
 
     /// Whether it is in the device's own memory (its pages are not in the

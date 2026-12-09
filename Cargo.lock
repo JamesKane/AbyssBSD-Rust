@@ -1522,6 +1522,7 @@ name = "virtio-gpu"
 version = "0.0.0"
 dependencies = [
  "abi",
+ "addr",
  "bus",
  "devtree",
  "drm",
@@ -1531,6 +1532,7 @@ dependencies = [
  "sched",
  "sync",
  "sysctl",
+ "vfs",
  "virtio",
  "vm",
 ]
