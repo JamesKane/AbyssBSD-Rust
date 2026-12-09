@@ -130,8 +130,8 @@ frame, no display) on the render node, Mesa 26.2.2 Panfrost, 12 CPUs. Reports ar
 | Run | Frame (wall) | Render thread busy | Kernel share of busy time |
 |---|---:|---:|---:|
 | `gl_frames` 30,000 frames | 0.278 ms (0.291 at the end) | 96% of one CPU | 62% (user 38%) |
-| `gl_frames upload` 20,000 frames | 0.95 ms | 93% | 58% |
-| glmark2 `build`, 10 s (0.244 ms a frame, 4,093 FPS) | 0.244 ms | about 0.8 CPUs over all threads | 60% |
+| `gl_frames upload` 20,000 frames | 0.95 ms | 95% | 58% |
+| glmark2 `build`, 10 s (0.244 ms a frame, 4,093 FPS) | 0.244 ms | about 0.95 CPUs over all threads | 60% |
 
 Reading: a frame is CPU-bound, not GPU-bound (the thread does not wait for the GPU; the GPU's 0.12 ms
 overlaps the CPU work), and **the kernel is about 0.17 ms of the 0.28 ms**, far above the "30% is a lead"
