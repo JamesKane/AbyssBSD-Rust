@@ -106,6 +106,16 @@ const TABLE: &[Def] = &[
     ),
     def!(DRM_IOCTL_GET_MAGIC, "GET_MAGIC", DrmAuth, get_magic),
     def!(DRM_IOCTL_AUTH_MAGIC, "AUTH_MAGIC", DrmAuth, auth_magic),
+    def!(DRM_IOCTL_GET_CLIENT, "GET_CLIENT", DrmClient, get_client),
+    def!(DRM_IOCTL_GET_STATS, "GET_STATS", Stats, get_stats),
+    def!(DRM_IOCTL_MODE_ADDFB, "MODE_ADDFB", DrmModeFbCmd, k::add_fb),
+    def!(DRM_IOCTL_MODE_GETFB, "MODE_GETFB", DrmModeFbCmd, k::get_fb),
+    def!(
+        DRM_IOCTL_MODE_GETFB2,
+        "MODE_GETFB2",
+        DrmModeFbCmd2,
+        k::get_fb2
+    ),
     // Leases are not built: callers (wlroots) take this refusal and go on.
     def!(
         DRM_IOCTL_MODE_CREATE_LEASE,
@@ -403,6 +413,35 @@ fn auth_magic(f: &Open, a: &mut DrmAuth) -> Result<usize, Errno> {
     f.authenticate(a.magic).map(|()| 0)
 }
 
+/// `GET_CLIENT`: only the caller itself is told of, as FreeBSD's does.
+fn get_client(f: &Open, a: &mut DrmClient) -> Result<usize, Errno> {
+    if a.idx != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let caller = (crate::env().ok_or(Errno::ENXIO)?.caller)();
+    a.auth = i32::from(f.is_authenticated());
+    a.pid = u64::from(caller.pid.cast_unsigned());
+    (a.uid, a.magic, a.iocs) = (0, 0, 0);
+    Ok(0)
+}
+
+/// `struct drm_stats`, which nothing counts.
+struct Stats;
+
+impl Wire for Stats {
+    const SIZE: usize = DRM_STATS_SIZE;
+    fn decode(_: &[u8]) -> Self {
+        Self
+    }
+    fn encode(&self, b: &mut [u8]) {
+        b.fill(0);
+    }
+}
+
+fn get_stats(_: &Open, _: &mut Stats) -> Result<usize, Errno> {
+    Ok(0)
+}
+
 /// The lease calls: leasing display objects to another client is not
 /// built, and says so as callers expect.
 fn no_leases<T>(_: &Open, _: &mut T) -> Result<usize, Errno> {
@@ -479,7 +518,8 @@ fn get_cap(f: &Open, a: &mut DrmGetCap) -> Result<usize, Errno> {
 
 fn set_client_cap(f: &Open, a: &mut DrmSetClientCap) -> Result<usize, Errno> {
     let (cap, value) = (a.capability, a.value);
-    if value > 1 {
+    // Atomic also takes 2, a client's way to say it knows atomic well.
+    if value > 1 + u64::from(cap == DRM_CLIENT_CAP_ATOMIC) {
         return Err(Errno::EINVAL);
     }
     let bits = match cap {
@@ -499,11 +539,8 @@ fn set_client_cap(f: &Open, a: &mut DrmSetClientCap) -> Result<usize, Errno> {
     if !f.card.driver().has_kms() {
         return Err(Errno::EOPNOTSUPP);
     }
-    if value == 1 {
+    if value != 0 {
         f.client_caps.fetch_or(bits, Ordering::Relaxed);
-    } else if cap == DRM_CLIENT_CAP_ATOMIC {
-        // Atomic can be turned on, not off.
-        return Err(Errno::EINVAL);
     } else {
         f.client_caps.fetch_and(!bits, Ordering::Relaxed);
     }
@@ -511,11 +548,11 @@ fn set_client_cap(f: &Open, a: &mut DrmSetClientCap) -> Result<usize, Errno> {
 }
 
 fn set_master(f: &Open, _: &mut Empty) -> Result<usize, Errno> {
-    f.card.set_master(f.id).map(|()| 0)
+    f.card.set_master(f).map(|()| 0)
 }
 
 fn drop_master(f: &Open, _: &mut Empty) -> Result<usize, Errno> {
-    f.card.drop_master(f.id).map(|()| 0)
+    f.card.drop_master(f).map(|()| 0)
 }
 
 /// `drm_set_client_name`: at most 63 printable bytes, set once.
@@ -543,18 +580,19 @@ fn set_client_name(f: &Open, a: &mut DrmSetClientName) -> Result<usize, Errno> {
 
 /// `MODE_CREATE_DUMB`: width, height, bpp in; handle, pitch, size out.
 fn create_dumb(f: &Open, a: &mut DrmModeCreateDumb) -> Result<usize, Errno> {
-    const MAX_DIM: u32 = 16384;
     let env = crate::env().ok_or(Errno::ENXIO)?;
     let limits = f.card.driver().dumb().ok_or(Errno::ENOTTY)?;
     let (width, height, bpp) = (a.width, a.height, a.bpp);
-    if width == 0 || height == 0 || bpp == 0 || width > MAX_DIM || height > MAX_DIM || bpp > 64 {
+    if width == 0 || height == 0 || bpp == 0 || limits.only_bpp.is_some_and(|only| bpp != only) {
         return Err(Errno::EINVAL);
     }
+    // A line and the whole buffer are 32-bit numbers (`drm_mode_create_dumb`);
+    // what is too big beyond that is the driver's limit.
     let row = u64::from(width) * u64::from(bpp.div_ceil(8));
     let align = u64::from(limits.pitch_align.max(1));
     let pitch = row.checked_next_multiple_of(align).ok_or(Errno::EINVAL)?;
     let size = pitch.checked_mul(u64::from(height)).ok_or(Errno::EINVAL)?;
-    if size > limits.max_size {
+    if size > limits.max_size.min(u64::from(u32::MAX)) {
         return Err(Errno::EINVAL);
     }
     let pages = size.div_ceil(PAGE_SIZE);

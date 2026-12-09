@@ -111,6 +111,12 @@ pub(crate) fn atomic(f: &Open, s: &Sleepable, a: &mut DrmModeAtomic) -> Result<u
                 }
                 continue;
             }
+            // An object without the property is as if there were no such
+            // pair (`drm_mode_atomic_ioctl`).
+            let has = k.object_props(ObjId(*obj), DRM_MODE_OBJECT_ANY)?;
+            if !has.is_some_and(|ids| ids.contains(&PropId(props[j]))) {
+                return Err(Errno::ENOENT);
+            }
             k.set_prop(&mut new, ObjId(*obj), PropId(props[j]), values[j])?;
         }
         at = end;
@@ -372,9 +378,18 @@ fn set_dpms(k: &Kms, st: &mut State, conn: usize, value: u64) -> Result<(), Errn
 
 /// Sets one property the older way: it commits at once, and a mode may
 /// change.
-fn set_one(f: &Open, s: &Sleepable, obj: ObjId, prop: PropId, value: u64) -> Result<usize, Errno> {
+fn set_one(
+    f: &Open,
+    s: &Sleepable,
+    (obj, kind): (ObjId, u32),
+    prop: PropId,
+    value: u64,
+) -> Result<usize, Errno> {
     let k = master_kms(f)?;
-    k.prop(prop).ok_or(Errno::ENOENT)?;
+    let has = k.object_props(obj, kind)?;
+    if !has.is_some_and(|ids| ids.contains(&prop)) {
+        return Err(Errno::EINVAL);
+    }
     let mut new = k.state();
     if let (Some(ci), true) = (k.connector_index(obj), prop == k.std.dpms) {
         set_dpms(k, &mut new, ci, value)?;
@@ -398,7 +413,8 @@ pub(crate) fn obj_set_property(
     s: &Sleepable,
     a: &mut DrmModeObjSetProperty,
 ) -> Result<usize, Errno> {
-    set_one(f, s, ObjId(a.obj_id), PropId(a.prop_id), a.value)
+    let obj = (ObjId(a.obj_id), a.obj_type);
+    set_one(f, s, obj, PropId(a.prop_id), a.value)
 }
 
 pub(crate) fn set_property(
@@ -406,5 +422,6 @@ pub(crate) fn set_property(
     s: &Sleepable,
     a: &mut DrmModeConnectorSetProperty,
 ) -> Result<usize, Errno> {
-    set_one(f, s, ObjId(a.connector_id), PropId(a.prop_id), a.value)
+    let obj = (ObjId(a.connector_id), DRM_MODE_OBJECT_CONNECTOR);
+    set_one(f, s, obj, PropId(a.prop_id), a.value)
 }

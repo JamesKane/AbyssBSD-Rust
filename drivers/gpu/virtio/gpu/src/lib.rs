@@ -199,7 +199,11 @@ impl DrmDriver for GpuCard {
     }
 
     fn dumb(&self) -> Option<DumbLimits> {
-        Some(DumbLimits::default())
+        // Every format a resource can have is 32 bits a pixel.
+        Some(DumbLimits {
+            only_bpp: Some(32),
+            ..DumbLimits::default()
+        })
     }
 }
 

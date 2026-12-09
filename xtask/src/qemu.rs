@@ -122,6 +122,8 @@ pub(crate) struct Vm {
     pub(crate) disk: PathBuf,
     /// The boot disk is an NVMe controller's namespace, not virtio-blk.
     pub(crate) nvme: bool,
+    /// x86_64: no VGA, so the firmware has no framebuffer to leave behind.
+    pub(crate) no_vga: bool,
     pub(crate) smp: u32,
     pub(crate) mem: String,
     pub(crate) gdb: bool,
@@ -259,6 +261,7 @@ pub(crate) fn cmd_run(mut args: Args) -> Result<()> {
     let usb = args.take_flag("--usb");
     // A second display, driven by the `vtgpu` driver.
     let virtio_gpu = args.take_flag("--virtio-gpu");
+    let no_vga = args.take_flag("--no-vga");
     let qmp = args.take_value("--qmp")?;
     // An image made elsewhere (an installed root from the build
     // server), and the guest's network: `--forward HOST:GUEST` forwards
@@ -312,6 +315,7 @@ pub(crate) fn cmd_run(mut args: Args) -> Result<()> {
         ..Vm::new(vmm, arch, disk)
     };
     let mut vm = vm;
+    vm.no_vga = no_vga;
     if virtio_gpu {
         vm.devices
             .extend(["-device".into(), "virtio-gpu-pci".into()]);
@@ -382,6 +386,7 @@ impl Vm {
             arch,
             disk,
             nvme: false,
+            no_vga: false,
             smp: 4,
             mem: "1G".into(),
             gdb: false,
@@ -596,7 +601,10 @@ impl Vm {
         if self.arch == Arch::X86_64 {
             // The default VGA, in the slot it would take (before the
             // disks), with an id that input devices can be bound to.
-            c.args(["-vga", "none", "-device", "VGA,id=video0"]);
+            c.args(["-vga", "none"]);
+            if !self.no_vga {
+                c.args(["-device", "VGA,id=video0"]);
+            }
         }
         c.arg("-drive").arg(format!(
             "if=none,id=disk0,format=raw,file={}",

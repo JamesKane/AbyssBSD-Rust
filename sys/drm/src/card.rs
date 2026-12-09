@@ -7,7 +7,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use abi::errno::Errno;
 use sched::{Sleepable, WaitQueue};
@@ -56,7 +56,8 @@ pub struct Card {
     unit: u32,
     driver: Arc<dyn DrmDriver>,
     /// The open file with modesetting rights: the master.
-    master: SpinLock<Option<u64>>,
+    master: SpinLock<Option<(u64, u32)>>,
+    next_group: AtomicU32,
     next_file: AtomicU64,
     revoked: AtomicBool,
     /// Every open file, so a revoke can end them.
@@ -102,6 +103,7 @@ pub fn register(driver: Arc<dyn DrmDriver>) -> Result<Arc<Card>, Errno> {
         render_path: Once::new(),
         magics: SpinLock::new(alloc::collections::BTreeMap::new()),
         next_magic: AtomicU32::new(1),
+        next_group: AtomicU32::new(1),
     });
     // The device is "drm/<minor>" (what `devname(3)` gives, and what the
     // graphics library reads the minor from); "dri/card<N>" and
@@ -252,11 +254,15 @@ impl Card {
             hung_up: AtomicBool::new(false),
             client_caps: AtomicU8::new(0),
             magic: AtomicU32::new(0),
-            authenticated: AtomicBool::new(false),
+            // "For compatibility root is always authenticated"
+            // (`drm_file_alloc`).
+            authenticated: AtomicBool::new(crate::env().is_some_and(|e| (e.caller)().superuser)),
+            group: AtomicU32::new(0),
+            master_pid: AtomicI32::new(0),
             name: SpinLock::new(None),
         });
         if !render {
-            self.adopt_master(id);
+            self.adopt_master(&open);
         }
         {
             let mut files = self.files.lock();
@@ -273,37 +279,58 @@ impl Card {
     }
 
     pub(crate) fn is_master(&self, file: u64) -> bool {
-        *self.master.lock() == Some(file)
+        self.master.lock().is_some_and(|(f, _)| f == file)
     }
 
-    /// Makes `file` the master if there is none (`drm_master_open`).
-    fn adopt_master(&self, file: u64) {
+    /// Joins a file just opened to the master there is, or makes it the
+    /// master of a new group if there is none (`drm_master_open`).
+    fn adopt_master(&self, open: &Open) {
         let mut m = self.master.lock();
-        if m.is_none() {
-            *m = Some(file);
+        match *m {
+            Some((_, group)) => open.group.store(group, Ordering::Release),
+            None => *m = Some((open.id, open.new_group())),
         }
     }
 
-    pub(crate) fn set_master(&self, file: u64) -> Result<(), Errno> {
+    /// `SET_MASTER`: `EACCES` unless the caller may, `EBUSY` while another
+    /// file is master.
+    pub(crate) fn set_master(&self, open: &Open) -> Result<(), Errno> {
+        open.may_change_master()?;
         let mut m = self.master.lock();
         match *m {
-            Some(f) if f == file => Ok(()),
-            Some(_) => Err(Errno::EINVAL),
+            Some((f, _)) if f == open.id => Ok(()),
+            Some(_) => Err(Errno::EBUSY),
             None => {
-                *m = Some(file);
+                // A file that was master before takes its group back.
+                let group = if open.master_pid.load(Ordering::Acquire) == 0 {
+                    open.new_group()
+                } else {
+                    open.group.load(Ordering::Acquire)
+                };
+                *m = Some((open.id, group));
                 Ok(())
             }
         }
     }
 
-    pub(crate) fn drop_master(&self, file: u64) -> Result<(), Errno> {
-        let mut m = self.master.lock();
-        if *m == Some(file) {
-            *m = None;
+    /// `DROP_MASTER`.
+    pub(crate) fn drop_master(&self, open: &Open) -> Result<(), Errno> {
+        open.may_change_master()?;
+        if self.forget_master(open.id) {
             Ok(())
         } else {
             Err(Errno::EINVAL)
         }
+    }
+
+    /// Whether `file` was the master, which it now is not.
+    fn forget_master(&self, file: u64) -> bool {
+        let mut m = self.master.lock();
+        let was = m.is_some_and(|(f, _)| f == file);
+        if was {
+            *m = None;
+        }
+        was
     }
 
     pub(crate) fn alloc_offset(&self, pages: u64) -> Result<PageIndex, Errno> {
@@ -367,6 +394,11 @@ pub struct Open {
     magic: AtomicU32,
     /// Whether the master vouched for it (`AUTH_MAGIC`).
     authenticated: AtomicBool,
+    /// Which master's clients it is among: magic numbers are good only
+    /// within one group (`drm_master`'s magic map).
+    group: AtomicU32,
+    /// The process that last made it a master, 0 if it never was one.
+    master_pid: AtomicI32,
     /// The name the client gave itself (`SET_CLIENT_NAME`).
     pub(crate) name: SpinLock<Option<String>>,
 }
@@ -379,7 +411,11 @@ impl core::fmt::Debug for Open {
 
 impl Drop for Open {
     fn drop(&mut self) {
-        let _ = self.card.drop_master(self.id);
+        let _ = self.card.forget_master(self.id);
+        let magic = self.magic.load(Ordering::Acquire);
+        if magic != 0 {
+            self.card.magics.lock().remove(&magic);
+        }
         if let Some(k) = self.card.driver().kms() {
             k.release_file(self.id);
         }
@@ -489,12 +525,43 @@ impl Open {
     }
 
     /// The master vouches for the file that asked for `magic`
-    /// (`drm_authmagic`): the number is spent.
+    /// (`drm_authmagic`): the number is spent. Only a file of the
+    /// master's own group is known to it.
     pub(crate) fn authenticate(&self, magic: u32) -> Result<(), Errno> {
-        let file = self.card.magics.lock().remove(&magic);
-        let file = file.and_then(|w| w.upgrade()).ok_or(Errno::EINVAL)?;
+        let mine = self.group.load(Ordering::Acquire);
+        let mut magics = self.card.magics.lock();
+        let file = magics
+            .get(&magic)
+            .and_then(alloc::sync::Weak::upgrade)
+            .filter(|f| f.group.load(Ordering::Acquire) == mine)
+            .ok_or(Errno::EINVAL)?;
+        magics.remove(&magic);
+        drop(magics);
         file.authenticated.store(true, Ordering::Release);
         Ok(())
+    }
+
+    /// A group of its own, as a file starting out as master has: it is
+    /// authenticated for good.
+    fn new_group(&self) -> u32 {
+        let group = self.card.next_group.fetch_add(1, Ordering::Relaxed);
+        self.group.store(group, Ordering::Release);
+        let pid = crate::env().map_or(0, |e| (e.caller)().pid);
+        self.master_pid.store(pid, Ordering::Release);
+        self.authenticated.store(true, Ordering::Release);
+        group
+    }
+
+    /// Setting and dropping mastership is for the superuser, or for the
+    /// process that was this file's master (`drm_master_check_perm`).
+    fn may_change_master(&self) -> Result<(), Errno> {
+        let caller = (crate::env().ok_or(Errno::ENXIO)?.caller)();
+        let was = self.master_pid.load(Ordering::Acquire);
+        if caller.superuser || (was != 0 && was == caller.pid) {
+            Ok(())
+        } else {
+            Err(Errno::EACCES)
+        }
     }
 
     /// Whether the file may use the calls that need the master's

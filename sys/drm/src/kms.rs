@@ -478,6 +478,29 @@ impl Kms {
         self.connectors.iter().position(|c| c.id == id)
     }
 
+    /// The properties of object `id`, of type `kind` or any: `ENOENT` for
+    /// no such object, `None` for one that has no properties.
+    pub(crate) fn object_props(&self, id: ObjId, kind: u32) -> Result<Option<&[PropId]>, Errno> {
+        let is = |t: u32| kind == DRM_MODE_OBJECT_ANY || kind == t;
+        if let Some(i) = self.crtc_index(id).filter(|_| is(DRM_MODE_OBJECT_CRTC)) {
+            Ok(Some(&self.crtcs[i].props))
+        } else if let Some(i) = self.plane_index(id).filter(|_| is(DRM_MODE_OBJECT_PLANE)) {
+            Ok(Some(&self.planes[i].props))
+        } else if let Some(i) = self
+            .connector_index(id)
+            .filter(|_| is(DRM_MODE_OBJECT_CONNECTOR))
+        {
+            Ok(Some(&self.connectors[i].props))
+        } else if (is(DRM_MODE_OBJECT_ENCODER) && self.encoder_index(id).is_some())
+            || (is(DRM_MODE_OBJECT_FB) && self.fb(id).is_some())
+            || (is(DRM_MODE_OBJECT_BLOB) && self.blob(id).is_some())
+        {
+            Ok(None)
+        } else {
+            Err(Errno::ENOENT)
+        }
+    }
+
     pub(crate) fn encoder_index(&self, id: ObjId) -> Option<usize> {
         self.encoders.iter().position(|e| e.id == id)
     }
@@ -551,7 +574,7 @@ impl Kms {
         let mut blobs = self.blobs.lock();
         match blobs.get(&id) {
             None => Err(Errno::ENOENT),
-            Some(b) if b.owner != owner || owner == 0 => Err(Errno::EINVAL),
+            Some(b) if b.owner != owner || owner == 0 => Err(Errno::EPERM),
             Some(_) => {
                 blobs.remove(&id);
                 Ok(())
@@ -585,7 +608,8 @@ impl Kms {
         let mut fbs = self.fbs.lock();
         match fbs.get(&id) {
             None => Err(Errno::ENOENT),
-            Some(f) if f.owner != owner => Err(Errno::EINVAL),
+            // Another file's is as good as none (`drm_mode_closefb`).
+            Some(f) if f.owner != owner => Err(Errno::ENOENT),
             Some(_) => {
                 fbs.remove(&id);
                 Ok(())

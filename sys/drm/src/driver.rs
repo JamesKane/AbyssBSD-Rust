@@ -34,6 +34,8 @@ pub struct DumbLimits {
     /// `DRM_CAP_DUMB_PREFER_SHADOW`: userland should draw into its own
     /// memory and copy, because the buffer is slow to write.
     pub prefer_shadow: bool,
+    /// The only bits per pixel it makes, if it is particular.
+    pub only_bpp: Option<u32>,
 }
 
 impl Default for DumbLimits {
@@ -43,6 +45,7 @@ impl Default for DumbLimits {
             max_size: 1 << 30,
             preferred_depth: 24,
             prefer_shadow: false,
+            only_bpp: None,
         }
     }
 }

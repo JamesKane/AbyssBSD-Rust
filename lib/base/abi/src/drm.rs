@@ -85,6 +85,21 @@ pub struct DrmAuth {
     pub magic: u32,
 }
 
+/// `struct drm_client` (`GET_CLIENT`); the longs are 64 bits.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DrmClient {
+    pub idx: i32,
+    pub auth: i32,
+    pub pid: u64,
+    pub uid: u64,
+    pub magic: u64,
+    pub iocs: u64,
+}
+
+/// The size of `struct drm_stats` (`GET_STATS`), which is only ever zeros.
+pub const DRM_STATS_SIZE: usize = 248;
+
 /// `struct drm_gem_close`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -351,6 +366,8 @@ pub const SYNC_IOC_FILE_INFO: u32 = ioc_of(IOC_IN | IOC_OUT, SYNC_IOC_MAGIC, 4, 
 pub const DRM_IOCTL_VERSION: u32 = iowr(0x00, size_of::<DrmVersion>());
 pub const DRM_IOCTL_GET_UNIQUE: u32 = iowr(0x01, size_of::<DrmUnique>());
 pub const DRM_IOCTL_GET_MAGIC: u32 = ior(0x02, size_of::<DrmAuth>());
+pub const DRM_IOCTL_GET_CLIENT: u32 = iowr(0x05, size_of::<DrmClient>());
+pub const DRM_IOCTL_GET_STATS: u32 = ior(0x06, DRM_STATS_SIZE);
 pub const DRM_IOCTL_MODESET_CTL: u32 = iow(0x08, size_of::<DrmModesetCtl>());
 pub const DRM_IOCTL_GEM_CLOSE: u32 = iow(0x09, size_of::<DrmGemClose>());
 pub const DRM_IOCTL_GEM_FLINK: u32 = iowr(0x0a, size_of::<DrmGemFlink>());
@@ -1076,6 +1093,14 @@ wire!(DrmUnique {
     unique: u64
 });
 wire!(DrmAuth { magic: u32 });
+wire!(DrmClient {
+    idx: i32,
+    auth: i32,
+    pid: u64,
+    uid: u64,
+    magic: u64,
+    iocs: u64
+});
 wire!(DrmGemClose {
     handle: u32,
     pad: u32
@@ -1472,6 +1497,7 @@ const _: () = {
     assert!(size_of::<DrmModeObjSetProperty>() == 24);
     assert!(size_of::<DrmModeGetBlob>() == 16);
     assert!(size_of::<DrmModeFbCmd>() == 28);
+    assert!(size_of::<DrmClient>() == 40);
     assert!(size_of::<DrmModeFbCmd2>() == 104);
     assert!(size_of::<DrmModeFbDirtyCmd>() == 24);
     assert!(size_of::<DrmModeCursor>() == 28);

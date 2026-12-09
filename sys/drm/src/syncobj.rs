@@ -468,11 +468,17 @@ fn create(f: &Open, a: &mut [u8]) -> Result<usize, Errno> {
 fn handle_to_fd(f: &Open, s: &sched::Sleepable, a: &mut [u8]) -> Result<usize, Errno> {
     let handle = u32_at(a, 0)?;
     let flags = u32_at(a, 4)?;
-    if flags & !(SYNC_FILE_FLAG | TIMELINE_FLAG) != 0 {
+    if flags & !(SYNC_FILE_FLAG | TIMELINE_FLAG) != 0 || u32_at(a, 12)? != 0 {
         return Err(Errno::EINVAL);
     }
     let env = crate::env().ok_or(Errno::ENXIO)?;
-    let obj = f.syncobjs.lock().get(handle).ok_or(Errno::ENOENT)?;
+    // As `drm_syncobj_handle_to_fd` and its sync-file export differ.
+    let missing = if flags & SYNC_FILE_FLAG != 0 {
+        Errno::ENOENT
+    } else {
+        Errno::EINVAL
+    };
+    let obj = f.syncobjs.lock().get(handle).ok_or(missing)?;
     let fd = if flags & SYNC_FILE_FLAG != 0 {
         let point = if flags & TIMELINE_FLAG != 0 {
             u64_at(a, 16)?
@@ -501,7 +507,7 @@ fn fd_to_handle(f: &Open, s: &sched::Sleepable, a: &mut [u8]) -> Result<usize, E
     let handle = u32_at(a, 0)?;
     let flags = u32_at(a, 4)?;
     let fd = i32_at(a, 8)?;
-    if flags & !(SYNC_FILE_FLAG | TIMELINE_FLAG) != 0 {
+    if flags & !(SYNC_FILE_FLAG | TIMELINE_FLAG) != 0 || u32_at(a, 12)? != 0 {
         return Err(Errno::EINVAL);
     }
     let env = crate::env().ok_or(Errno::ENXIO)?;
@@ -509,7 +515,8 @@ fn fd_to_handle(f: &Open, s: &sched::Sleepable, a: &mut [u8]) -> Result<usize, E
         if flags & TIMELINE_FLAG != 0 {
             return Err(Errno::EINVAL);
         }
-        let obj = (env.import_syncobj)(s, fd)?;
+        // A descriptor that is not there is no better than a wrong one.
+        let obj = (env.import_syncobj)(s, fd).map_err(|_| Errno::EINVAL)?;
         let h = f.syncobjs.lock().insert_object(obj)?;
         put32(a, 0, h)?;
         return Ok(0);
@@ -519,7 +526,9 @@ fn fd_to_handle(f: &Open, s: &sched::Sleepable, a: &mut [u8]) -> Result<usize, E
     } else {
         0
     };
-    let fence = (env.import_syncfile)(s, fd)?.fence();
+    let fence = (env.import_syncfile)(s, fd)
+        .map_err(|_| Errno::EINVAL)?
+        .fence();
     if handle != 0 {
         let obj = f.syncobjs.lock().get(handle).ok_or(Errno::ENOENT)?;
         obj.add_point(point, fence)?;
@@ -534,6 +543,9 @@ fn fd_to_handle(f: &Open, s: &sched::Sleepable, a: &mut [u8]) -> Result<usize, E
 
 fn destroy(f: &Open, a: &mut [u8]) -> Result<usize, Errno> {
     let h = u32_at(a, 0)?;
+    if u32_at(a, 4)? != 0 {
+        return Err(Errno::EINVAL);
+    }
     f.syncobjs
         .lock()
         .slots
