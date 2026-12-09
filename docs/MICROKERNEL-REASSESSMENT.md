@@ -119,6 +119,18 @@ through grants, which is what makes Tier 1 plausible.
 
 ## 7. Findings, 2026-12-09 (experiments 1 and 2)
 
+> **Correction, same day (read first).** The profile in 7.1 and the "after" column in 7.5 were taken with the
+> kernel sampling profiler on, which is itself a large cost: a sample every 100 us on each of 12 CPUs, each
+> with a call-chain walk. With it off, the same `gl_frames` runs at **0.067 ms a frame, not 0.265** (4x
+> faster), and `glmark2` offscreen scores 6,100-6,300. So the absolute frame times, the "96% busy" and the
+> "kernel is 62%" in 7.1 describe the profiled run and **must not be read as the kernel's share of an
+> unprofiled frame**. The profiler also samples only where interrupts are enabled, so the time spent inside
+> a lock's interrupt-off section is charged to the instruction that re-enables them (`msr DAIFClr`): the
+> self-time of `ioctl_file`, `ioctl_cx` and similar thin functions is that, not their own work. What stands:
+> the order in which functions rank is a lead, not a measurement; the `mmap` placement fix is real, and
+> measured without the profiler in 7.5. The conclusion in 7.3 is withdrawn until the share is measured with a
+> method that does not perturb the run (counter stamps in the kernel, or the hardware counters).
+
 ### 7.1 Experiment 1: the kernel's share of a frame (Orange Pi, AbyssBSD, kernel profiler)
 
 Setup: main at `ed83737a`, release kernel, `abyss.prof` (a sample every 100 us on each CPU, user time one
@@ -202,6 +214,21 @@ O(log n) with each entry's largest free gap kept in the tree. `munmap` (`unmap_l
    FreeBSD; a kernel that makes each cheap is the lever.
 
 ### 7.5 Fix 1 done (`f3f0dba5`): `mmap` placement
+
+**Measured without the profiler (the figures that count):** the same board, `gl_frames` 20,000 frames three
+runs each, then `upload` 10,000 frames and the full `glmark2` offscreen (800x600, render node), the kernel
+before the fix (`ed83737a`) against after (`f3f0dba5`):
+
+| | before | after |
+|---|---:|---:|
+| `gl_frames` 20,000 frames | 1,378 / 1,380 / 1,385 ms | 1,352 / 1,330 / 1,349 ms (2.7% faster) |
+| `gl_frames upload`, 10,000 frames | 2,393 ms | 2,301 ms (3.9% faster) |
+| `glmark2` score | 6,133 | 6,331 (3.2% higher) |
+
+The profiled table below overstates the gain (5.5%) because the run it came from was 4x slower.
+`glmark2` offscreen here is not the 3,064 / 4,838 of section 3: that reference was windowed, under Sway, on
+the big cores. A like-for-like run is the next measurement.
+
 
 Each map chunk now keeps the widest hole between its entries (invalidated by any mutable access, worked out
 again when a search needs it), and `first_fit` steps over a chunk whose widest hole is under the request
