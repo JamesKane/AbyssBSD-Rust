@@ -144,6 +144,15 @@ thread deadlocks on its own lock). Then:
   also supports, for OpenGL) have no descriptor, as QEMU gives virglrenderer its own EGL display and so no
   GBM device. `vkcube --wsi wayland` and `glmark2-es2-wayland` (Zink over Venus) then run under it
   (`accept-x86_64-venus-sway.png`: 138 frames a second on the jellyfish scene).
-- `glmark2` (jellyfish 285 frames a second alone, score 265) logs `ZINK: vkQueueWaitIdle failed (VK_ERROR_DEVICE_LOST)`
-  when it is stopped; the host renderer reports nothing. Not yet traced to the teardown call.
-- Open: the Vulkan CTS is not run (no package; it must be built from source); aarch64 is not tried.
+- **Vulkan CTS** (1.4.7.1, built on the build server with `-DDEQP_TARGET=surfaceless -DDEQP_DISABLE_VK_VIDEO_TESTS=ON`
+  and copied into the guest with its `vulkan/` data directory; run with `VK_ICD_FILENAMES=/root/venus_icd.json
+  ./deqp-vk --deqp-case='dEQP-VK.<group>.*'`), on the host's RADV device through Venus, 2026-12-09, x86_64, no
+  failures: `api.smoke` 8/8, `api.device_init` 244 passed, `api.info` 7264, `api.command_buffers` 129, `api.buffer`
+  3075, `api.object_management` 453 (+4 quality warnings), `compute.pipeline` 4589, `draw.renderpass` 11630,
+  `binding_model.descriptor_copy` 287, `texture.explicit_lod.2d` 380, `ubo` 13240, `synchronization.basic` 29/29,
+  `memory.allocation.basic` 102/102, the rest "not supported" by the device. Two groups did not finish
+  cleanly: `synchronization.*` hit the 600 second cap (1325 passed, none failed) and `memory.mapping.*` ended with
+  one resource error after 100 passes (the guest's 4 GiB or the 512 MiB host-visible region; not yet looked at).
+  The CTS found one driver bug: `EXECBUFFER` with no commands (a queue's wait for idle, which is a fence alone)
+  was refused, which was also the `glmark2` `DEVICE_LOST` at exit.
+- Open: aarch64 is not tried (it needs an aarch64 guest with the Mesa Venus build).

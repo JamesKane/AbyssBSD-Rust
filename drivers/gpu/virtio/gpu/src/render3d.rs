@@ -636,7 +636,6 @@ impl ThreeD {
         let (in_at, out_at) = (u64_at(arg, 48), u64_at(arg, 56));
         let known = EXECBUF_FENCE_FD_IN | EXECBUF_FENCE_FD_OUT | EXECBUF_RING_IDX;
         if flags & !known != 0
-            || size == 0
             || size > MAX_STREAM
             || num_bo > MAX_HANDLES
             || num_in > MAX_SYNCOBJS
@@ -648,7 +647,11 @@ impl ThreeD {
         }
         let ctx = self.context(cx)?;
         let mut stream = alloc::vec![0u8; size as usize];
-        cx.copy_in(&mut stream, command)?;
+        // No commands is a fence alone: it ends when the earlier work on
+        // the ring has (a queue's wait for idle).
+        if size > 0 {
+            cx.copy_in(&mut stream, command)?;
+        }
         // What it waits for first.
         if flags & EXECBUF_FENCE_FD_IN != 0 {
             let f = cx.import_sync_file(fence_fd)?;
@@ -706,6 +709,9 @@ impl ThreeD {
             None
         };
         let wanted = flags & EXECBUF_FENCE_FD_OUT != 0 || !outs.is_empty();
+        if !wanted && size == 0 {
+            return Ok(0);
+        }
         if !wanted {
             let c = Command::Submit3d {
                 ctx,
