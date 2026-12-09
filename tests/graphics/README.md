@@ -186,3 +186,7 @@ thread deadlocks on its own lock). Then:
   `ubo.single_basic_type` 3384, `compute.pipeline.basic` 78, `binding_model.descriptor_copy` 287. Builds on
   16-CURRENT need the guest's libc++ linked statically (`-nostdlib++` with `/usr/lib/libc++.a` and
   `libcxxrt.a`), as 16's has symbols 15.1's lacks, and CTS's `-DDE_CPU=DE_CPU_ARM_64` (it assumes x86_64).
+
+  A later aarch64 batch (current kernel, emulated; a guest still holding the 64-entry queue lost the device in
+  `timeline_semaphore` as x86_64 had): `synchronization.timeline_semaphore` 2880, `synchronization.basic` 29,
+  `memory.mapping` 4466, `api.object_management` 453 (+4 quality warnings), no failures.
