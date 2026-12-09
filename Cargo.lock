@@ -433,6 +433,7 @@ dependencies = [
  "vgapci",
  "virtio",
  "virtio-blk",
+ "virtio-gpu",
  "virtio-input",
  "virtio-net",
  "virtio-random",
@@ -1512,6 +1513,23 @@ dependencies = [
  "sched",
  "storage",
  "sync",
+ "virtio",
+ "vm",
+]
+
+[[package]]
+name = "virtio-gpu"
+version = "0.0.0"
+dependencies = [
+ "abi",
+ "bus",
+ "devtree",
+ "drm",
+ "drm-fourcc",
+ "kms-check",
+ "sched",
+ "sync",
+ "sysctl",
  "virtio",
  "vm",
 ]

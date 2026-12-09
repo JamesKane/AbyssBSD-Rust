@@ -33,6 +33,7 @@ usbus = { path = "../../sys/usb" }
 virtio = { path = "../../sys/virtio" }
 virtio-blk = { path = "../../drivers/block/virtio-blk" }
 virtio-net = { path = "../../drivers/net/virtio-net" }
+virtio-gpu = { path = "../../drivers/gpu/virtio/gpu" }
 virtio-input = { path = "../../drivers/input/virtio-input" }
 virtio-random = { path = "../../drivers/char/virtio-random" }
 xhci-driver = { path = "../../drivers/usb/xhci/driver" }

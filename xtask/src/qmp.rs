@@ -212,6 +212,17 @@ impl Qmp {
         Ok(())
     }
 
+    /// Writes what display device `device` shows to `file`, as a PPM image.
+    pub(crate) fn screendump_of(&mut self, device: &str, file: &Path) -> Result<()> {
+        let file = std::path::absolute(file)?;
+        self.execute(&format!(
+            r#"{{"execute":"screendump","arguments":{{"filename":{},"device":{}}}}}"#,
+            json_string(&file.to_string_lossy()),
+            json_string(device)
+        ))?;
+        Ok(())
+    }
+
     /// Writes the guest's screen to `file` as a PPM image.
     pub(crate) fn screendump(&mut self, file: &Path) -> Result<()> {
         let file = std::path::absolute(file)?;

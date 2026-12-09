@@ -58,6 +58,7 @@ macro_rules! drivers {
             hda_driver::HDAA,
             virtio_random::DRIVER,
             virtio_input::DRIVER,
+            virtio_gpu::DRIVER,
             xhci_driver::PCI,
             usbus::USBUS,
             usbus::UHUB,

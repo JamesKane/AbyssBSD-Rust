@@ -8,6 +8,10 @@
 //! first time. Without it the run is on a snapshot, so the image stays
 //! as it was. The checks are what the capture's log must say: Sway's
 //! renderer and a successful commit, and glmark2's renderer.
+//!
+//! With `--virtio-gpu` the card is `vtgpu`'s, a second display. `grim` reads
+//! the compositor's own buffer, so the run also asks QEMU what that display
+//! shows, and compares the two: only that says the pixels reached it.
 
 use std::fs;
 use std::net::TcpListener;
@@ -18,12 +22,58 @@ use std::time::{Duration, Instant};
 use crate::arch::Arch;
 use crate::cli::Args;
 use crate::qemu::{Net, Vm, Vmm};
+use crate::qmp::{Ppm, Qmp};
 use crate::util::{self, Result};
 
 const PACKAGES: &str = "sway foot fastfetch glmark2 grim seatd mesa-dri mesa-libs dejavu";
 
 /// The guest's environment for Wayland clients, as `run-sway.sh` leaves it.
 const WAYLAND_ENV: &str = "XDG_RUNTIME_DIR=/var/run/xdg WAYLAND_DISPLAY=wayland-1";
+
+/// How what a display device shows compares with what was drawn.
+#[derive(Debug, PartialEq, Eq)]
+struct Shown {
+    /// Pixels in the picture; 0 if the sizes differ.
+    pixels: usize,
+    /// Pixels that changed between the device's two pictures.
+    moving: usize,
+    /// Pixels outside the rectangle holding those that are not as drawn.
+    wrong: usize,
+}
+
+impl Shown {
+    fn new(drawn: &Ppm, first: &Ppm, later: &Ppm) -> Self {
+        let size = |p: &Ppm| (p.width, p.height);
+        if size(drawn) != size(first) || size(first) != size(later) {
+            return Self {
+                pixels: 0,
+                moving: 0,
+                wrong: 1,
+            };
+        }
+        let at = |p: &Ppm, i: usize| p.rgb.get(i * 3..i * 3 + 3).map(<[u8]>::to_vec);
+        let (w, pixels) = (drawn.width.max(1), drawn.width * drawn.height);
+        let moved: Vec<(usize, usize)> = (0..pixels)
+            .filter(|&i| at(first, i) != at(later, i))
+            .map(|i| (i % w, i / w))
+            .collect();
+        let x = moved.iter().map(|p| p.0);
+        let y = moved.iter().map(|p| p.1);
+        let (x0, x1) = (x.clone().min().unwrap_or(w), x.max().unwrap_or(0));
+        let (y0, y1) = (y.clone().min().unwrap_or(pixels), y.max().unwrap_or(0));
+        let wrong = (0..pixels)
+            .filter(|&i| {
+                let (x, y) = (i % w, i / w);
+                !((x0..=x1).contains(&x) && (y0..=y1).contains(&y)) && at(drawn, i) != at(first, i)
+            })
+            .count();
+        Self {
+            pixels,
+            moving: moved.len(),
+            wrong,
+        }
+    }
+}
 
 /// How to reach the guest: key only, never a password prompt.
 struct Guest {
@@ -114,6 +164,7 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
             .unwrap_or_else(|| "build/graphics".into()),
     );
     let install = args.take_flag("--install");
+    let virtio_gpu = args.take_flag("--virtio-gpu");
     // Under emulation (arm64 on an x86 host) everything takes far longer.
     let slow: u64 = if cfg!(target_arch = "x86_64") && arch == Arch::Aarch64 {
         6
@@ -137,6 +188,11 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         qmp: Some(qmp.clone()),
         ..Vm::new(Vmm::Qemu, arch, PathBuf::from(&disk))
     };
+    let mut vm = vm;
+    if virtio_gpu {
+        vm.devices
+            .extend(["-device".into(), "virtio-gpu-pci,id=gpu0".into()]);
+    }
     let mut cmd = vm.command()?;
     vm.serial(
         &mut cmd,
@@ -162,8 +218,12 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         let s = format!("env ASSUME_ALWAYS_YES=yes IGNORE_OSVERSION=yes pkg install -y {PACKAGES}");
         util::run(&mut guest.ssh(&s))?;
     }
+    // The firmware's framebuffer is card0 and the virtio GPU card1.
+    let card = u32::from(virtio_gpu);
     guest
-        .out("chmod +x /root/run-sway.sh; (nohup /root/run-sway.sh >/dev/null 2>&1 &)")
+        .out(&format!(
+            "chmod +x /root/run-sway.sh; (WLR_DRM_DEVICES=/dev/dri/card{card} nohup /root/run-sway.sh >/dev/null 2>&1 &)"
+        ))
         .ok_or("could not start run-sway.sh")?;
     wait_for("the compositor and its clients", 240 * slow, || {
         guest
@@ -177,6 +237,24 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         .out(&format!("{WAYLAND_ENV} grim /root/accept.png"))
         .ok_or("grim failed")?;
     guest.scp_from("/root/accept.png", &shot)?;
+    // What the compositor drew, and two looks a second apart at what the
+    // device shows of it.
+    let shown = virtio_gpu
+        .then(|| -> Result<Shown> {
+            guest
+                .out(&format!("{WAYLAND_ENV} grim -t ppm /root/drawn.ppm"))
+                .ok_or("grim failed")?;
+            let drawn = out.join("drawn.ppm");
+            guest.scp_from("/root/drawn.ppm", &drawn)?;
+            let mut q = Qmp::connect(&qmp)?;
+            let (first, later) = (out.join("device.ppm"), out.join("device-later.ppm"));
+            q.screendump_of("gpu0", &first)?;
+            std::thread::sleep(Duration::from_secs(slow));
+            q.screendump_of("gpu0", &later)?;
+            let load = |p: &Path| -> Result<Ppm> { Ppm::parse(&fs::read(p)?) };
+            Ok(Shown::new(&load(&drawn)?, &load(&first)?, &load(&later)?))
+        })
+        .transpose()?;
     let log = guest
         .out("cat /var/log/sway.log")
         .ok_or("no /var/log/sway.log")?;
@@ -204,8 +282,20 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         ),
         ("glmark2 drew on llvmpipe", gl.contains("llvmpipe")),
     ];
+    // The jellyfish moves; everything else stands still, and must be on the
+    // device as drawn.
+    let device = shown.map(|s| {
+        println!(
+            "device: {} pixels moving, {} still ones differ from what was drawn",
+            s.moving, s.wrong
+        );
+        [
+            ("the device's picture keeps changing", s.moving > 0),
+            ("the device shows what was drawn", s.wrong * 100 < s.pixels),
+        ]
+    });
     let mut failed = false;
-    for (what, ok) in checks {
+    for (what, ok) in checks.into_iter().chain(device.into_iter().flatten()) {
         println!("{}: {what}", if ok { "ok" } else { "FAIL" });
         failed |= !ok;
     }
@@ -213,12 +303,45 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         println!("{}", l.trim());
     }
     println!("capture: {}", shot.display());
+    // The guest writes what it holds and powers itself off: a machine killed
+    // instead is a power cut, which costs an image that keeps its changes
+    // (`--install`) the files not yet on disk.
+    let mut machine = machine;
     let _ = guest.out("poweroff");
+    let off = wait_for("the guest to power off", 120 * slow, || {
+        matches!(machine.0.try_wait(), Ok(Some(_)))
+    });
     drop(machine);
     let _ = fs::remove_file(&qmp);
     if failed {
         return Err("the graphics acceptance run failed".into());
     }
+    off?;
     println!("graphics: {arch}: PASS");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Shown;
+    use crate::qmp::Ppm;
+
+    fn picture(pixels: [u8; 4]) -> Ppm {
+        Ppm {
+            width: 4,
+            height: 1,
+            rgb: pixels.iter().flat_map(|&p| [p; 3]).collect(),
+        }
+    }
+
+    #[test]
+    fn a_stale_still_pixel_is_wrong_and_a_moving_one_is_not() {
+        let drawn = picture([1, 2, 9, 4]);
+        let shown = Shown::new(&drawn, &picture([1, 2, 7, 4]), &picture([1, 2, 8, 4]));
+        assert_eq!((shown.moving, shown.wrong), (1, 0));
+        let stale = Shown::new(&drawn, &picture([5, 2, 7, 4]), &picture([5, 2, 8, 4]));
+        assert_eq!(stale.wrong, 1);
+        let frozen = Shown::new(&drawn, &drawn, &drawn);
+        assert_eq!((frozen.moving, frozen.wrong), (0, 0));
+    }
 }

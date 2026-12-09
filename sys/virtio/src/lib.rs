@@ -53,6 +53,8 @@ pub mod device_type {
     pub const CONSOLE: u32 = 3;
     /// Entropy source.
     pub const ENTROPY: u32 = 4;
+    /// Graphics adapter.
+    pub const GPU: u32 = 16;
     /// Input device.
     pub const INPUT: u32 = 18;
 }

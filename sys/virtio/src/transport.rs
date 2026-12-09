@@ -112,6 +112,8 @@ pub enum NegotiateError {
 /// gets as bus data.
 #[derive(Debug)]
 pub struct VirtioDevice {
+    /// The PCI function it is, as the graphics library names one.
+    pub(crate) bus_id: alloc::string::String,
     pub(crate) regs: Regs,
     pub(crate) device_type: u32,
     pub(crate) vectors: Vectors,
@@ -127,6 +129,12 @@ pub struct VirtioDevice {
 const LEGACY_ADDR_BITS: u8 = 44;
 
 impl VirtioDevice {
+    /// `pci:<domain>:<bus>:<device>.<function>`.
+    #[must_use]
+    pub fn bus_id(&self) -> &str {
+        &self.bus_id
+    }
+
     /// The grant holding window `w`, if `width` bytes at `off` lie inside
     /// it. Fixed registers were checked at attach; offsets the device
     /// reports, or a driver asks for, are checked here.
