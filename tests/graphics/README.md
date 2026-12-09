@@ -161,11 +161,14 @@ thread deadlocks on its own lock). Then:
   the unmaps of buffers just closed (`memory.mapping`); a 64-entry control queue (21 commands) starved the
   timeline semaphore groups (now 256 entries, 85 commands); and answers collected by a command that was waiting for
   its own were dropped without finishing their fences (a hang in `internally_synchronized_objects`).
-- **Explicit sync:** Sway's Vulkan renderer logs `DMA-BUF sync_file import/export not supported` and turns off
-  `linux-drm-syncobj-v1`, because wlroots 0.20 enables it only when `uname -s` is `Linux` and the kernel 5.20 or
-  newer (`render/dmabuf_linux.c`); `uname -s` stays FreeBSD (os-identity decision). Our kernel side (sync files,
-  timeline syncobjs, external semaphores over sync files) is what the CTS groups above exercise. Using it from
-  Sway needs a FreeBSD branch in wlroots' check (a port patch), not a kernel change.
+- **Explicit sync** (2026-12-09, x86_64): stock wlroots 0.20 logs `DMA-BUF sync_file import/export not supported` and
+  turns off `linux-drm-syncobj-v1`: it enables the protocol only for a Linux build, `uname -s` of `Linux`, and a
+  kernel of 5.20 or newer, and `uname -s` stays FreeBSD (os-identity decision). `venus/guest-wlroots.sh` builds
+  0.20.2 in the guest with that check allowed on FreeBSD (header shims for the dma-buf and sync file requests,
+  one line in `render/dmabuf_linux.c`, one in `render/meson.build`). With it Sway on `WLR_RENDERER=vulkan` starts
+  without the "disabling linux-drm-syncobj-v1" message, so the manager is created (our kernel passes its
+  `DRM_CAP_SYNCOBJ_TIMELINE` and `SYNCOBJ_EVENTFD`-returns-`ENOENT` probes), and `vkcube --wsi wayland` runs 35 s
+  under it with no error from the driver. The port needs the patch; no kernel change was required.
 - **aarch64** (2026-12-09; QEMU `virt` under emulation on the x86_64 host, the host side being the same RADV
   device): the Venus driver and `deqp-vk` were built natively on the Orange Pi 6 Plus (FreeBSD 16-CURRENT; 2.5
   minutes for Mesa, with `venus/guest-mesa.sh`'s two changes) and run in the 15.1 aarch64 guest, which has no
