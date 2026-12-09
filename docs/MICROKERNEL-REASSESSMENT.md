@@ -56,6 +56,21 @@ So the supported statement is: **a microkernel can run Mali faster than our stac
 microkernel is too slow for GPU" is false as a general claim.** The unsupported one is "our gap is
 caused by the monolithic kernel".
 
+### Language is a third variable
+
+VectraOS is written in Embedded Swift 6.4 with C23 where Swift cannot reach (its CLAUDE.md). The
+common belief is that Swift is slower than C, C++ or Rust. If that is right, VectraOS leads in
+spite of its language, and the lead comes from design (kernel structure, driver, submit path,
+compositor), not from language. That is a reason to take the result seriously, and it also means
+the three variables (kernel architecture, GPU stack, language) all differ at once. **We have not
+measured Swift against Rust here, and the belief is the common view, not a result.** A bench round
+is wanted, later, before any decision leans on it.
+
+Planned later (not started): a small kernel-shaped bench set (ring submit/complete, lock and wake,
+page-table walk, memcpy and checksum loops, a few driver register sequences) built in Rust and in
+Embedded Swift on the same board, to price the language separately from the architecture. Until it
+exists, the notes treat language as unknown, not as a factor in either direction.
+
 ## 4. How to find out (cheap first)
 
 1. **Kernel share of a frame (hours, no new code).** On the board's AbyssBSD run `glmark2` and
