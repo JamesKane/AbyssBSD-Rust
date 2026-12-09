@@ -124,3 +124,25 @@ prepared image.
 - **The hardware cursor:** Sway with `WLR_NO_HARDWARE_CURSORS=0` logs `DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT
   supported`, and a VNC client that asks for rich cursors is sent the 64 by 64 image with its hot spot.
 - `ABYSS_QEMU_EXTRA` adds arguments to QEMU's command line (debugging).
+
+## Venus: Vulkan on the virtual GPU (docs/GRAPHICS.md M-G.3)
+
+`cargo xtask run --arch x86_64 --venus ...` starts QEMU with `virtio-gpu-gl-pci,venus=on,blob=on,hostmem=512M`, a
+memfd memory backend and `egl-headless`. On a host with several Vulkan drivers, `--venus` points the host at one
+that can give mappable host-visible memory (`VK_DRIVER_FILES`, RADV here: the NVIDIA proprietary driver cannot,
+and the host answers the blob's mapping with an error).
+
+The guest has no Venus in its packages (15.1's `mesa-dri`), so `venus/guest-mesa.sh` builds Mesa 26.2.2's
+driver. It carries one change, a thread identifier call that FreeBSD's port of Mesa gets wrong (the present
+thread deadlocks on its own lock). Then:
+
+- `VK_ICD_FILENAMES=/root/venus_icd.json vulkaninfo` lists the host's devices; `venus/compute.c` runs a compute
+  shader on a chosen one and checks the result.
+- `WLR_RENDERER=vulkan run-sway.sh` is Sway on wlroots' Vulkan renderer over Venus. Its buffers come from GBM
+  on Zink (`MESA_LOADER_DRIVER_OVERRIDE=zink`, set by the script), because the host can pass a buffer to the
+  Venus context only if that context made it: the classic resources of the `virgl` driver (which the driver
+  also supports, for OpenGL) have no descriptor, as QEMU gives virglrenderer its own EGL display and so no
+  GBM device. `vkcube --wsi wayland` and `glmark2-es2-wayland` (Zink over Venus) then run under it
+  (`accept-x86_64-venus-sway.png`: 138 frames a second on the jellyfish scene).
+- Open: `glmark2` logs `ZINK: vkQueueWaitIdle failed (VK_ERROR_DEVICE_LOST)` at start while it goes on drawing;
+  the Vulkan CTS is not run (no package; it must be built from source); aarch64 is not tried.
