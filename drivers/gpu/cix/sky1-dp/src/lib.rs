@@ -476,14 +476,19 @@ fn filter(d: &SkyDp, _: usize, _: &IrqCx) -> Filter {
 fn work(d: &SkyDp, _: usize, s: &Sleepable) {
     let l = &d.link;
     let mut changed = false;
-    if d.hpd.swap(false, Ordering::AcqRel) {
+    // The sink's short pulse (it calls for attention when it loses the link)
+    // is looked at the same way: the line may not have moved at all.
+    let pulse = d.attention.swap(false, Ordering::AcqRel);
+    if d.hpd.swap(false, Ordering::AcqRel) || pulse {
         // After any commit under way, and the line's level is read only
         // then: it may drop and rise again while a link is brought up.
         let channel = l.channel.lock(s);
         let now = l.dptx.connected();
-        changed = l.plugged.swap(now, Ordering::AcqRel) != now;
+        // A plug line at the level it had is our own bring-up moving it,
+        // unless the sink lost the link meanwhile: a replug too quick for
+        // the line to be read low.
+        changed = l.plugged.swap(now, Ordering::AcqRel) != now || (now && l.dptx.link_lost());
         if !changed {
-            // The line's level is as it was: our own bring-up moved it.
         } else if now {
             let usable = l.read_sink(&channel);
             let shown = *l.shown.lock();
@@ -527,9 +532,6 @@ fn work(d: &SkyDp, _: usize, s: &Sleepable) {
             *l.edid.lock() = None;
         }
     }
-    // A short pulse wants the link checked; retraining on loss is not
-    // built, so the pulse only has the sink read again when it is idle.
-    let _ = d.attention.swap(false, Ordering::AcqRel);
     // The channel is let go: the card sends its notification, and a
     // compositor that answers asks the connector what it sees.
     if changed {

@@ -414,6 +414,25 @@ impl<C> Dptx<C> {
         }
     }
 
+    /// Whether a link that was trained has been lost: the sink's lane status
+    /// says a lane is out of lock (a cable pulled and pushed back quicker than
+    /// the hot-plug line was read drops the link in the sink). `false` when no
+    /// link is up, which is nothing to lose.
+    #[must_use]
+    pub fn link_lost(&self) -> bool {
+        let Some(up) = *self.up.lock() else {
+            return false;
+        };
+        let mut b = [0u8; 2];
+        if self.aux().read(dpcd::LANE0_1_STATUS, &mut b).is_err() {
+            return true;
+        }
+        !(0..usize::from(up.trained.link.lanes)).all(|i| {
+            let l = dpcd::lane_status(&b, i);
+            l.cr_done && l.eq_done && l.symbol_locked
+        })
+    }
+
     /// The link now, if it is up.
     #[must_use]
     pub fn link(&self) -> Option<Link> {
