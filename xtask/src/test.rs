@@ -102,6 +102,13 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
                 );
                 continue;
             }
+            if is_venus(case) && !venus_host() {
+                println!(
+                    "== boot tests ({}): skipped, needs a host Vulkan driver and QEMU's virglrenderer",
+                    case.name
+                );
+                continue;
+            }
             println!("== boot tests ({}, {:?})", case.name, case.vmm);
             match boot(case, release, verbose, usb)? {
                 Ok(()) => println!("{}: PASS", case.name),
@@ -404,6 +411,25 @@ struct BootCase {
     devices: &'static [&'static str],
 }
 
+/// A case on a `virtio-gpu` with the host's Vulkan behind it (Venus): its
+/// name ends in `-venus`.
+fn is_venus(case: &BootCase) -> bool {
+    case.name.ends_with("-venus")
+}
+
+/// Whether this host can run a Venus case: a Vulkan driver file for the
+/// host GPU (`VK_DRIVER_FILES`, or the open AMD driver's) and a QEMU with
+/// the `virtio-gpu-gl-pci` device.
+fn venus_host() -> bool {
+    let driver = std::env::var_os("VK_DRIVER_FILES").is_some()
+        || std::path::Path::new("/usr/share/vulkan/icd.d/radeon_icd.x86_64.json").exists();
+    driver
+        && std::process::Command::new("qemu-system-x86_64")
+            .args(["-device", "virtio-gpu-gl-pci,help"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+}
+
 /// The low-memory cases' RAM.
 const LOWMEM_MEM: &str = "512M";
 /// The low-memory cases' disk (the kernel test finds it by this size).
@@ -687,6 +713,30 @@ const BOOT_CASES: &[BootCase] = &[
         cpu: None,
         smbios_system: None,
         devices: &["virtio-gpu-pci"],
+    },
+    BootCase {
+        name: "x86_64-virtio-gpu-venus",
+        vmm: Vmm::Qemu,
+        arch: Arch::X86_64,
+        el2: false,
+        iommu: false,
+        warm_reset: false,
+        cmdline: "",
+        pass_status: 33,
+        // The driver found the Venus capability set and the host-visible
+        // memory the host shares, and still took the console.
+        expect: &[
+            "vtgpu0: capability set 4 (venus)",
+            "vtgpu0: 512 MiB of host-visible memory",
+            "vtgpu0: the console is on this display",
+        ],
+        expect_saved: None,
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        // The device itself comes from `Vm::venus`.
+        devices: &[],
     },
     BootCase {
         name: "aarch64-virtio-gpu",
@@ -1447,6 +1497,7 @@ fn boot(
         cpu: case.cpu,
         smbios_system: case.smbios_system,
         iommu: case.iommu,
+        venus: is_venus(case),
         test_devices: true,
         allow_reset: case.warm_reset,
         extra_disk: Some(scratch),

@@ -619,10 +619,6 @@ impl Vm {
                     c.env("VK_DRIVER_FILES", icd);
                 }
             }
-            c.args([
-                "-device",
-                "virtio-gpu-gl-pci,id=gpu0,venus=on,blob=on,hostmem=512M",
-            ]);
         }
         c.arg("-drive").arg(pflash(0, &code, true));
         c.arg("-drive").arg(pflash(1, &vars_copy, false));
@@ -633,6 +629,15 @@ impl Vm {
             if !self.no_vga {
                 c.args(["-device", "VGA,id=video0"]);
             }
+        }
+        if self.venus {
+            // After the VGA card, so the firmware's framebuffer is the VGA's
+            // when there is one (the card with the host's Vulkan behind it
+            // has none).
+            c.args([
+                "-device",
+                "virtio-gpu-gl-pci,id=gpu0,venus=on,blob=on,hostmem=512M",
+            ]);
         }
         c.arg("-drive").arg(format!(
             "if=none,id=disk0,format=raw,file={}",
