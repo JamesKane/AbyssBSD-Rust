@@ -289,7 +289,9 @@ impl Control {
 struct Mapped {
     domain: Arc<dyn vm::dma::IoDomain>,
     mapping: vm::dma::IoMapping,
-    _gem: Arc<drm::gem::Gem>,
+    /// The buffer's pages (not the buffer: a buffer may carry the thing
+    /// that holds this).
+    _pages: Arc<vm::object::Object>,
 }
 
 impl Drop for Mapped {
@@ -306,8 +308,9 @@ impl Control {
         &self,
         gem: &Arc<drm::gem::Gem>,
     ) -> Option<(Vec<u64>, Arc<dyn Any + Send + Sync>)> {
+        let (object, _) = gem.mapping(0, gem.pages()).ok()?;
         let Some(domain) = self.tag.domain() else {
-            return Some((gem.phys_pages().ok()?, Arc::clone(gem) as _));
+            return Some((gem.phys_pages().ok()?, object as _));
         };
         let frames = gem.frames().ok()?;
         let mut runs: Vec<(u64, u64)> = Vec::new();
@@ -325,7 +328,7 @@ impl Control {
         let keep = Mapped {
             domain: Arc::clone(domain),
             mapping,
-            _gem: Arc::clone(gem),
+            _pages: object,
         };
         Some((pages, Arc::new(keep)))
     }

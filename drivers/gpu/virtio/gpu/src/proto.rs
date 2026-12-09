@@ -23,6 +23,9 @@ pub const CMD_CTX_CREATE: u32 = 0x0200;
 pub const CMD_CTX_DESTROY: u32 = 0x0201;
 pub const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
 pub const CMD_CTX_DETACH_RESOURCE: u32 = 0x0203;
+pub const CMD_RESOURCE_CREATE_3D: u32 = 0x0204;
+pub const CMD_TRANSFER_TO_HOST_3D: u32 = 0x0205;
+pub const CMD_TRANSFER_FROM_HOST_3D: u32 = 0x0206;
 pub const CMD_RESOURCE_CREATE_BLOB: u32 = 0x010c;
 pub const CMD_SUBMIT_3D: u32 = 0x0207;
 pub const CMD_RESOURCE_MAP_BLOB: u32 = 0x0208;
@@ -213,6 +216,30 @@ pub enum Command {
         fence: u64,
         size: u32,
     },
+    /// A host resource of a format the host's renderer knows (the classic
+    /// 3D resource), for context `ctx`.
+    Create3d {
+        ctx: u32,
+        resource: u32,
+        /// target, format, bind, width, height, depth, array size, last
+        /// level, samples, flags.
+        params: [u32; 10],
+    },
+    /// Copies a box of the resource between the host's copy and the
+    /// backing: `to_host` or from it. Done when answered, if `fence` (not
+    /// 0) is its fence.
+    Transfer3d {
+        ctx: u32,
+        resource: u32,
+        to_host: bool,
+        /// x, y, z, width, height, depth.
+        boxed: [u32; 6],
+        offset: u64,
+        level: u32,
+        stride: u32,
+        layer_stride: u32,
+        fence: u64,
+    },
     /// Maps the host's blob at `offset` of the host-visible region.
     MapBlob {
         resource: u32,
@@ -251,6 +278,9 @@ impl Command {
             Self::AttachToContext { .. } => CMD_CTX_ATTACH_RESOURCE,
             Self::DetachFromContext { .. } => CMD_CTX_DETACH_RESOURCE,
             Self::CreateBlob { .. } => CMD_RESOURCE_CREATE_BLOB,
+            Self::Create3d { .. } => CMD_RESOURCE_CREATE_3D,
+            Self::Transfer3d { to_host: true, .. } => CMD_TRANSFER_TO_HOST_3D,
+            Self::Transfer3d { to_host: false, .. } => CMD_TRANSFER_FROM_HOST_3D,
             Self::Submit3d { .. } => CMD_SUBMIT_3D,
             Self::MapBlob { .. } => CMD_RESOURCE_MAP_BLOB,
             Self::UnmapBlob { .. } => CMD_RESOURCE_UNMAP_BLOB,
@@ -265,9 +295,17 @@ impl Command {
         | Self::AttachToContext { ctx, .. }
         | Self::DetachFromContext { ctx, .. }
         | Self::CreateBlob { ctx, .. }
+        | Self::Create3d { ctx, .. }
+        | Self::Transfer3d { ctx, .. }
         | Self::Submit3d { ctx, .. } = *self
         {
             b[16..20].copy_from_slice(&ctx.to_le_bytes());
+        }
+        if let Self::Transfer3d { fence, .. } = *self
+            && fence != 0
+        {
+            b[4..8].copy_from_slice(&FLAG_FENCE.to_le_bytes());
+            b[8..16].copy_from_slice(&fence.to_le_bytes());
         }
         if let Self::Submit3d { ring, fence, .. } = *self
             && fence != 0
@@ -340,6 +378,27 @@ impl Command {
                     size as u32,
                     (size >> 32) as u32,
                 ]);
+            }
+            Self::Create3d {
+                resource, params, ..
+            } => {
+                words(&[resource]);
+                words(&params);
+                words(&[0]);
+            }
+            Self::Transfer3d {
+                resource,
+                boxed,
+                offset,
+                level,
+                stride,
+                layer_stride,
+                ..
+            } => {
+                words(&boxed);
+                #[allow(clippy::cast_possible_truncation, reason = "the two halves")]
+                words(&[offset as u32, (offset >> 32) as u32]);
+                words(&[resource, level, stride, layer_stride]);
             }
             Self::Submit3d { size, .. } => words(&[size, 0]),
             Self::MapBlob { resource, offset } => {

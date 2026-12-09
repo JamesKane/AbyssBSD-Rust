@@ -137,10 +137,14 @@ impl PlaneHw for Plane {
                         w: v.dst.w,
                         h: v.dst.h,
                     };
-                    scanout.show(&*self.0.host, fb, layout, rect, || {
-                        let (pages, keep) = self.0.host.backing(gem)?;
-                        Some(Memory { pages, keep })
-                    });
+                    if let Some(id) = render3d::host_resource(gem) {
+                        scanout.show_resource(&*self.0.host, id, rect);
+                    } else {
+                        scanout.show(&*self.0.host, fb, layout, rect, || {
+                            let (pages, keep) = self.0.host.backing(gem)?;
+                            Some(Memory { pages, keep })
+                        });
+                    }
                 }
             }
         }

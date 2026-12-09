@@ -30,7 +30,10 @@ const BASE: u8 = 0x40;
 const NR_MAP: u8 = BASE + 0x01;
 const NR_EXECBUFFER: u8 = BASE + 0x02;
 const NR_GETPARAM: u8 = BASE + 0x03;
+const NR_RESOURCE_CREATE: u8 = BASE + 0x04;
 const NR_RESOURCE_INFO: u8 = BASE + 0x05;
+const NR_TRANSFER_FROM_HOST: u8 = BASE + 0x06;
+const NR_TRANSFER_TO_HOST: u8 = BASE + 0x07;
 const NR_WAIT: u8 = BASE + 0x08;
 const NR_GET_CAPS: u8 = BASE + 0x09;
 const NR_CREATE_BLOB: u8 = BASE + 0x0a;
@@ -68,6 +71,10 @@ const MAX_SYNCOBJS: u32 = 4096;
 const MAX_CAPSET: u32 = 1 << 20;
 /// The most blob handles one request attaches.
 const MAX_HANDLES: u32 = 4096;
+/// The largest classic resource a request makes, in bytes.
+const MAX_RESOURCE: u32 = 256 << 20;
+/// `WAIT` flag: do not wait, say busy.
+const WAIT_NOWAIT: u32 = 1;
 /// How long a request waits on a fence it was given, in seconds.
 const WAIT_SECONDS: u32 = 120;
 
@@ -115,6 +122,8 @@ pub(crate) struct ThreeD {
     next_fence: AtomicU64,
     /// The context of each open file.
     files: SpinLock<BTreeMap<u64, u32>>,
+    /// The resources attached to each file's context.
+    attached: SpinLock<BTreeMap<(u64, u32), ()>>,
 }
 
 impl core::fmt::Debug for ThreeD {
@@ -171,6 +180,7 @@ impl ThreeD {
             next_res: AtomicU32::new(0x2000_0000),
             next_fence: AtomicU64::new(0),
             files: SpinLock::new(BTreeMap::new()),
+            attached: SpinLock::new(BTreeMap::new()),
         }))
     }
 
@@ -199,20 +209,20 @@ impl ThreeD {
             NR_GET_CAPS => self.get_caps(cx, arg),
             NR_CONTEXT_INIT => self.context_init(cx, arg),
             NR_CREATE_BLOB => self.create_blob(cx, arg),
+            NR_RESOURCE_CREATE => self.resource_create(cx, arg),
+            NR_TRANSFER_TO_HOST => self.transfer(cx, arg, true),
+            NR_TRANSFER_FROM_HOST => self.transfer(cx, arg, false),
             NR_RESOURCE_INFO => self.resource_info(cx, arg),
             NR_MAP => self.map(cx, arg),
             NR_EXECBUFFER => self.execbuffer(cx, arg),
-            // Nothing of ours is in flight on a buffer.
-            NR_WAIT => {
-                cx.gem(u32_at(arg, 0)).ok_or(Errno::ENOENT)?;
-                Ok(0)
-            }
+            NR_WAIT => self.wait_buffer(cx, arg),
             _ => Err(Errno::EOPNOTSUPP),
         }
     }
 
     /// A file closed: its context goes.
     pub(crate) fn file_closed(&self, file: u64) {
+        self.attached.lock().retain(|&(f, _), ()| f != file);
         let ctx = self.files.lock().remove(&file);
         if let Some(ctx) = ctx {
             self.host
@@ -450,13 +460,146 @@ impl ThreeD {
         Ok(0)
     }
 
+    /// Makes resource `res` visible in the file's context, once (a buffer
+    /// is attached when the file first names it: its creation, or its
+    /// import from a descriptor).
+    fn attach(&self, file: u64, res: u32) {
+        let ctx = self.files.lock().get(&file).copied();
+        if let Some(ctx) = ctx
+            && self.attached.lock().insert((file, res), ()).is_none()
+        {
+            self.host.send(
+                Command::AttachToContext { ctx, resource: res },
+                Vec::new(),
+                None,
+            );
+        }
+    }
+
     fn resource_info(&self, cx: &IoctlCx<'_>, arg: &mut [u8]) -> Result<usize, Errno> {
         let gem = cx.gem(u32_at(arg, 0)).ok_or(Errno::ENOENT)?;
-        let blob = blob_of(&gem).ok_or(Errno::EINVAL)?;
-        put_u32(arg, 4, blob.res);
-        put_u32(arg, 8, u32::try_from(blob.size).unwrap_or(u32::MAX));
-        put_u32(arg, 12, blob.mem);
+        let (res, size, mem) = if let Some(b) = blob_of(&gem) {
+            (b.res, b.size, b.mem)
+        } else if let Some(c) = classic_of(&gem) {
+            (c.res, u64::from(c.size), 0)
+        } else {
+            return Err(Errno::EINVAL);
+        };
+        self.attach(cx.file_id(), res);
+        put_u32(arg, 4, res);
+        put_u32(arg, 8, u32::try_from(size).unwrap_or(u32::MAX));
+        put_u32(arg, 12, mem);
         Ok(0)
+    }
+
+    /// A resource of a format the host's renderer knows, with guest memory
+    /// behind it for transfers.
+    fn resource_create(self: &Arc<Self>, cx: &IoctlCx<'_>, arg: &mut [u8]) -> Result<usize, Errno> {
+        let mut params = [0u32; 10];
+        for (i, p) in params.iter_mut().enumerate() {
+            *p = u32_at(arg, i * 4);
+        }
+        let size = u32_at(arg, 48);
+        if size == 0 || size > MAX_RESOURCE || params[3] == 0 || params[4] == 0 {
+            return Err(Errno::EINVAL);
+        }
+        let ctx = self.files.lock().get(&cx.file_id()).copied().unwrap_or(0);
+        let res = self.next_res.fetch_add(1, Ordering::Relaxed);
+        let classic = Arc::new(Classic {
+            res,
+            size,
+            three: Arc::clone(self),
+            created: core::sync::atomic::AtomicBool::new(false),
+            keep: SpinLock::new(None),
+            last: SpinLock::new(None),
+        });
+        let (handle, gem) = cx.new_tagged_gem(
+            u64::from(size),
+            Placement::SYSTEM_COHERENT,
+            Arc::clone(&classic) as _,
+        )?;
+        let made = self.host.run(
+            Command::Create3d {
+                ctx,
+                resource: res,
+                params,
+            },
+            &[],
+        );
+        if !made {
+            cx.close_handle(handle);
+            self.complain(format_args!(
+                "creating resource {res} ({size} bytes) failed"
+            ));
+            return Err(Errno::ENOMEM);
+        }
+        classic.created.store(true, Ordering::Release);
+        // The device is given the pages it transfers from and to.
+        let Some((pages, keep)) = self.host.backing(&gem) else {
+            cx.close_handle(handle);
+            return Err(Errno::ENOMEM);
+        };
+        let ranges = proto::ranges(&pages, 4096);
+        let entries = u32::try_from(ranges.len()).map_err(|_| Errno::ENOMEM)?;
+        *classic.keep.lock() = Some(Arc::clone(&keep));
+        self.host.send(
+            Command::AttachBacking {
+                resource: res,
+                entries,
+            },
+            proto::encode_ranges(&ranges),
+            Some(keep),
+        );
+        self.attach(cx.file_id(), res);
+        put_u32(arg, 40, handle);
+        put_u32(arg, 44, res);
+        Ok(0)
+    }
+
+    /// Copies a box of a classic resource to or from the host.
+    fn transfer(&self, cx: &IoctlCx<'_>, arg: &mut [u8], to_host: bool) -> Result<usize, Errno> {
+        let gem = cx.gem(u32_at(arg, 0)).ok_or(Errno::ENOENT)?;
+        let c = classic_of(&gem).ok_or(Errno::EINVAL)?;
+        let ctx = self.files.lock().get(&cx.file_id()).copied().unwrap_or(0);
+        let mut boxed = [0u32; 6];
+        for (i, b) in boxed.iter_mut().enumerate() {
+            *b = u32_at(arg, 4 + i * 4);
+        }
+        let fence = self.next_fence.fetch_add(1, Ordering::Relaxed) + 1;
+        let cmd = Command::Transfer3d {
+            ctx,
+            resource: c.res,
+            to_host,
+            boxed,
+            offset: u64::from(u32_at(arg, 32)),
+            level: u32_at(arg, 28),
+            stride: u32_at(arg, 36),
+            layer_stride: u32_at(arg, 40),
+            fence,
+        };
+        let done = self.host.send_fenced(cmd, &[], None).ok_or(Errno::EIO)?;
+        *c.last.lock() = Some(done);
+        Ok(0)
+    }
+
+    /// `WAIT`: the buffer's last use by the host has finished.
+    fn wait_buffer(&self, cx: &IoctlCx<'_>, arg: &mut [u8]) -> Result<usize, Errno> {
+        let gem = cx.gem(u32_at(arg, 0)).ok_or(Errno::ENOENT)?;
+        let Some(c) = classic_of(&gem) else {
+            return Ok(0);
+        };
+        let last = c.last.lock().clone();
+        let Some(last) = last else {
+            return Ok(0);
+        };
+        let fence: Arc<dyn Fence> = last;
+        if fence.signaled() {
+            return Ok(0);
+        }
+        if u32_at(arg, 4) & WAIT_NOWAIT != 0 {
+            return Err(Errno::EBUSY);
+        }
+        Self::wait(cx, &fence).map(|()| 0)
     }
 
     fn map(&self, cx: &IoctlCx<'_>, arg: &mut [u8]) -> Result<usize, Errno> {
@@ -546,12 +689,11 @@ impl ThreeD {
             cx.copy_in(&mut raw, bo_handles)?;
             for h in raw.chunks_exact(4) {
                 let gem = cx.gem(u32_at(h, 0)).ok_or(Errno::ENOENT)?;
-                if let Some(b) = blob_of(&gem) {
-                    let c = Command::AttachToContext {
-                        ctx,
-                        resource: b.res,
-                    };
-                    self.host.send(c, Vec::new(), None);
+                let res = blob_of(&gem)
+                    .map(|b| b.res)
+                    .or_else(|| classic_of(&gem).map(|c| c.res));
+                if let Some(res) = res {
+                    self.attach(cx.file_id(), res);
                 }
             }
         }
@@ -609,6 +751,48 @@ struct Blob {
     /// The host mapped it at `offset`.
     mapped: bool,
     three: Arc<ThreeD>,
+}
+
+/// A classic resource: the host's copy of a buffer with guest pages behind
+/// it, which the program moves between them with transfers. Given back when
+/// the last handle goes.
+struct Classic {
+    res: u32,
+    size: u32,
+    three: Arc<ThreeD>,
+    /// The host made it.
+    created: core::sync::atomic::AtomicBool,
+    /// The pages the device holds, and what keeps them valid.
+    keep: SpinLock<Option<Arc<dyn Any + Send + Sync>>>,
+    /// The last transfer's end.
+    last: SpinLock<Option<Arc<crate::queue::Completion>>>,
+}
+
+impl Drop for Classic {
+    fn drop(&mut self) {
+        if !self.created.load(Ordering::Acquire) {
+            return;
+        }
+        let host = &self.three.host;
+        let keep = self.keep.lock().take();
+        host.send(
+            Command::DetachBacking { resource: self.res },
+            Vec::new(),
+            None,
+        );
+        host.send(Command::Unref { resource: self.res }, Vec::new(), keep);
+    }
+}
+
+/// The classic resource a buffer is.
+fn classic_of(gem: &Arc<Gem>) -> Option<Arc<Classic>> {
+    gem.tag()?.clone().downcast::<Classic>().ok()
+}
+
+/// The host's resource a scanout can show directly (no copy through the
+/// 2D path): that of a buffer a program made as a classic resource.
+pub(crate) fn host_resource(gem: &Arc<Gem>) -> Option<u32> {
+    classic_of(gem).map(|c| c.res)
 }
 
 /// A range of the host-visible region, given back once the host has let go

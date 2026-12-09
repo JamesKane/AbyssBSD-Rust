@@ -147,6 +147,31 @@ impl<F> Scanout<F> {
         true
     }
 
+    /// Shows the rectangle `rect` of the host's own resource `id` (a buffer
+    /// the program made as a 3D resource): there is nothing to copy, the
+    /// host has its pixels. `false` if the device would not be told.
+    pub(crate) fn show_resource(&mut self, host: &dyn Host, id: u32, rect: Rect) -> bool {
+        if rect.w == 0 || rect.h == 0 {
+            return false;
+        }
+        if self.shown != Some((id, rect))
+            && host.send(
+                Command::SetScanout {
+                    scanout: self.number,
+                    resource: id,
+                    rect,
+                },
+                Vec::new(),
+                None,
+            )
+        {
+            self.shown = Some((id, rect));
+        }
+        host.send(Command::Flush { resource: id, rect }, Vec::new(), None);
+        self.reap(host);
+        true
+    }
+
     /// The scanout shows something else now (the console): nothing here is
     /// on it.
     pub(crate) fn forget_shown(&mut self) {

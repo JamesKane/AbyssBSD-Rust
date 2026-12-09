@@ -610,6 +610,15 @@ impl Vm {
                 self.mem
             ));
             c.args(["-machine", "memory-backend=mem1"]);
+            // The host's Vulkan drivers Venus may use: the open drivers
+            // only, unless the environment says otherwise (the proprietary
+            // NVIDIA driver cannot give the guest mappable memory).
+            if std::env::var_os("VK_DRIVER_FILES").is_none() {
+                let icd = "/usr/share/vulkan/icd.d/radeon_icd.x86_64.json";
+                if std::path::Path::new(icd).exists() {
+                    c.env("VK_DRIVER_FILES", icd);
+                }
+            }
             c.args([
                 "-device",
                 "virtio-gpu-gl-pci,id=gpu0,venus=on,blob=on,hostmem=512M",
