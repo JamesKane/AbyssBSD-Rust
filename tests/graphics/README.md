@@ -155,4 +155,13 @@ thread deadlocks on its own lock). Then:
   one resource error after 100 passes (the guest's 4 GiB or the 512 MiB host-visible region; not yet looked at).
   The CTS found one driver bug: `EXECBUFFER` with no commands (a queue's wait for idle, which is a fence alone)
   was refused, which was also the `glmark2` `DEVICE_LOST` at exit.
-- Open: aarch64 is not tried (it needs an aarch64 guest with the Mesa Venus build).
+- **aarch64** (2026-12-09; QEMU `virt` under emulation on the x86_64 host, the host side being the same RADV
+  device): the Venus driver and `deqp-vk` were built natively on the Orange Pi 6 Plus (FreeBSD 16-CURRENT; 2.5
+  minutes for Mesa, with `venus/guest-mesa.sh`'s two changes) and run in the 15.1 aarch64 guest, which has no
+  Venus package either. `vulkaninfo` lists the device; Sway on the Vulkan renderer, `vkcube --wsi wayland` and
+  glmark2 on Zink draw (`accept-aarch64-venus-sway.png`; 0 frames a second is the emulation, and Sway needs
+  `WLR_DRM_DEVICES=/dev/dri/card1`, as `card0` is the firmware's `simpledrm`). CTS on it, no failures:
+  `api.smoke` 8/8, `api.device_init` 244, `synchronization.basic` 29/29, `memory.allocation.basic` 102/102,
+  `ubo.single_basic_type` 3384, `compute.pipeline.basic` 78, `binding_model.descriptor_copy` 287. Builds on
+  16-CURRENT need the guest's libc++ linked statically (`-nostdlib++` with `/usr/lib/libc++.a` and
+  `libcxxrt.a`), as 16's has symbols 15.1's lacks, and CTS's `-DDE_CPU=DE_CPU_ARM_64` (it assumes x86_64).

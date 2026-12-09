@@ -15,6 +15,14 @@ cd /root
 tar xf mesa.tar.xz
 sed -i '' 's#return syscall(SYS_thr_self);#extern int pthread_getthreadid_np(void); return (pid_t)pthread_getthreadid_np();#' \
     mesa-26.2.2/src/virtio/vulkan/vn_common.h
+python3 - <<'PY'
+# FreeBSD has no CLOCK_MONOTONIC_RAW (the port aliases it to the fast clock).
+p = 'mesa-26.2.2/src/vulkan/wsi/wsi_common_wayland.c'
+s = open(p).read()
+s = ('#include <time.h>\n#if !defined(CLOCK_MONOTONIC_RAW) && defined(CLOCK_MONOTONIC_FAST)\n'
+     '#define CLOCK_MONOTONIC_RAW CLOCK_MONOTONIC_FAST\n#endif\n') + s
+open(p, 'w').write(s)
+PY
 meson setup venus-build mesa-26.2.2 -Dbuildtype=release -Dvulkan-drivers=virtio \
     -Dgallium-drivers= -Dplatforms=wayland -Dllvm=disabled -Dopengl=false \
     -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dgles1=disabled -Dgles2=disabled
