@@ -47,7 +47,7 @@ desktop that runs as FreeBSD userland ([ADR-0026](docs/adr/0026-desktop-scoria.m
 
 ## Status
 
-Phases 0 through 10 and the QEMU exit of the USB and input track (U.0–U.6) are complete:
+Phases 0 through 11, which is **v1.0** (closed 2026-12-08), and the QEMU exit of the USB and input track (U.0–U.6) are complete:
 unmodified FreeBSD 15.1 boots multi-user and networked on both architectures in QEMU and bhyve,
 and on the Orange Pi 6 Plus (CIX Sky1, ARM64) from its own NVMe, hardened (Phase 9), and on the Ryzen 9 7900X / X870E (AMD64) from its second NVMe (Phase 10). See
 [docs/ROADMAP.md](docs/ROADMAP.md) for the detail.
@@ -153,8 +153,13 @@ and on the Orange Pi 6 Plus (CIX Sky1, ARM64) from its own NVMe, hardened (Phase
   the EDID. The RTX 4070 is identified, its Video BIOS and firmware read, and the first firmware
   step (FRTS) has run.
 
-Next: self-hosting and hardening (Phase 11, v1.0),
-then RV64, the Rust userland, and the desktop.
+- **Self-hosting and hardening (Phase 11, v1.0, done 2026-12-08):** AbyssBSD builds itself on
+  amd64 and boots what it built; swap, UFS soft updates with journaling, and a review of all
+  `unsafe` code. The exit runs, and what they did not cover (no physical ARM64 machine), are in
+  [docs/ROADMAP.md](docs/ROADMAP.md) and [ADR-0034](docs/adr/0034-v1-closed.md). To install it, see
+  [docs/INSTALL.md](docs/INSTALL.md).
+
+Next: [Release 2](docs/RELEASE2.md).
 
 ## License
 

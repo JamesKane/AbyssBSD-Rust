@@ -1,5 +1,7 @@
 # Phase 11: self-hosting and hardening (v1.0)
 
+- **Closed 2026-12-08** on `dc057fd` ([ADR-0034](adr/0034-v1-closed.md)). This file is the plan as
+  it was carried out.
 - Status: the owner ruled on 2026-11-30
   ([ADR-0031](adr/0031-self-hosting-toolchain-rustup.md),
   [ADR-0032](adr/0032-v1-scope-and-performance.md)); §2 records the rulings.
@@ -1098,7 +1100,7 @@ On one kernel; a kernel change means they run again.
   evidence is in [ROADMAP.md](ROADMAP.md) (Phase 11, "v1.0 exit evidence"). Not run, because the
   board is out of scope: arm64 kyua, self-build, `sshd` and `pkg install`, `fsck_msdosfs` of the
   board's ESP, and the board's gates.
-  The phase is not closed.
+  The owner closed the phase the same day.
 
 ## 4. Order
 

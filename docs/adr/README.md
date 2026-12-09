@@ -40,6 +40,7 @@ Status values: **Proposed** (awaiting owner confirmation) · **Accepted** · **S
 | [0031](0031-self-hosting-toolchain-rustup.md) | AbyssBSD builds itself with the pinned toolchain, installed by FreeBSD's `rustup-init` package | Accepted |
 | [0032](0032-v1-scope-and-performance.md) | v1.0's scope, and full performance compliance at its exit | Accepted |
 | [0033](0033-release-2-scope.md) | Release 2: graphics, OpenZFS, a desktop from packages, sound, an installer, and RV64 | Accepted |
+| [0034](0034-v1-closed.md) | v1.0 is closed on `dc057fd`: no physical ARM64 run, and 3 runs a side on the X870E, accepted | Accepted |
 
 Template:
 

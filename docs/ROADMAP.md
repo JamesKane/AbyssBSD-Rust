@@ -954,7 +954,18 @@ stock 15.1. Open:
     rerun). Eight more runs in one later boot, unpinned, agreed within 2% (37.8-38.6 ns): the level does
     not change from process to process; why a boot would set it is open. `p3` was not run here. All on one kernel. Both are decided by ADR-0028.
 
-## Phase 11: Self-hosting and hardening = **v1.0 / Day 1 complete** (L)
+## Phase 11: Self-hosting and hardening = **v1.0 / Day 1 complete** (L) — done 2026-12-08
+
+**Closed by the owner on `dc057fd` (tag `exit/p11`),** with no physical ARM64 run and 3 runs a side
+on the X870E accepted ([ADR-0034](adr/0034-v1-closed.md)). The evidence is below.
+
+**Left open at the close:**
+- A `sync` that overlaps another does not wait for what the other has yet to write (PHASE11.md,
+  P11.1).
+- From reading the code, not reproduced: an older copy of a page written during a write-back can
+  land last (PHASE11.md, P11.1).
+- `fs.suj.par_create` (about 3 times FreeBSD's time) and `swap.in` (1.3 to 1.8 times); neither gates.
+- The Orange Pi: nothing run there at the exit, and it still has the old loader.
 
 **Plan:** [PHASE11.md](PHASE11.md), with its milestones. It works back from the v1.0 criteria.
 Scope is [ADR-0032](adr/0032-v1-scope-and-performance.md)'s.
