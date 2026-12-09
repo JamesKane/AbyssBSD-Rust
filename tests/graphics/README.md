@@ -150,11 +150,22 @@ thread deadlocks on its own lock). Then:
   failures: `api.smoke` 8/8, `api.device_init` 244 passed, `api.info` 7264, `api.command_buffers` 129, `api.buffer`
   3075, `api.object_management` 453 (+4 quality warnings), `compute.pipeline` 4589, `draw.renderpass` 11630,
   `binding_model.descriptor_copy` 287, `texture.explicit_lod.2d` 380, `ubo` 13240, `synchronization.basic` 29/29,
-  `memory.allocation.basic` 102/102, the rest "not supported" by the device. Two groups did not finish
-  cleanly: `synchronization.*` hit the 600 second cap (1325 passed, none failed) and `memory.mapping.*` ended with
-  one resource error after 100 passes (the guest's 4 GiB or the 512 MiB host-visible region; not yet looked at).
-  The CTS found one driver bug: `EXECBUFFER` with no commands (a queue's wait for idle, which is a fence alone)
-  was refused, which was also the `glmark2` `DEVICE_LOST` at exit.
+  `memory.allocation.basic` 102/102, the rest "not supported" by the device. The full runs that followed, also with
+  no failures: `synchronization.*` (`basic` 29, `timeline_semaphore` 2880, `signal_order` 740, `cross_instance` 736,
+  `internally_synchronized_objects` 2, `op.single_queue` 7324; `synchronization2.*` 26 + 2873 + 13667),
+  `memory.mapping` 4466, `api.object_management` 453, and `pipeline.monolithic` 242,507 passed with 2 failures,
+  both calibrated timestamps on the raw monotonic clock (`calibration_test`, `host_domain_test`): FreeBSD has no
+  `CLOCK_MONOTONIC_RAW`, so Mesa's clock domains differ from the CTS's, a userland portability matter.
+  The CTS found four driver bugs, all fixed: `EXECBUFFER` with no commands was refused (a queue's wait for idle,
+  and the `glmark2` `DEVICE_LOST` at exit); a full host-visible region failed a map before the host had answered
+  the unmaps of buffers just closed (`memory.mapping`); a 64-entry control queue (21 commands) starved the
+  timeline semaphore groups (now 256 entries, 85 commands); and answers collected by a command that was waiting for
+  its own were dropped without finishing their fences (a hang in `internally_synchronized_objects`).
+- **Explicit sync:** Sway's Vulkan renderer logs `DMA-BUF sync_file import/export not supported` and turns off
+  `linux-drm-syncobj-v1`, because wlroots 0.20 enables it only when `uname -s` is `Linux` and the kernel 5.20 or
+  newer (`render/dmabuf_linux.c`); `uname -s` stays FreeBSD (os-identity decision). Our kernel side (sync files,
+  timeline syncobjs, external semaphores over sync files) is what the CTS groups above exercise. Using it from
+  Sway needs a FreeBSD branch in wlroots' check (a port patch), not a kernel change.
 - **aarch64** (2026-12-09; QEMU `virt` under emulation on the x86_64 host, the host side being the same RADV
   device): the Venus driver and `deqp-vk` were built natively on the Orange Pi 6 Plus (FreeBSD 16-CURRENT; 2.5
   minutes for Mesa, with `venus/guest-mesa.sh`'s two changes) and run in the 15.1 aarch64 guest, which has no
