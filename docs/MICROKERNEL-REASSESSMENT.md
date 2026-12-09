@@ -23,6 +23,10 @@ Measured on the board on 2026-12-09, with the same test setups as VectraOS's not
   and the GPU runs at the same clocks (7.3).
 - So the evidence does **not** support reversing ADR-0005. It does not prove the monolith is optimal;
   experiment 3 (section 4) is still the only one that isolates architecture.
+- **Revisit trigger.** ADR-0005 stands. Cortland is taking the microkernel approach, so it will test the
+  architecture on its own terms. If Cortland shows a benefit in isolation (fault containment, a smaller
+  trusted base, driver restart, or performance at the 2% gate), this question is reopened and judged against
+  that evidence. Until then no work here is planned for it.
 
 ## 1. The owner's position
 
