@@ -30,6 +30,51 @@ const PACKAGES: &str = "sway foot fastfetch glmark2 grim seatd mesa-dri mesa-lib
 /// The guest's environment for Wayland clients, as `run-sway.sh` leaves it.
 const WAYLAND_ENV: &str = "XDG_RUNTIME_DIR=/var/run/xdg WAYLAND_DISPLAY=wayland-1";
 
+/// How what a display device shows compares with what was drawn.
+#[derive(Debug, PartialEq, Eq)]
+struct Shown {
+    /// Pixels in the picture; 0 if the sizes differ.
+    pixels: usize,
+    /// Pixels that changed between the device's two pictures.
+    moving: usize,
+    /// Pixels outside the rectangle holding those that are not as drawn.
+    wrong: usize,
+}
+
+impl Shown {
+    fn new(drawn: &Ppm, first: &Ppm, later: &Ppm) -> Self {
+        let size = |p: &Ppm| (p.width, p.height);
+        if size(drawn) != size(first) || size(first) != size(later) {
+            return Self {
+                pixels: 0,
+                moving: 0,
+                wrong: 1,
+            };
+        }
+        let at = |p: &Ppm, i: usize| p.rgb.get(i * 3..i * 3 + 3).map(<[u8]>::to_vec);
+        let (w, pixels) = (drawn.width.max(1), drawn.width * drawn.height);
+        let moved: Vec<(usize, usize)> = (0..pixels)
+            .filter(|&i| at(first, i) != at(later, i))
+            .map(|i| (i % w, i / w))
+            .collect();
+        let x = moved.iter().map(|p| p.0);
+        let y = moved.iter().map(|p| p.1);
+        let (x0, x1) = (x.clone().min().unwrap_or(w), x.max().unwrap_or(0));
+        let (y0, y1) = (y.clone().min().unwrap_or(pixels), y.max().unwrap_or(0));
+        let wrong = (0..pixels)
+            .filter(|&i| {
+                let (x, y) = (i % w, i / w);
+                !((x0..=x1).contains(&x) && (y0..=y1).contains(&y)) && at(drawn, i) != at(first, i)
+            })
+            .count();
+        Self {
+            pixels,
+            moving: moved.len(),
+            wrong,
+        }
+    }
+}
+
 /// How to reach the guest: key only, never a password prompt.
 struct Guest {
     port: u16,
@@ -192,29 +237,22 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         .out(&format!("{WAYLAND_ENV} grim /root/accept.png"))
         .ok_or("grim failed")?;
     guest.scp_from("/root/accept.png", &shot)?;
-    // What the compositor drew, and what the device shows of it.
+    // What the compositor drew, and two looks a second apart at what the
+    // device shows of it.
     let shown = virtio_gpu
-        .then(|| -> Result<(usize, usize)> {
+        .then(|| -> Result<Shown> {
             guest
                 .out(&format!("{WAYLAND_ENV} grim -t ppm /root/drawn.ppm"))
                 .ok_or("grim failed")?;
-            let (drawn, device) = (out.join("drawn.ppm"), out.join("device.ppm"));
+            let drawn = out.join("drawn.ppm");
             guest.scp_from("/root/drawn.ppm", &drawn)?;
-            Qmp::connect(&qmp)?.screendump_of("gpu0", &device)?;
-            let drawn = Ppm::parse(&fs::read(&drawn)?)?;
-            let device = Ppm::parse(&fs::read(&device)?)?;
-            if (drawn.width, drawn.height) != (device.width, device.height) {
-                return Ok((0, 1));
-            }
-            let same = drawn
-                .rgb
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .zip(device.rgb.as_chunks::<3>().0)
-                .filter(|(a, b)| a == b)
-                .count();
-            Ok((same, drawn.width * drawn.height))
+            let mut q = Qmp::connect(&qmp)?;
+            let (first, later) = (out.join("device.ppm"), out.join("device-later.ppm"));
+            q.screendump_of("gpu0", &first)?;
+            std::thread::sleep(Duration::from_secs(slow));
+            q.screendump_of("gpu0", &later)?;
+            let load = |p: &Path| -> Result<Ppm> { Ppm::parse(&fs::read(p)?) };
+            Ok(Shown::new(&load(&drawn)?, &load(&first)?, &load(&later)?))
         })
         .transpose()?;
     let log = guest
@@ -244,13 +282,20 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         ),
         ("glmark2 drew on llvmpipe", gl.contains("llvmpipe")),
     ];
-    // The jellyfish moves between the two captures; the rest stands still.
-    let device = shown.map(|(same, all)| {
-        println!("the device shows {}% of what was drawn", same * 100 / all);
-        ("the device shows what was drawn", same * 100 >= all * 70)
+    // The jellyfish moves; everything else stands still, and must be on the
+    // device as drawn.
+    let device = shown.map(|s| {
+        println!(
+            "device: {} pixels moving, {} still ones differ from what was drawn",
+            s.moving, s.wrong
+        );
+        [
+            ("the device's picture keeps changing", s.moving > 0),
+            ("the device shows what was drawn", s.wrong * 100 < s.pixels),
+        ]
     });
     let mut failed = false;
-    for (what, ok) in checks.into_iter().chain(device) {
+    for (what, ok) in checks.into_iter().chain(device.into_iter().flatten()) {
         println!("{}: {what}", if ok { "ok" } else { "FAIL" });
         failed |= !ok;
     }
@@ -258,12 +303,45 @@ pub(crate) fn cmd(mut args: Args) -> Result<()> {
         println!("{}", l.trim());
     }
     println!("capture: {}", shot.display());
+    // The guest writes what it holds and powers itself off: a machine killed
+    // instead is a power cut, which costs an image that keeps its changes
+    // (`--install`) the files not yet on disk.
+    let mut machine = machine;
     let _ = guest.out("poweroff");
+    let off = wait_for("the guest to power off", 120 * slow, || {
+        matches!(machine.0.try_wait(), Ok(Some(_)))
+    });
     drop(machine);
     let _ = fs::remove_file(&qmp);
     if failed {
         return Err("the graphics acceptance run failed".into());
     }
+    off?;
     println!("graphics: {arch}: PASS");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Shown;
+    use crate::qmp::Ppm;
+
+    fn picture(pixels: [u8; 4]) -> Ppm {
+        Ppm {
+            width: 4,
+            height: 1,
+            rgb: pixels.iter().flat_map(|&p| [p; 3]).collect(),
+        }
+    }
+
+    #[test]
+    fn a_stale_still_pixel_is_wrong_and_a_moving_one_is_not() {
+        let drawn = picture([1, 2, 9, 4]);
+        let shown = Shown::new(&drawn, &picture([1, 2, 7, 4]), &picture([1, 2, 8, 4]));
+        assert_eq!((shown.moving, shown.wrong), (1, 0));
+        let stale = Shown::new(&drawn, &picture([5, 2, 7, 4]), &picture([5, 2, 8, 4]));
+        assert_eq!(stale.wrong, 1);
+        let frozen = Shown::new(&drawn, &drawn, &drawn);
+        assert_eq!((frozen.moving, frozen.wrong), (0, 0));
+    }
 }

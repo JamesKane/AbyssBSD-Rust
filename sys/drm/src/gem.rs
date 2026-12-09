@@ -265,9 +265,9 @@ impl Gem {
 
     /// The physical frames of every page, populating those not yet
     /// touched: what a device that reads the buffer by itself needs
-    /// (scanout). The pages stay as long as the buffer does; nothing
-    /// reclaims anonymous pages yet, so no pin is needed, and one is owed
-    /// when swapping comes.
+    /// (scanout). The pages stay as long as the buffer does, so no pin is
+    /// needed: a buffer's object is not among those the page daemon swaps
+    /// ([`Object::anonymous`], not [`Object::process_anonymous`]).
     ///
     /// # Errors
     ///
