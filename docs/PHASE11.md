@@ -15,9 +15,9 @@
 
 | # | Criterion | Now | Left |
 |---|---|---|---|
-| C1 | Boots on QEMU, bhyve, a physical AMD64 and a physical ARM64 machine | Met (P8-P10) | Kept at exit |
+| C1 | Boots on QEMU, bhyve, a physical AMD64 and a physical ARM64 machine | Met (P8-P10) | Kept at exit except physical ARM64, not booted at P11.10 (out of scope) |
 | C2 | `base.txz` multi-user from UFS2 on NVMe, ESP as msdosfs | Met | The damage found on the X870E's ESP is explained and fixed ([ROADMAP.md](ROADMAP.md), P10's carried item): a second mount, now refused, and a firmware that refuses some large writes, which the loader now avoids. The Orange Pi still has the old loader |
-| C3 | `sshd` reachable, `pkg install` works | Met in QEMU and bhyve (the networked boot cases install a package) | Confirm on both machines at exit |
+| C3 | `sshd` reachable, `pkg install` works | Met in QEMU and bhyve (the networked boot cases install a package) | Confirmed on the X870E at P11.10; the board not run (out of scope) |
 | C4 | AbyssBSD builds itself, with the pinned toolchain from `rustup-init` (§2) | Built and rebuilt on amd64 in bhyve (P11.1, P11.2, and again at P11.10); arm64 and the board are out of scope (2026-12-06) | Nothing |
 | C5 | At least 90% of FreeBSD's kyua suite for supported subsystems, **every failure triaged** | **Met (P11.6, 2026-12-03):** 98.6% (amd64) and 99.1% (arm64) of FreeBSD's passes in supported subsystems, no unlisted failure | P11.6 |
 | C6 | No known memory-safety bugs; all `unsafe` documented **and reviewed** | **Met (P11.5, 2026-12-02).** Documented: Clippy denies an `unsafe` block without `SAFETY:`. Reviewed: every file with `unsafe` code (203) has a section in [UNSAFE-REVIEW.md](UNSAFE-REVIEW.md) and a digest in `docs/unsafe-review.tsv`; `cargo xtask check` fails when a file's `unsafe` code no longer matches its digest. The review found 20 defects, all fixed; the known-defect list ([HARDENING.md](HARDENING.md) §5) has no open memory-safety item | P11.5 |
@@ -1096,7 +1096,8 @@ On one kernel; a kernel change means they run again.
 - **Exit:** C1-C7, each with its evidence in ROADMAP. Closing the phase is the owner's call.
 - **Run (2026-12-08, `dc057fd`):** everything above that does not need the Orange Pi passed; the
   evidence is in [ROADMAP.md](ROADMAP.md) (Phase 11, "v1.0 exit evidence"). Not run, because the
-  board is out of scope: arm64 kyua, self-build, `sshd` and `pkg install`, and the board's gates.
+  board is out of scope: arm64 kyua, self-build, `sshd` and `pkg install`, `fsck_msdosfs` of the
+  board's ESP, and the board's gates.
   The phase is not closed.
 
 ## 4. Order

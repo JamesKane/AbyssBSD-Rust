@@ -1013,10 +1013,13 @@ off in both places and remain open: parallel creation on a journaled file system
 (`fs.suj.par_create`, 2.7 times bhyve's FreeBSD, 3.0 on the X870E) and `swap.in` (1.8 and 1.3).
 The X870E reports are in `tests/perf/x870e/results/2026-12-08-dc057fd-*`.
 
-One thing in the runs is unexplained. In the first pass of the X870E boot suite, the runner read the
-machine as down just after AbyssBSD's fifth boot and stopped. That boot's logs show it healthy
-(root mounted, `ssh` logins accepted, no panic), and the same suite then ran to 10 boots a side
-without a repeat.
+**One interruption.** In the first pass of the X870E boot suite, the runner read the machine as
+down just after AbyssBSD's fifth boot and stopped. An `sshd` session had sent nothing for the
+runner's 5-second connect timeout. A system call trace of the same stall, reproduced later, shows
+`sshd-session` waiting for the reverse lookup of the client's address: the lab's router now and then
+does not answer, and the resolver waits 5 seconds. Stock FreeBSD meets the same thing: of 4,000
+identical queries to the router from each system on this machine, stock got no reply to 3 and
+AbyssBSD to none. The runner now allows 10 seconds. The suite was resumed and ran to 10 boots a side.
 
 ## Release 2
 
