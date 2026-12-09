@@ -205,11 +205,17 @@ impl Card {
 
     /// The open file with number `id`.
     pub(crate) fn file(&self, id: u64) -> Option<Arc<Open>> {
-        self.files
-            .lock()
+        self.open_files().into_iter().find(|f| f.id == id)
+    }
+
+    /// The files open now. Upgraded outside the lock: one may be the last
+    /// hold on a file that is closing, which takes the lock itself.
+    fn open_files(&self) -> Vec<Arc<Open>> {
+        let files: Vec<_> = self.files.lock().clone();
+        files
             .iter()
             .filter_map(alloc::sync::Weak::upgrade)
-            .find(|f| f.id == id)
+            .collect()
     }
 
     /// A new open file, for a client inside the kernel (the console,
@@ -285,17 +291,19 @@ impl Card {
     /// Joins a file just opened to the master there is, or makes it the
     /// master of a new group if there is none (`drm_master_open`).
     fn adopt_master(&self, open: &Open) {
+        // Asked before the lock: finding out takes the process's own.
+        let pid = Open::caller_pid();
         let mut m = self.master.lock();
         match *m {
             Some((_, group)) => open.group.store(group, Ordering::Release),
-            None => *m = Some((open.id, open.new_group())),
+            None => *m = Some((open.id, open.new_group(pid))),
         }
     }
 
     /// `SET_MASTER`: `EACCES` unless the caller may, `EBUSY` while another
     /// file is master.
     pub(crate) fn set_master(&self, open: &Open) -> Result<(), Errno> {
-        open.may_change_master()?;
+        let pid = open.may_change_master()?;
         let mut m = self.master.lock();
         match *m {
             Some((f, _)) if f == open.id => Ok(()),
@@ -303,7 +311,7 @@ impl Card {
             None => {
                 // A file that was master before takes its group back.
                 let group = if open.master_pid.load(Ordering::Acquire) == 0 {
-                    open.new_group()
+                    open.new_group(pid)
                 } else {
                     open.group.load(Ordering::Acquire)
                 };
@@ -422,13 +430,7 @@ impl Drop for Open {
         self.card.driver().file_closed(self.id);
         // The last file on the card's own node: the console comes back.
         if !self.render && !self.card.is_revoked() {
-            let others = self
-                .card
-                .files
-                .lock()
-                .iter()
-                .filter_map(alloc::sync::Weak::upgrade)
-                .any(|f| !f.render);
+            let others = self.card.open_files().iter().any(|f| !f.render);
             if !others {
                 self.card.driver().last_close();
             }
@@ -529,36 +531,44 @@ impl Open {
     /// master's own group is known to it.
     pub(crate) fn authenticate(&self, magic: u32) -> Result<(), Errno> {
         let mine = self.group.load(Ordering::Acquire);
-        let mut magics = self.card.magics.lock();
-        let file = magics
+        // The file is held outside the lock: this may be the last hold on
+        // a file that is closing, which takes the lock to forget its number.
+        let found = self
+            .card
+            .magics
+            .lock()
             .get(&magic)
-            .and_then(alloc::sync::Weak::upgrade)
+            .and_then(alloc::sync::Weak::upgrade);
+        let file = found
             .filter(|f| f.group.load(Ordering::Acquire) == mine)
             .ok_or(Errno::EINVAL)?;
-        magics.remove(&magic);
-        drop(magics);
+        self.card.magics.lock().remove(&magic);
         file.authenticated.store(true, Ordering::Release);
         Ok(())
     }
 
     /// A group of its own, as a file starting out as master has: it is
     /// authenticated for good.
-    fn new_group(&self) -> u32 {
+    fn new_group(&self, pid: i32) -> u32 {
         let group = self.card.next_group.fetch_add(1, Ordering::Relaxed);
         self.group.store(group, Ordering::Release);
-        let pid = crate::env().map_or(0, |e| (e.caller)().pid);
         self.master_pid.store(pid, Ordering::Release);
         self.authenticated.store(true, Ordering::Release);
         group
     }
 
+    fn caller_pid() -> i32 {
+        crate::env().map_or(0, |e| (e.caller)().pid)
+    }
+
     /// Setting and dropping mastership is for the superuser, or for the
     /// process that was this file's master (`drm_master_check_perm`).
-    fn may_change_master(&self) -> Result<(), Errno> {
+    /// Returns the caller's process number.
+    fn may_change_master(&self) -> Result<i32, Errno> {
         let caller = (crate::env().ok_or(Errno::ENXIO)?.caller)();
         let was = self.master_pid.load(Ordering::Acquire);
         if caller.superuser || (was != 0 && was == caller.pid) {
-            Ok(())
+            Ok(caller.pid)
         } else {
             Err(Errno::EACCES)
         }
@@ -725,14 +735,7 @@ impl CharDevice for Open {
         if kev.filter != abi::event::EVFILT_READ {
             return Err(Errno::EINVAL);
         }
-        let me = self
-            .card
-            .files
-            .lock()
-            .iter()
-            .filter_map(alloc::sync::Weak::upgrade)
-            .find(|f| f.id == self.id)
-            .ok_or(Errno::ENODEV)?;
+        let me = self.card.file(self.id).ok_or(Errno::ENODEV)?;
         Ok(Box::new(ReadFilter(me)))
     }
 

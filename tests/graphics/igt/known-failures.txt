@@ -1,5 +1,5 @@
 # Cases of tests/graphics/igt/run.sh expected to fail, one "case reason" a
 # line. Each is a Linux behaviour that FreeBSD does not have.
 dumb_buffer/create-clear reads a write-only mapping; FreeBSD gives SIGSEGV (checked on 15.1 with shared memory)
-drm_read/invalid-buffer wants EFAULT before the read waits; FreeBSD checks the buffer when it copies
+drm_read/invalid-buffer wants EFAULT before the read waits; on FreeBSD linuxkpi passes the buffer to drm_read unchecked (linux_file_read)
 core_auth/many-magics reopens the card through /proc/self/fd, which FreeBSD does not have
