@@ -10,9 +10,13 @@
 )]
 //!
 //! The scheduling is the simplest the firmware allows: a group takes a free CSG slot (and its
-//! address space a free MMU slot) when it first has work, and keeps them until it is destroyed.
-//! There are 8 CSG slots and 7 address spaces for groups on the Sky1; a group that finds none
-//! free is refused (`EBUSY`) rather than time-multiplexed (07 §7.6 is not built).
+//! address space a free MMU slot) when it first has work, and keeps them while it is running.
+//! There are 8 CSG slots and 7 address spaces for groups on the Sky1. A group that finds none
+//! free takes the slot of a resident group with nothing in flight, the one unused the longest
+//! (07 §7.6.3's idle pass), and when every resident group is busy the submission waits, a
+//! millisecond at a time, for one to finish. A busy group is never suspended and resumed, nor
+//! rotated on a tick (07 §7.6's mid-slice rotation is not built), and the priorities are not
+//! applied.
 
 use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
@@ -61,6 +65,8 @@ pub(crate) struct Core {
     csg: Vec<Option<(u64, u32)>>,
     /// MMU slots (index 0 is the MCU's): the VM on each (file, VM id).
     as_slots: Vec<Option<(u64, u32)>>,
+    /// Counts submissions, to tell which resident group was used longest ago.
+    clock: u64,
 }
 
 impl Core {
@@ -71,6 +77,7 @@ impl Core {
             files: BTreeMap::new(),
             csg: Vec::new(),
             as_slots: alloc::vec![None; n.max(1)],
+            clock: 0,
         }
     }
 }
@@ -149,6 +156,11 @@ pub(crate) struct Group {
     vm: u32,
     queues: Vec<Queue>,
     slot: Option<u32>,
+    /// `Core::clock` at its last submission.
+    used: u64,
+    /// It left its slot suspended: the firmware holds its registers in the suspend buffer, and the
+    /// next start is a RESUME.
+    suspended: bool,
     state: GState,
     compute: u64,
     fragment: u64,
@@ -557,6 +569,8 @@ impl Dev {
                 vm: vm_id,
                 queues: qs,
                 slot: None,
+                used: 0,
+                suspended: false,
                 state: GState::Created,
                 compute: masks.0,
                 fragment: masks.1,
@@ -588,7 +602,7 @@ impl Dev {
             .ok_or(Errno::EINVAL)?;
         let mut off_firmware = true;
         if let Some(slot) = g.slot.take() {
-            off_firmware = self.terminate(core, slot, &g);
+            off_firmware = self.terminate(core, slot, g.queues.len());
             core.csg[slot as usize] = None;
         }
         for (k, q) in g.queues.iter().enumerate() {
@@ -655,7 +669,7 @@ impl Dev {
     }
 
     /// Sends TERMINATE to CSG slot `slot` and waits; `false` if the firmware did not answer.
-    fn terminate(&self, core: &mut Core, slot: u32, g: &Group) -> bool {
+    fn terminate(&self, core: &mut Core, slot: u32, queues: usize) -> bool {
         let Some(fw) = core.fw.as_ref() else {
             return true;
         };
@@ -665,13 +679,30 @@ impl Dev {
         };
         csf::stop_group(&sh, &b, csf::CSG_TERMINATE);
         let ok = self.ring_and_wait(&sh, fw, slot, &b, 0);
-        for j in 0..g.queues.len() as u32 {
+        for j in 0..queues as u32 {
             if let Ok(c) = csf::cs(&sh, &fw.iface, slot, j) {
                 csf::stop_stream(&sh, &c);
             }
         }
         if !ok {
             self.log(format_args!("group on slot {slot} did not terminate"));
+        }
+        ok
+    }
+
+    /// Sends SUSPEND to CSG slot `slot` and waits; `false` if the firmware did not answer.
+    fn suspend(&self, core: &mut Core, slot: u32) -> bool {
+        let Some(fw) = core.fw.as_ref() else {
+            return true;
+        };
+        let sh = shared(fw);
+        let Ok(b) = csf::csg(&sh, &fw.iface, slot) else {
+            return true;
+        };
+        csf::stop_group(&sh, &b, csf::CSG_SUSPEND);
+        let ok = self.ring_and_wait(&sh, fw, slot, &b, 0);
+        if !ok {
+            self.log(format_args!("group on slot {slot} did not suspend"));
         }
         ok
     }
@@ -705,8 +736,95 @@ impl Dev {
         csf::csg_acked(sh, b, mask)
     }
 
+    /// Takes a CSG slot back from the resident group, other than `keep`, that has been unused the
+    /// longest and has nothing in flight (the idle pass of 07 §7.6.3: the group's rings are
+    /// empty and its jobs have finished, so TERMINATE loses nothing, and the next submission
+    /// starts it again from the rings' pointers). With `want_mmu`, only a group whose eviction
+    /// also gives its VM's MMU slot back counts. `false` when there is none to take.
+    fn evict_idle(&self, core: &mut Core, keep: (u64, u32), want_mmu: bool) -> bool {
+        let mut best: Option<(u64, u32, u32, u64)> = None; // (used, slot, group handle, file)
+        for (slot, held) in core.csg.iter().enumerate() {
+            let Some((f, h)) = *held else { continue };
+            if (f, h) == keep {
+                continue;
+            }
+            let Some(g) = core.files.get(&f).and_then(|x| x.groups.get(&h)) else {
+                continue;
+            };
+            if g.state == GState::Terminated || g.timedout || g.fatal_queues != 0 || !group_idle(g)
+            {
+                continue;
+            }
+            if want_mmu {
+                let others = core
+                    .csg
+                    .iter()
+                    .enumerate()
+                    .filter(|&(s2, _)| s2 != slot)
+                    .filter_map(|(_, x)| *x)
+                    .filter(|&(f2, _)| f2 == f)
+                    .filter_map(|(f2, h2)| core.files.get(&f2).and_then(|x| x.groups.get(&h2)))
+                    .any(|g2| g2.vm == g.vm);
+                if others {
+                    continue;
+                }
+            }
+            if best.is_none_or(|b| g.used < b.0) {
+                best = Some((g.used, slot as u32, h, f));
+            }
+        }
+        let Some((_, slot, handle, file)) = best else {
+            return false;
+        };
+        let vm_id = core.files[&file].groups[&handle].vm;
+        // SUSPEND, not TERMINATE: the stream's registers (its state between jobs, which the
+        // command streams rely on) are kept in the suspend buffer for the resume (07 §7.6.4).
+        if !self.suspend(core, slot) {
+            return false;
+        }
+        core.csg[slot as usize] = None;
+        if let Some(g) = core
+            .files
+            .get_mut(&file)
+            .and_then(|f| f.groups.get_mut(&handle))
+        {
+            g.slot = None;
+            g.suspended = true;
+            g.state = GState::Created;
+        }
+        // Its VM's MMU slot goes too when no other resident group of it is left.
+        let used_by_other = core
+            .csg
+            .iter()
+            .filter_map(|x| *x)
+            .filter(|&(f, _)| f == file)
+            .filter_map(|(f, h)| core.files.get(&f).and_then(|x| x.groups.get(&h)))
+            .any(|g| g.vm == vm_id);
+        if !used_by_other
+            && let Some(vm) = core
+                .files
+                .get_mut(&file)
+                .and_then(|f| f.vms.get_mut(&vm_id))
+            && let Some(mslot) = vm.as_slot
+        {
+            let _ = panthor::control::flush(
+                &self.regs,
+                &mut Spin,
+                panthor::control::Flush::PAGE_TABLES,
+            );
+            if mmu::disable(&self.regs, &mut Spin, mslot).is_ok() {
+                vm.as_slot = None;
+                self.mmu_mask
+                    .fetch_and(!(1 << mslot), core::sync::atomic::Ordering::AcqRel);
+                core.as_slots[mslot] = None;
+            }
+        }
+        true
+    }
+
     /// Gives group `handle` of `file` a CSG slot (and its VM an MMU slot) and starts it
-    /// (07 §7.3.3).
+    /// (07 §7.3.3). When all are taken, a resident group with nothing in flight gives its up;
+    /// `EAGAIN` if there is none (the caller tries again as jobs finish).
     fn make_resident(&self, core: &mut Core, file: u64, handle: u32) -> Result<u32, Errno> {
         let (vm_id, slot) = {
             let g = core
@@ -720,15 +838,35 @@ impl Dev {
             (g.vm, g.slot)
         };
         debug_assert!(slot.is_none());
-        let fw = core.fw.as_ref().ok_or(Errno::ENODEV)?;
+        let groups = core.fw.as_ref().ok_or(Errno::ENODEV)?.iface.groups.min(16) as usize;
         if core.csg.is_empty() {
-            core.csg = alloc::vec![None; fw.iface.groups.min(16) as usize];
+            core.csg = alloc::vec![None; groups];
         }
-        let csg_slot = core
-            .csg
-            .iter()
-            .position(Option::is_none)
-            .ok_or(Errno::EBUSY)? as u32;
+        // The MMU slot first: giving a group's up may free a CSG slot as well.
+        let needs_mmu = core
+            .files
+            .get(&file)
+            .and_then(|f| f.vms.get(&vm_id))
+            .is_some_and(|vm| vm.as_slot.is_none());
+        if needs_mmu {
+            let present = self.info.as_present;
+            while !(1..core.as_slots.len())
+                .any(|s| present & (1 << s) != 0 && core.as_slots[s].is_none())
+            {
+                if !self.evict_idle(core, (file, handle), true) {
+                    return Err(Errno::EAGAIN);
+                }
+            }
+        }
+        let csg_slot = match core.csg.iter().position(Option::is_none) {
+            Some(s) => s,
+            None if self.evict_idle(core, (file, handle), false) => core
+                .csg
+                .iter()
+                .position(Option::is_none)
+                .ok_or(Errno::EAGAIN)?,
+            None => return Err(Errno::EAGAIN),
+        } as u32;
         // The VM's MMU slot.
         let as_slot = {
             let vm = core
@@ -829,7 +967,12 @@ impl Dev {
             suspend: g.suspend.va,
             protm_suspend: g.protm.va,
         };
-        csf::start_group(&sh, &fw.iface, &b, &cfg, streams, csf::CSG_START);
+        let state = if g.suspended {
+            csf::CSG_RESUME
+        } else {
+            csf::CSG_START
+        };
+        csf::start_group(&sh, &fw.iface, &b, &cfg, streams, state);
         if !self.ring_and_wait(&sh, fw, csg_slot, &b, csf::CSG_ENDPOINT_CONFIG) {
             self.log(format_args!("group did not start on CSG slot {csg_slot}"));
             return Err(Errno::EIO);
@@ -841,6 +984,7 @@ impl Dev {
             .and_then(|f| f.groups.get_mut(&handle))
         {
             g.slot = Some(csg_slot);
+            g.suspended = false;
             g.state = GState::Active;
         }
         Ok(csg_slot)
@@ -883,6 +1027,8 @@ impl Dev {
             }
         }
         let slot = self.make_resident(core, file, handle)?;
+        core.clock += 1;
+        let clock = core.clock;
         let fw = core.fw.as_ref().ok_or(Errno::ENODEV)?;
         let (regs_n, sb) = (fw.iface.work_registers(), fw.iface.cs_features >> 8 & 0xFF);
         let g = core
@@ -890,6 +1036,7 @@ impl Dev {
             .get_mut(&file)
             .and_then(|f| f.groups.get_mut(&handle))
             .ok_or(Errno::EINVAL)?;
+        g.used = clock;
         let syncs = Arc::clone(&g.syncs);
         let qu = &mut g.queues[q];
         let ring_size = qu.ring.len();
@@ -1344,4 +1491,12 @@ fn fail_queues(g: &mut Group, mask: u32) {
             g.syncs.mem.write_at::<u64>(16 * k, q.seq);
         }
     }
+}
+
+/// Whether nothing of `g` is in flight: every ring is read to its end and every job's sync object
+/// has reached its number (07 §7.7.2's idle, for a group the firmware is not running).
+fn group_idle(g: &Group) -> bool {
+    g.queues.iter().enumerate().all(|(k, q)| {
+        q.io.mem.read_at::<u64>(0x1000) == q.insert && g.syncs.mem.read_at::<u64>(16 * k) >= q.seq
+    })
 }
