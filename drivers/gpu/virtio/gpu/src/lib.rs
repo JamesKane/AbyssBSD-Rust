@@ -410,6 +410,12 @@ impl Driver for VtGpu {
             let tag = dev.dma_tag(cx, DmaConstraints::UNLIMITED)?;
             // The device is given buffers' pages by their addresses: bus
             // addresses, which behind an IOMMU are mapped for it.
+            if tag.domain().is_some() {
+                bus::manager().log(format_args!(
+                    "vtgpu{}: behind an IOMMU, buffers are mapped for the device",
+                    cx.unit()
+                ));
+            }
             let vq = dev
                 .queue(&tag, 0, QUEUE)
                 .map_err(|_| AttachError::Device("control queue"))?;
@@ -491,7 +497,14 @@ impl Driver for VtGpu {
                 self.unit
             )),
             Some(console) => {
-                let gone = drm::retire_firmware_cards(cx.sleepable());
+                // The firmware's card is this screen's only when this is the
+                // VGA-class device (`virtio-vga`): another display on the side
+                // is another screen, and its card still works.
+                let gone = if self.dev.pci_class() >> 8 == 0x0300 {
+                    drm::retire_firmware_cards(cx.sleepable())
+                } else {
+                    0
+                };
                 let (phys, w, h) = console.frame();
                 let moved = bus::manager().console_retarget(cx.sleepable(), phys, w, h, w);
                 bus::manager().log(format_args!(

@@ -18,7 +18,8 @@ Stock Wayland and Sway from FreeBSD 15.1 packages, unmodified, on the card under
   x86_64, 1280x800, the jellyfish on llvmpipe. Outside the part that moves, QEMU's dump of the
   device's screen is `grim`'s, pixel for pixel.
 - `accept-aarch64-virtio-gpu.png`: the same on arm64 (`virt`, `virtio-gpu-pci` and the firmware's `ramfb`, under
-  emulation; Sway runs on the `virtio-gpu` card, 1280x800, jellyfish at about 6 frames a second).
+  emulation; Sway runs on the `virtio-gpu` card, 1280x800, jellyfish at about 6 frames a second). Also
+  run behind the SMMU (`--iommu`): the same result.
 - `accept-x86_64-amd-display.png`: the same on the X870E, on the Radeon 610M's display (`amd-display`,
   `drivers/gpu/amd/kms` through `drivers/gpu/drmn`) at 1920x1080, Sway 1.12, Mesa 26.2.2 llvmpipe, the jellyfish at
   about 549 frames a second. fastfetch lists both the GeForce RTX 4070 and the AMD Raphael.
@@ -82,8 +83,10 @@ rebooting it; QEMU exits on reboot (`-no-reboot`), so start it again.
 
 ## Not yet
 
-The two reference machines, and a case in the boot tier (the packages come from the network, so it
-needs a prepared image).
+The two reference machines. The boot tier has cases with a `virtio-gpu` device (`x86_64-virtio-gpu`,
+`aarch64-virtio-gpu`, `aarch64-iommu-virtio-gpu`), which check that the driver attaches and takes the
+console; nothing there draws with Sway, because the packages come from the network and need a
+prepared image.
 
 ## Panthor on the Sky1 (docs/GRAPHICS.md §17)
 
@@ -107,3 +110,17 @@ needs a prepared image).
   - Sway 1.12, Mesa 26.2.2 panfrost: `Mali-G720 MC10 (Panfrost)`, OpenGL ES 3.1.
   - The jellyfish holds about 4,100 frames a second over 90 s.
   - Taken through the harness libdrm, so it is not the stock-package acceptance.
+
+## What the `virtio-gpu` driver does besides 2D, and how it was seen
+
+- **The console** is drawn into a framebuffer of the driver's own, which a thread has the device copy 25
+  times a second while the console is what the display shows. With no firmware framebuffer (a QEMU
+  with no VGA), `vt` starts on it, so the boot messages before the driver attached are not on the
+  display. Only a `virtio-vga` (VGA class) retires the firmware's card.
+- **Resizes:** `ABYSS_QEMU_VNC=127.0.0.1:77 cargo xtask run ... --virtio-gpu` and a VNC client that sends
+  `SetDesktopSize` (QEMU turns it into a configuration change). The console follows (each resize leaves
+  the old 4 MB framebuffer, which `vt` maps for good) and Sway logs the hot plug; Sway keeps its mode
+  until told another.
+- **The hardware cursor:** Sway with `WLR_NO_HARDWARE_CURSORS=0` logs `DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT
+  supported`, and a VNC client that asks for rich cursors is sent the 64 by 64 image with its hot spot.
+- `ABYSS_QEMU_EXTRA` adds arguments to QEMU's command line (debugging).

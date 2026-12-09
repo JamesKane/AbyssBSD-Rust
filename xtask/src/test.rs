@@ -717,7 +717,11 @@ const BOOT_CASES: &[BootCase] = &[
         cmdline: "",
         pass_status: 0,
         // The 2D driver attached to the device and registered its card.
-        expect: &["vtgpu0: card", "vtgpu0: the console is on this display"],
+        expect: &[
+            "vtgpu0: card",
+            "vtgpu0: behind an IOMMU, buffers are mapped for the device",
+            "vtgpu0: the console is on this display",
+        ],
         expect_saved: None,
         lowmem: false,
         audio: false,

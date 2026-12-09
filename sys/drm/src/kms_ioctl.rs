@@ -232,10 +232,19 @@ pub(crate) fn get_plane_resources(f: &Open, a: &mut DrmModeGetPlaneRes) -> Resul
     // Without universal planes a client sees overlays only; primary and
     // cursor planes are reached through the display controller calls.
     let universal = f.has_client_cap(client::UNIVERSAL_PLANES);
+    let hotspot = f.has_client_cap(client::HOTSPOT);
     let ids: Vec<u32> = k
         .planes
         .iter()
         .filter(|p| universal || p.kind == PlaneKind::Overlay)
+        // A paravirtualized driver's cursor plane takes only what a mouse
+        // cursor is: it is hidden from a client that did not ask for the
+        // hot spot (`DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT`).
+        .filter(|p| {
+            hotspot
+                || p.kind != PlaneKind::Cursor
+                || !p.hw.properties().iter().any(|s| s.name == "HOTSPOT_X")
+        })
         .map(|p| p.id.0)
         .collect();
     put_list(a.plane_id_ptr, a.count_planes, ids.len(), &u32s(&ids))?;

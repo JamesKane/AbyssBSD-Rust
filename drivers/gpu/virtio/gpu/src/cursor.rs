@@ -6,6 +6,7 @@
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::any::Any;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use abi::errno::Errno;
@@ -46,6 +47,8 @@ struct Image {
     fb: Weak<Fb>,
     resource: u32,
     hot: (i32, i32),
+    /// The image's pages, which the device holds until the resource goes.
+    keep: Arc<dyn Any + Send + Sync>,
 }
 
 /// The cursor plane of the one scanout.
@@ -70,8 +73,9 @@ impl Cursor {
         }
     }
 
-    /// Makes `fb`'s image a resource, finished when this returns.
-    fn make(&self, fb: &Arc<Fb>) -> Option<u32> {
+    /// Makes `fb`'s image a resource, finished when this returns; with what
+    /// keeps its pages.
+    fn make(&self, fb: &Arc<Fb>) -> Option<(u32, Arc<dyn Any + Send + Sync>)> {
         let gem = fb.gems[0].as_ref()?;
         let (pages, keep) = c_backing(&self.control, gem)?;
         let ranges = proto::ranges(&pages, 4096);
@@ -102,7 +106,7 @@ impl Cursor {
                 entries,
             },
             proto::encode_ranges(&ranges),
-            Some(keep),
+            Some(Arc::clone(&keep)),
         ) && c.send(
             Command::TransferToHost {
                 resource: id,
@@ -122,15 +126,27 @@ impl Cursor {
             resource: id,
             rect: full,
         })?;
-        Some(id)
+        Some((id, keep))
     }
 
-    /// Gives an old image's resource back.
-    fn free(&self, resource: u32) {
-        self.control
-            .send(Command::DetachBacking { resource }, Vec::new(), None);
-        self.control
-            .send(Command::Unref { resource }, Vec::new(), None);
+    /// Gives an old image's resource back; its pages are kept until the
+    /// device has answered (behind an IOMMU they are unmapped when the
+    /// last holder lets go).
+    fn free(&self, old: Image) {
+        self.control.send(
+            Command::DetachBacking {
+                resource: old.resource,
+            },
+            Vec::new(),
+            None,
+        );
+        self.control.send(
+            Command::Unref {
+                resource: old.resource,
+            },
+            Vec::new(),
+            Some(old.keep),
+        );
     }
 
     fn hide(&self) {
@@ -148,7 +164,7 @@ impl Cursor {
                 Vec::new(),
                 None,
             );
-            self.free(old.resource);
+            self.free(old);
         }
     }
 }
@@ -216,7 +232,7 @@ impl PlaneHw for CursorPlane {
             );
             return;
         }
-        let Some(resource) = c.make(fb) else {
+        let Some((resource, keep)) = c.make(fb) else {
             return;
         };
         c.queue.send(
@@ -235,9 +251,10 @@ impl PlaneHw for CursorPlane {
             fb: Arc::downgrade(fb),
             resource,
             hot,
+            keep,
         });
         if let Some(old) = old {
-            c.free(old.resource);
+            c.free(old);
         }
     }
 }
