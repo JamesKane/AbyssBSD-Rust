@@ -1,10 +1,28 @@
-# Microkernel reassessment: draft notes
+# Microkernel reassessment
 
-- Status: **Draft notes, not a decision.** No ADR is changed by this file.
-- Date: 2026-12-08
+- Status: **Notes with measurements; no decision.** No ADR is changed by this file.
+- Date: 2026-12-08, findings 2026-12-09
 - Triggered by: Cortland's plan (`../cortland/docs/01-architecture.md` A.13) and VectraOS's Mali results.
 - Touches: [ADR-0005](adr/0005-monolithic-static-kernel.md), [ADR-0011](adr/0011-performance-parity.md),
   [DRIVER-MODEL.md](DRIVER-MODEL.md) §1.2, §14, §15.
+
+## Summary
+
+The trigger was that VectraOS (a microkernel) scored well above AbyssBSD on the Orange Pi 6 Plus's Mali.
+Measured on the board on 2026-12-09, with the same test setups as VectraOS's notes:
+
+| Test | VectraOS | AbyssBSD now | Stock FreeBSD |
+|---|---:|---:|---:|
+| glmark2, windowed under Sway, 800x600, big cores | 4,838 | **4,830** | 3,064 (2026-11-26, AbyssBSD's earlier run) |
+| vkmark, headless, 800x600, default scenes | 9,283 (8,055 after its own 12-06 work) | **about 8,400** (8,027-8,655) | 2,273 |
+
+- The gap in section 3 was real when it was written, but it was FreeBSD's (Vulkan) and an older AbyssBSD
+  build's (GL). With one `mmap`-placement fix (7.4) and a like-for-like run, AbyssBSD's in-kernel stack is
+  level with VectraOS on GL and within the noise of VectraOS's own figures on Vulkan.
+- The kernel's part of a Vulkan frame is small: the completion path is under 10 us of a 100-125 us frame,
+  and the GPU runs at the same clocks (7.3).
+- So the evidence does **not** support reversing ADR-0005. It does not prove the monolith is optimal;
+  experiment 3 (section 4) is still the only one that isolates architecture.
 
 ## 1. The owner's position
 
@@ -35,6 +53,9 @@ Same board (Orange Pi 6 Plus, Mali-G720 MC10), 800x600, nothing else on the GPU.
 |---|---:|---:|---:|
 | vkmark headless, score (vs FreeBSD 16-CURRENT, AbyssBSD's `panthor` port, Mesa 26.2.2 panvk) | 9283 | 2273 | 4.1 |
 | glmark2 GL score (vs AbyssBSD Panfrost reference, 2026-11-26) | 4838 | 3064 | 1.58 |
+
+*Superseded by the Summary: the 2,273 was stock FreeBSD, and the 3,064 predates the work in 7.4. Both rows are
+kept as the figures the reassessment started from.*
 
 Where VectraOS loses (gl.md, early run): light scenes have a floor of about 0.31 ms a frame against
 Panfrost's 0.18-0.21 ms: about 48 us of CPU before the GPU starts and 25 us to wake the waiting
@@ -117,137 +138,46 @@ through grants, which is what makes Tier 1 plausible.
 - If the gap is the stack and not the kernel: do we adopt VectraOS's techniques (render-target
   compression, write-back handling, the submit path) inside the monolith? That needs no ADR change.
 
-## 7. Findings, 2026-12-09 (experiments 1 and 2)
 
-> **Correction, same day (read first).** The profile in 7.1 and the "after" column in 7.5 were taken with the
-> kernel sampling profiler on, which is itself a large cost: a sample every 100 us on each of 12 CPUs, each
-> with a call-chain walk. With it off, the same `gl_frames` runs at **0.067 ms a frame, not 0.265** (4x
-> faster), and `glmark2` offscreen scores 6,100-6,300. So the absolute frame times, the "96% busy" and the
-> "kernel is 62%" in 7.1 describe the profiled run and **must not be read as the kernel's share of an
-> unprofiled frame**. The profiler also samples only where interrupts are enabled, so the time spent inside
-> a lock's interrupt-off section is charged to the instruction that re-enables them (`msr DAIFClr`): the
-> self-time of `ioctl_file`, `ioctl_cx` and similar thin functions is that, not their own work. What stands:
-> the order in which functions rank is a lead, not a measurement; the `mmap` placement fix is real, and
-> measured without the profiler in 7.5. The conclusion in 7.3 is withdrawn until the share is measured with a
-> method that does not perturb the run (counter stamps in the kernel, or the hardware counters).
+## 7. Findings, 2026-12-09
 
-### 7.1 Experiment 1: the kernel's share of a frame (Orange Pi, AbyssBSD, kernel profiler)
+### 7.1 Method, and a correction about the profiler
 
-Setup: main at `ed83737a`, release kernel, `abyss.prof` (a sample every 100 us on each CPU, user time one
-bucket), the user's own `tests/graphics/panthor/gl_frames` (an 800x600 clear and draw, `glFinish` each
-frame, no display) on the render node, Mesa 26.2.2 Panfrost, 12 CPUs. Reports are bracketed by
-`echo "kbench NAME" > /dev/console`. The stock FreeBSD kernel could not be profiled the same way (see
-7.3).
+Board: Orange Pi 6 Plus (Mali-G720 MC10), AbyssBSD on the Samsung disk, 12 CPUs, Mesa 26.2.2 (Panfrost for
+GL, `panvk` for Vulkan). Absolute figures come only from runs with **no profiler**.
 
-| Run | Frame (wall) | Render thread busy | Kernel share of busy time |
-|---|---:|---:|---:|
-| `gl_frames` 30,000 frames | 0.278 ms (0.291 at the end) | 96% of one CPU | 62% (user 38%) |
-| `gl_frames upload` 20,000 frames | 0.95 ms | 95% | 58% |
-| glmark2 `build`, 10 s (0.244 ms a frame, 4,093 FPS) | 0.244 ms | about 0.95 CPUs over all threads | 60% |
+The kernel sampling profiler (`abyss.prof`, a sample every 100 us per CPU with a call-chain walk) makes a
+frame about 4x slower (`gl_frames`: 0.265 ms profiled, 0.067 ms not) and samples only where interrupts are
+enabled, so time inside a lock's interrupt-off section is charged to the instruction that re-enables them
+(`msr DAIFClr`). Its output is therefore a ranking of leads, never a share: an earlier version of these
+notes read "the kernel is 62% of a frame" from it, and that is withdrawn.
 
-Reading: a frame is CPU-bound, not GPU-bound (the thread does not wait for the GPU; the GPU's 0.12 ms
-overlaps the CPU work), and **the kernel is about 0.17 ms of the 0.28 ms**, far above the "30% is a lead"
-mark in section 4. Per frame the process makes about 22 system calls (`truss -c`, 3,000 frames): 15
-`ioctl`, 2 `mmap`, 2 `munmap`, 1 `close`, 2 `_umtx_op`.
+### 7.2 What the profile did show: the ranking, and where it led
 
-Where the kernel's time goes (top 40 functions, grouped; share of all busy samples):
+`gl_frames` (800x600 clear and draw, `glFinish` each frame) makes about 22 system calls a frame: 15 `ioctl`,
+2 `mmap`, 2 `munmap`, 1 `close`, 2 `_umtx_op`. By profiler rank (not share) the kernel's largest groups
+were the memory map (`mmap` placement, `munmap`, faults), then DRM/panthor/syncobj work, then system call
+and `ioctl` entry. The single largest function was `VmMap::first_fit`: `mmap` without an address took the
+lowest gap from the mapping base by walking entries one by one (334 entries in a render process, 123 of
+them guard pages), where FreeBSD's `vm_map_findspace` is O(log n) with each entry's widest gap kept.
 
-| Group | `gl_frames` | `gl_frames upload` |
-|---|---:|---:|
-| Memory map: `mmap` placement, `munmap`, faults | 17.6% (about 52 us a frame) | 22.1% |
-| DRM, panthor, syncobj (`find`, `add_point`, `wait`, job fences, interrupt thread) | 14.5% | 9.9% |
-| System call entry and `ioctl` dispatch | 9.6% | 8.2% |
-| Heap allocation and `memcpy` | 5.4% | 4.9% |
-| Scheduler, interrupt, wait | 4.4% | 3.0% |
-| DMA cache maintenance, IOMMU invalidate | 1.6% | 0.9% |
+### 7.3 Vulkan: `vkmark` on AbyssBSD, and where the time goes
 
-The largest single function is `VmMap::first_fit` (6.1%; 4.9% with upload): about 9 us for each of the
-60,000 `mmap` calls of the 30,000-frame run. `mmap` without an address places the mapping at the lowest
-free gap from the mapping base (`kernel/src/syscall/mem.rs`, `Process::mmap_base`), and `first_fit`
-(`sys/vm/src/map.rs`) walks the entries one by one until a gap fits. A render process has 334 entries (123
-of them guard pages), so a call visits hundreds. FreeBSD's `vm_map_findspace` finds the gap in
-O(log n) with each entry's largest free gap kept in the tree. `munmap` (`unmap_locked`, 4.1%) is the next.
-
-### 7.2 Experiment 2: the submit and wake path read against VectraOS (nothing run on VectraOS)
-
-- Submit, ours: `ioctl` entry allocates the argument buffer and copies in; `ensure_booted` takes the core
-  lock before every driver ioctl; per submission two `Vec`s, three to four `BTreeMap` lookups, one
-  `Arc<JobFence>`; one doorbell write, no firmware mailbox on the fast path (`panthor` `render.rs:367`,
-  `work.rs:852`). By reading about 1-3 us, which the profile (the ioctl, syncobj and panthor groups above:
-  about 25% of busy time over 15 ioctls) says is an underestimate: those are the number to look at.
-- Wake, ours: interrupt filter masks the block, the interrupt controller masks the line, a threaded handler
-  takes the core lock, walks the command-stream group slots, touches firmware shared memory, then
-  `wake_all` runs with the lock still held; the waiter was parked through a timer armed and cancelled for
-  each wait. Two thread hops, as on VectraOS. `GROUP_SUBMIT` also blocks in the kernel on each job's
-  in-fences; VectraOS passes the waits to its service and never sleeps for them.
-- VectraOS's 48 us of CPU before the GPU starts and 25 us to wake are client-visible figures, not
-  broken down into recording, IPC, service work and doorbell. VectraOS crosses a process boundary on submit
-  and on completion, and still has that floor. This is not evidence that its architecture is cheaper at the
-  boundary; it is evidence that its path has less work in it.
-
-### 7.3 What this says about the question
-
-- The kernel is not a small part of a frame here: 60% of the CPU time is in it. The Mali gap cannot be
-  said to be "in the stack, not the kernel".
-- The biggest costs are **in our monolith's own paths, not in its structure**: an O(n) placement search, a
-  per-ioctl allocate-and-copy and a global lock, per-submit `Vec`s and map lookups, and a locked wake path.
-  A microkernel would pay the same work and add a crossing; none of these is removed by splitting it.
-- So the evidence so far argues for fixing those paths first (they are needed by experiment 3 as well), and
-  does not yet support reversing ADR-0005. It does not rule out a gain from the split, because experiment 3
-  is still the only one that isolates architecture.
-- Stock FreeBSD on the same board was not measured: the board's `panthor.ko` and `komeda.ko` are built for
-  the debug (`GENERIC-HMP-IOMMU`) kernel and do not load into the no-debug one (`__mtx_assert`), so a
-  FreeBSD frame time would carry WITNESS. A stock baseline needs the modules rebuilt for the no-debug
-  kernel; `kbench p2` already compares the system calls themselves (`mmap`, `munmap`, `ioctl` cost) and
-  stays within the gate.
-
-### 7.4 Candidate fixes, from the largest
-
-1. `mmap` placement: keep each map chunk's largest gap and skip chunks that cannot hold the request
-   (`sys/vm/src/map.rs`, `map/entries.rs`; chunks hold 32 entries). Expected: most of the 17.6%.
-2. Per-ioctl cost: pool or stack-allocate the argument buffer for small ioctls; drop `ensure_booted`'s
-   lock for an atomic flag; keep the group by pointer in the file; no `Vec` per submission.
-3. Wake path: wake the waiter before the firmware bookkeeping, and not under the core lock; arm the wait
-   timer only when a deadline is near.
-4. `GROUP_SUBMIT` should hand waits to the driver's pending list, not sleep in the ioctl.
-5. Mesa's per-frame `mmap`/`munmap`/`close` of its own buffers (2+2+1 a frame) is Mesa's: the same on
-   FreeBSD; a kernel that makes each cheap is the lever.
-
-### 7.4a Vulkan: `vkmark` on AbyssBSD (2026-12-09)
-
-Section 3's 2,273 is stock FreeBSD 16-CURRENT with the ported `panthor`, not AbyssBSD, so AbyssBSD's own
-`vkmark` had never been measured. Now it is: Mesa 26.2.2 `panvk` built on the board (FreeBSD side, the
-`sys/sysmacros.h` include the only source change; `-Dvulkan-drivers=panfrost -Dllvm=enabled -Dmesa-clc=enabled`,
-`PKG_CONFIG_PATH=/usr/local/llvm19/libdata/pkgconfig`, 1,028 steps, about 25 minutes), `vkmark` 2025.01 and
-its two missing libraries (`assimp`, `minizip`) unpacked from the FreeBSD 15 aarch64 packages, then, on
-AbyssBSD (main at `f3f0dba5`, profiler off): `vkmark --winsys headless -s 800x600`, the default scene list,
-as VectraOS's `esp-board-vkmark` runs it.
+Section 3's 2,273 was stock FreeBSD with the ported `panthor`, so AbyssBSD's own `vkmark` had not been
+run. Now: Mesa 26.2.2 `panvk` built on the board (`sys/sysmacros.h` the only source change;
+`-Dvulkan-drivers=panfrost -Dllvm=enabled -Dmesa-clc=enabled`, `PKG_CONFIG_PATH=/usr/local/llvm19/libdata/pkgconfig`),
+`vkmark` 2025.01 with `assimp` and `minizip` from the FreeBSD 15 aarch64 packages, kernel at `f3f0dba5`:
+`vkmark --winsys headless -s 800x600`.
 
 | Run | Score |
 |---|---:|
 | unpinned | 8,593, 8,027, 8,655 |
 | big cores (CPUs 0-1, 6-11) | 8,580, 8,282 |
-| VectraOS (section 3) | 9,283 |
-| stock FreeBSD with the ported `panthor` (section 3) | 2,273 |
 
-AbyssBSD is within about 9% of VectraOS (runs differ by up to 8% among themselves) and 3.7 times stock
-FreeBSD's. The 4.1 gap of section 3 was FreeBSD's, not ours. Per scene we sit at 5,900-11,100 frames a
-second; the slowest are `effect2d` blur (5,865) and `shading` cel and phong (6,700).
+Per scene 5,900-11,100 frames a second; slowest `effect2d` blur (5,865) and `shading` cel and phong (6,700).
 
-**So on both GL (4,830 against 4,838) and Vulkan (about 8,400 against 9,283), AbyssBSD's in-kernel stack is
-at or close to the microkernel's.** The evidence that triggered this reassessment does not hold for our
-kernel as it is now. What remains is VectraOS's small lead on the Vulkan scores, about 9%, in a test whose
-spread is 8%.
-
-### 7.4b Vulkan: where the last 9% could be (2026-12-09)
-
-Two checks, both on the board, main at `f3f0dba5` plus temporary stamps (removed again, not committed):
-
-- **The GPU clock is the same.** AbyssBSD runs the core clock at 900 MHz and the shader stacks at 1 GHz
-  (read at attach); VectraOS's notes give the same two figures. So the GPU runs equally fast.
-- **The kernel's part of a frame is small.** Stamps at the doorbell write, the interrupt filter, the
-  interrupt thread, `wake_all` and the waiter running again, averaged over 4,000 waits, headless `vkmark`
-  (stamps cost a few percent: 7,857 with them against about 8,400 without):
+Counter stamps at the doorbell write, interrupt filter, interrupt thread, `wake_all` and the waiter running
+(4,000 waits each; they cost a few percent: 7,857 with, about 8,400 without):
 
 | Step | Per wait |
 |---|---:|
@@ -257,65 +187,52 @@ Two checks, both on the board, main at `f3f0dba5` plus temporary stamps (removed
 | `wake_all` to the waiter running | 1.9-2.4 us |
 | `GROUP_SUBMIT` ioctl, whole | 20-48 us |
 
-  The wake path is about 8.5 us in a frame of 100-125 us, 7% at most, and most of that is two scheduler
-  hops that a microkernel's IPC would also pay. The GPU's own time is 80% of a frame.
+- The wake path is about 8.5 us of a 100-125 us frame (7%), most of it two scheduler hops a microkernel's IPC
+  would also pay. The GPU's own run is about 80% of the frame.
+- The GPU core clock is 900 MHz and the shader stacks 1 GHz (read at attach), the same as VectraOS's notes.
+- VectraOS's reference moves: 9,283 at its first merge, 8,884 on 11-27, 8,055 after its 12-06 conformance
+  work (with `cube` and `clear` halved). Against 8,055 AbyssBSD is ahead; against 9,283 it is 9% behind.
+  VectraOS's own spread is as large as that gap.
 
-- **VectraOS's reference is not constant.** Its own notes show 9,283 at the first merge and 8,055 after its
-  conformance work (2026-12-06), with `cube` and `clear` halved, and 8,884 on 11-27 from a different
-  build. Against 8,055 AbyssBSD's 8,400 is ahead; against 9,283 it is 9% behind. The spread between
-  VectraOS's own builds is as large as the gap.
+What is left to compare is the GPU's own 65-97 us (Mesa's `panvk` shader output against VectraOS's own
+compiler), which is not a kernel question.
 
-So there is no kernel cost left that explains a Vulkan gap: the GPU runs the same clocks, the
-completion path is under 10 us of a frame, and the other side's figure moves by more than the difference.
-The part left to compare would be the GPU's 65-97 us itself (shader code and memory attributes of the
-two compilers' output), which is Mesa's `panvk` against VectraOS's own compiler, not the kernel.
+### 7.4 Fix: `mmap` placement (`f3f0dba5`)
 
-### 7.5 Fix 1 done (`f3f0dba5`): `mmap` placement
-
-**Measured without the profiler (the figures that count):** the same board, `gl_frames` 20,000 frames three
-runs each, then `upload` 10,000 frames and the full `glmark2` offscreen (800x600, render node), the kernel
-before the fix (`ed83737a`) against after (`f3f0dba5`):
+Each map chunk (32 entries) now keeps its widest hole, invalidated by any mutable access and recomputed when a
+search needs it; `first_fit` steps over a chunk whose widest hole is under the request (`sys/vm/src/map.rs`,
+`map/entries.rs`; a random test compares it with a search of every entry). Without the profiler, same board,
+kernel before (`ed83737a`) against after:
 
 | | before | after |
 |---|---:|---:|
-| `gl_frames` 20,000 frames | 1,378 / 1,380 / 1,385 ms | 1,352 / 1,330 / 1,349 ms (2.7% faster) |
+| `gl_frames`, 20,000 frames (3 runs) | 1,378 / 1,380 / 1,385 ms | 1,352 / 1,330 / 1,349 ms (2.7% faster) |
 | `gl_frames upload`, 10,000 frames | 2,393 ms | 2,301 ms (3.9% faster) |
-| `glmark2` score | 6,133 | 6,331 (3.2% higher) |
+| `glmark2` offscreen score | 6,133 | 6,331 (3.2% higher) |
 
-**Like-for-like with section 3 (2026-12-09):** the full `glmark2` windowed under Sway at 800x600 on the big
-cores (CPUs 0-1 and 6-11), as the reference run, with the kernel after the fix (`f3f0dba5`) and no profiler:
-**score 4,830**. Section 3's rows read 4,838 for VectraOS and 3,064 for "AbyssBSD Panfrost, 2026-11-26". So
-on this test AbyssBSD is now within 0.2% of VectraOS (the 1.58 ratio in the table is gone), and 1.58 times
-its own figure of two weeks ago. Not yet separated: how much of the 3,064 to 4,830 is the work since
-2026-11-26, and how much is a difference in how that reference run was made (its commit and settings are not
-recorded here). The Vulkan row (vkmark 9,283 against 2,273) is a separate measurement and is not touched by
-this one.
+Like-for-like with section 3 (windowed under Sway, 800x600, big cores, after the fix): **4,830** against
+VectraOS's 4,838 and the earlier 3,064. Not separated: how much of 3,064 to 4,830 is work since 2026-11-26
+and how much is a difference in how that reference run was made (its commit and settings are not recorded).
 
-The profiled table below overstates the gain (5.5%) because the run it came from was 4x slower.
-`glmark2` offscreen here is not the 3,064 / 4,838 of section 3: that reference was windowed, under Sway, on
-the big cores. A like-for-like run is the next measurement.
+What is left of `first_fit` is the partial first chunk, searched entry by entry from the mapping base; the
+memory-map group's next costs are `unmap_locked`, `Entries::locate` and faults.
 
+### 7.5 Other candidate fixes (not done; pursue only if a measurement supports them)
 
-Each map chunk now keeps the widest hole between its entries (invalidated by any mutable access, worked out
-again when a search needs it), and `first_fit` steps over a chunk whose widest hole is under the request
-(`sys/vm/src/map.rs`, `map/entries.rs`; a random test compares it with a search of every entry). Same board,
-same `gl_frames`, the earlier kernel against this one:
-
-| | before | after |
-|---|---:|---:|
-| `VmMap::first_fit` samples (30,000 frames) | 5,419 (6.1% of busy) | 1,307 (1.5%) |
-| memory-map group | 15,556 samples | 11,804 |
-| 30,000 frames, wall | 8,348 ms | 7,886 ms (5.5% faster) |
-| last 100 frames | 0.291 ms | 0.265 ms |
-| `upload`, 20,000 frames | 19,009 ms | 18,655 ms (1.9% faster) |
-
-What is left of `first_fit` is the partial first chunk, searched entry by entry from the mapping base.
-The memory-map group is still the second largest: `unmap_locked` (4.8%), `Entries::locate` (1.9%), faults.
+1. Per-ioctl cost: stack-allocate the argument buffer for small ioctls and skip `ensure_booted`'s lock with an
+   atomic flag. A first attempt was reverted (`02582162`) unmeasured; a plain DRM ioctl costs about 0.3 us here,
+   so it is unlikely to matter.
+2. Wake path: wake the waiter before the firmware bookkeeping and outside the core lock; arm the wait timer only
+   when a deadline is near. At 8.5 us a frame, at most a few percent.
+3. `GROUP_SUBMIT` blocks in the ioctl on each job's in-fences; VectraOS passes them to its service. Same size.
+4. Mesa's own per-frame `mmap`/`munmap`/`close` (2+2+1) is the same on FreeBSD; cheap kernel calls are the lever.
 
 ## 8. Next steps
 
-1. Item 1 of 7.4 is done (7.5). Next: items 2-4, and `unmap_locked`.
-2. Time the phases of the wake path with the counter stamps (submit to doorbell, doorbell to interrupt,
-   interrupt to `wake_all`, `wake_all` to the thread running).
-3. Rebuild `panthor` and `komeda` for the no-debug FreeBSD kernel to have a stock frame time.
-4. After 1-3, decide whether experiment 3 is worth building. Then write the ADR amendment, or record why not.
+1. A stock-FreeBSD frame time: the board's `panthor.ko` and `komeda.ko` load only into the debug
+   (`GENERIC-HMP-IOMMU`) kernel (`__mtx_assert`), so a FreeBSD baseline carries WITNESS until they are rebuilt
+   for the no-debug kernel. `kbench p2` already shows the system calls within the gate.
+2. If the 9% Vulkan gap is worth pursuing: compare `panvk`'s shader output and render-target handling with
+   VectraOS's, on the GPU's 65-97 us.
+3. Decide whether experiment 3 (same stack, other kernel) is worth building; then write the ADR amendment, or
+   record why not. The numbers above argue against needing it for performance.
