@@ -663,7 +663,16 @@ impl Vm {
         if !self.allow_reset {
             c.arg("-no-reboot");
         }
-        if !self.display {
+        // Debugging aid: more QEMU arguments, split at spaces (`-trace ...`).
+        if let Some(extra) = std::env::var_os("ABYSS_QEMU_EXTRA") {
+            c.args(extra.to_string_lossy().split_whitespace());
+        }
+        if let Some(vnc) = std::env::var_os("ABYSS_QEMU_VNC") {
+            // A remote display, for tests that resize it (`127.0.0.1:77`).
+            let mut spec = std::ffi::OsString::from("vnc=");
+            spec.push(vnc);
+            c.arg("-display").arg(spec);
+        } else if !self.display {
             c.args(["-display", "none"]);
         }
         if self.gdb {

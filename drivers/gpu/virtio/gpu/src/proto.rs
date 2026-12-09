@@ -17,6 +17,9 @@ pub const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
 pub const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
 pub const CMD_RESOURCE_DETACH_BACKING: u32 = 0x0107;
 pub const CMD_GET_EDID: u32 = 0x010a;
+/// The cursor queue's commands.
+pub const CMD_UPDATE_CURSOR: u32 = 0x0300;
+pub const CMD_MOVE_CURSOR: u32 = 0x0301;
 
 pub const RESP_OK_NODATA: u32 = 0x1100;
 pub const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
@@ -87,6 +90,22 @@ pub enum Command {
     DetachBacking {
         resource: u32,
     },
+    /// On the cursor queue: the image of `resource` (0: none), its hot
+    /// spot, and where the hot spot is.
+    UpdateCursor {
+        scanout: u32,
+        x: i32,
+        y: i32,
+        resource: u32,
+        hot_x: i32,
+        hot_y: i32,
+    },
+    /// On the cursor queue: the same image elsewhere.
+    MoveCursor {
+        scanout: u32,
+        x: i32,
+        y: i32,
+    },
 }
 
 impl Command {
@@ -104,6 +123,8 @@ impl Command {
             Self::TransferToHost { .. } => CMD_TRANSFER_TO_HOST_2D,
             Self::AttachBacking { .. } => CMD_RESOURCE_ATTACH_BACKING,
             Self::DetachBacking { .. } => CMD_RESOURCE_DETACH_BACKING,
+            Self::UpdateCursor { .. } => CMD_UPDATE_CURSOR,
+            Self::MoveCursor { .. } => CMD_MOVE_CURSOR,
         };
         b.extend_from_slice(&kind.to_le_bytes());
         b.resize(HEADER, 0);
@@ -138,6 +159,28 @@ impl Command {
                 words(&[offset as u32, (offset >> 32) as u32, resource, 0]);
             }
             Self::AttachBacking { resource, entries } => words(&[resource, entries]),
+            // The position, then the resource and its hot spot; negative
+            // positions are the same bits.
+            Self::UpdateCursor {
+                scanout,
+                x,
+                y,
+                resource,
+                hot_x,
+                hot_y,
+            } => words(&[
+                scanout,
+                x.cast_unsigned(),
+                y.cast_unsigned(),
+                0,
+                resource,
+                hot_x.cast_unsigned(),
+                hot_y.cast_unsigned(),
+                0,
+            ]),
+            Self::MoveCursor { scanout, x, y } => {
+                words(&[scanout, x.cast_unsigned(), y.cast_unsigned(), 0, 0, 0, 0, 0]);
+            }
         }
         b
     }

@@ -67,9 +67,17 @@ fn count(n: usize) -> u32 {
 /// only they use.
 fn obj_props(f: &Open, k: &Kms, obj: ObjId, ids: &[PropId]) -> (Vec<u32>, Vec<u64>) {
     let atomic = f.has_client_cap(client::ATOMIC);
+    let hotspot = f.has_client_cap(client::HOTSPOT);
     let mut p = Vec::with_capacity(ids.len());
     let mut v = Vec::with_capacity(ids.len());
     for id in ids {
+        // The hot spot of a cursor image is for clients that asked for it.
+        if !hotspot
+            && k.prop(*id)
+                .is_some_and(|d| d.name == "HOTSPOT_X" || d.name == "HOTSPOT_Y")
+        {
+            continue;
+        }
         if !atomic
             && k.prop(*id)
                 .is_some_and(|d| d.flags() & DRM_MODE_PROP_ATOMIC != 0)

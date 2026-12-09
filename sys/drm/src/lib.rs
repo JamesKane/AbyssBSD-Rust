@@ -23,6 +23,7 @@ mod atomic;
 mod build;
 pub mod card;
 mod commit;
+mod cursor;
 pub mod dmabuf;
 pub mod driver;
 pub mod gem;

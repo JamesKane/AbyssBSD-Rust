@@ -17,6 +17,8 @@ Stock Wayland and Sway from FreeBSD 15.1 packages, unmodified, on the card under
 - `accept-x86_64-virtio-gpu.png`: the same on `virtio-gpu` 2D (`drivers/gpu/virtio/gpu`) in QEMU on
   x86_64, 1280x800, the jellyfish on llvmpipe. Outside the part that moves, QEMU's dump of the
   device's screen is `grim`'s, pixel for pixel.
+- `accept-aarch64-virtio-gpu.png`: the same on arm64 (`virt`, `virtio-gpu-pci` and the firmware's `ramfb`, under
+  emulation; Sway runs on the `virtio-gpu` card, 1280x800, jellyfish at about 6 frames a second).
 - `accept-x86_64-amd-display.png`: the same on the X870E, on the Radeon 610M's display (`amd-display`,
   `drivers/gpu/amd/kms` through `drivers/gpu/drmn`) at 1920x1080, Sway 1.12, Mesa 26.2.2 llvmpipe, the jellyfish at
   about 549 frames a second. fastfetch lists both the GeForce RTX 4070 and the AMD Raphael.

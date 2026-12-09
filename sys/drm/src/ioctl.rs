@@ -291,6 +291,18 @@ const TABLE: &[Def] = &[
         at::page_flip
     ),
     defs!(
+        DRM_IOCTL_MODE_CURSOR,
+        "MODE_CURSOR",
+        DrmModeCursor,
+        crate::cursor::mode_cursor
+    ),
+    defs!(
+        DRM_IOCTL_MODE_CURSOR2,
+        "MODE_CURSOR2",
+        DrmModeCursor2,
+        crate::cursor::mode_cursor2
+    ),
+    defs!(
         DRM_IOCTL_MODE_SETPLANE,
         "MODE_SETPLANE",
         DrmModeSetPlane,
@@ -533,6 +545,22 @@ fn set_client_cap(f: &Open, a: &mut DrmSetClientCap) -> Result<usize, Errno> {
                 return Err(Errno::EINVAL);
             }
             client::WRITEBACK
+        }
+        // A cursor plane that says where its image is held (`HOTSPOT_X`).
+        DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT => {
+            if !f.has_client_cap(client::ATOMIC) {
+                return Err(Errno::EINVAL);
+            }
+            let hot = f.card.driver().kms().is_some_and(|k| {
+                k.planes.iter().any(|p| {
+                    p.kind == crate::kms::PlaneKind::Cursor
+                        && p.hw.properties().iter().any(|s| s.name == "HOTSPOT_X")
+                })
+            });
+            if !hot {
+                return Err(Errno::EOPNOTSUPP);
+            }
+            client::HOTSPOT
         }
         _ => return Err(Errno::EINVAL),
     };

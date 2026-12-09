@@ -680,7 +680,7 @@ const BOOT_CASES: &[BootCase] = &[
         cmdline: "",
         pass_status: 33,
         // The 2D driver attached to the device and registered its card.
-        expect: &["vtgpu0: card"],
+        expect: &["vtgpu0: card", "vtgpu0: the console is on this display"],
         expect_saved: None,
         lowmem: false,
         audio: false,
@@ -698,7 +698,26 @@ const BOOT_CASES: &[BootCase] = &[
         cmdline: "",
         pass_status: 0,
         // The 2D driver attached to the device and registered its card.
-        expect: &["vtgpu0: card"],
+        expect: &["vtgpu0: card", "vtgpu0: the console is on this display"],
+        expect_saved: None,
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &["virtio-gpu-pci"],
+    },
+    BootCase {
+        name: "aarch64-iommu-virtio-gpu",
+        vmm: Vmm::Qemu,
+        arch: Arch::Aarch64,
+        el2: false,
+        // Behind the SMMU, buffers are mapped for the device.
+        iommu: true,
+        warm_reset: false,
+        cmdline: "",
+        pass_status: 0,
+        // The 2D driver attached to the device and registered its card.
+        expect: &["vtgpu0: card", "vtgpu0: the console is on this display"],
         expect_saved: None,
         lowmem: false,
         audio: false,

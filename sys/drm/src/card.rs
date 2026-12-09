@@ -382,6 +382,7 @@ pub(crate) mod client {
     pub(crate) const ATOMIC: u8 = 1 << 2;
     pub(crate) const ASPECT_RATIO: u8 = 1 << 3;
     pub(crate) const WRITEBACK: u8 = 1 << 4;
+    pub(crate) const HOTSPOT: u8 = 1 << 5;
 }
 
 /// An open Direct Rendering Manager file (`drm_file`): its handles, events, and client

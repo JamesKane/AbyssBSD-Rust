@@ -187,14 +187,21 @@ pub(crate) fn start() {
     };
     let (width, height) = (display.width, display.height);
     let size = u64::from(display.height) * u64::from(display.stride) * 4;
-    if let Err(e) = vt::start(display, &early, &Host) {
+    if begin(display, &early, phys, size) {
+        kprintln!("VT(efifb): resolution {width}x{height}");
+        kprintln!("efifb: framebuffer at {phys:#x}, {size:#x} bytes");
+    }
+}
+
+/// Starts `vt` on `display` (`size` bytes at `phys`) with `early` already
+/// drawn, and makes the windows' terminals. Whether it started.
+fn begin(display: vt::Display, early: &[u8], phys: u64, size: u64) -> bool {
+    if let Err(e) = vt::start(display, early, &Host) {
         kprintln!("VT: cannot start: {e:?}");
-        return;
+        return false;
     }
     crate::console::vt_started();
     set_framebuffer(phys, size);
-    kprintln!("VT(efifb): resolution {width}x{height}");
-    kprintln!("efifb: framebuffer at {phys:#x}, {size:#x} bytes");
     let ttys: Vec<_> = (0..vt::WINDOWS)
         .map(|i| {
             let t = tty::create(
@@ -212,6 +219,7 @@ pub(crate) fn start() {
         tty::set_console(&ttys[vt::CONSWINDOW]);
     }
     let _ = TTYS.set(ttys);
+    true
 }
 
 /// The framebuffer `mmap` on a window hands out: `size` bytes at `phys`.
@@ -232,7 +240,7 @@ fn set_framebuffer(phys: u64, size: u64) {
 /// loader's framebuffer is; the windows' `mmap` gives it too. Whether it
 /// took.
 pub(crate) fn retarget(s: &Sleepable, phys: u64, width: u32, height: u32, stride: u32) -> bool {
-    if !vt::running() || stride < width {
+    if stride < width {
         return false;
     }
     let Some(pixels) = usize::try_from(u64::from(stride) * u64::from(height)).ok() else {
@@ -257,6 +265,14 @@ pub(crate) fn retarget(s: &Sleepable, phys: u64, width: u32, height: u32, stride
         stride,
         layout: fb_console::PixelLayout::Bgrx,
     };
+    // No firmware framebuffer: the console starts here, on the driver's.
+    if !vt::running() {
+        if !begin(display, &[], phys, size) {
+            return false;
+        }
+        kprintln!("VT: console framebuffer {width}x{height} at {phys:#x}");
+        return true;
+    }
     if vt::retarget(s, display).is_err() {
         return false;
     }

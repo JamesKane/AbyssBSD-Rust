@@ -650,16 +650,16 @@ fn unknown_requests_are_logged_and_refused() {
     let c = card(false, false);
     let f = open(&c);
     LOG.lock().unwrap().clear();
-    // _IOWR('d', 0xA3, ...) is CURSOR: not in this slice.
+    // _IOWR(d, 0xA4, ...) is the gamma table: not in this slice.
     assert_eq!(
-        call(&f, DRM_IOCTL_MODE_CURSOR, &mut [0; 28]),
+        call(&f, DRM_IOCTL_MODE_GETGAMMA, &mut [0; 32]),
         Err(Errno::ENOTTY)
     );
     assert!(
         LOG.lock()
             .unwrap()
             .iter()
-            .any(|l| l.contains("0xa3") && l.contains("not implemented"))
+            .any(|l| l.contains("0xa4") && l.contains("not implemented"))
     );
     // Not a DRM request at all.
     assert_eq!(
@@ -1898,6 +1898,190 @@ fn a_flip_whose_file_closed_is_dropped_quietly() {
     drop(f);
     fire(c.unit());
     c.unregister(&s());
+}
+
+/// A cursor plane that says what it is told, with the hot spot properties.
+struct MockCursor(Calls);
+impl PlaneHw for MockCursor {
+    fn commit(&self, u: &crate::kms::PlaneUpdate<'_>) {
+        let fb = u.fb.map_or(0, |f| f.id.0);
+        self.0.lock().unwrap().push(std::format!(
+            "cursor fb={fb} at {},{} hot {},{}",
+            u.new.dst.x,
+            u.new.dst.y,
+            u.new.extra[0].cast_signed(),
+            u.new.extra[1].cast_signed()
+        ));
+    }
+    fn formats(&self) -> &[Fourcc] {
+        &[format::ARGB8888]
+    }
+    fn properties(&self) -> &[PropSpec] {
+        const HOT: PropKind = PropKind::SignedRange {
+            min: i32::MIN as i64,
+            max: i32::MAX as i64,
+        };
+        const SPECS: [PropSpec; 2] = [
+            PropSpec {
+                name: "HOTSPOT_X",
+                kind: HOT,
+                default: 0,
+                immutable: false,
+            },
+            PropSpec {
+                name: "HOTSPOT_Y",
+                kind: HOT,
+                default: 0,
+                immutable: false,
+            },
+        ];
+        &SPECS
+    }
+}
+
+#[test]
+fn the_older_cursor_calls_use_the_cursor_plane() {
+    setup();
+    let calls = Calls::default();
+    let mut b = KmsBuilder::new(KmsLimits {
+        min_width: 16,
+        max_width: 4096,
+        min_height: 16,
+        max_height: 4096,
+    });
+    let crtc = b.crtc(Arc::new(MockCrtc(calls.clone())));
+    b.plane(
+        Arc::new(MockPlane(calls.clone())),
+        PlaneKind::Primary,
+        1 << crtc,
+    );
+    b.plane(
+        Arc::new(MockCursor(calls.clone())),
+        PlaneKind::Cursor,
+        1 << crtc,
+    );
+    let e = b.encoder(Arc::new(MockEncoder(calls.clone())), 1 << crtc, 0);
+    b.connector(Arc::new(MockConnector), &[e]);
+    let c = crate::register(Arc::new(Mock {
+        dumb: Some(DumbLimits::default()),
+        kms: Some(b.build().unwrap()),
+        placement: crate::gem::Placement::SYSTEM_COHERENT,
+        cleaned: Arc::default(),
+    }))
+    .unwrap();
+    let f = open(&c);
+    let i = ids(&f);
+    // The hot spot is for a client that asks, and the ask is for atomic
+    // clients.
+    let other = open(&c);
+    assert_eq!(
+        ctl(
+            &other,
+            DRM_IOCTL_SET_CLIENT_CAP,
+            &DrmSetClientCap {
+                capability: DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT,
+                value: 1
+            }
+        )
+        .err(),
+        Some(Errno::EINVAL)
+    );
+    ctl(
+        &f,
+        DRM_IOCTL_SET_CLIENT_CAP,
+        &DrmSetClientCap {
+            capability: DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT,
+            value: 1,
+        },
+    )
+    .unwrap();
+    let fb = make_fb(&f, 1920, 1080);
+    set_crtc(&f, &i, fb).unwrap();
+    take(&calls);
+    let mut d = create_dumb_arg(64, 64, 32);
+    call(&f, DRM_IOCTL_MODE_CREATE_DUMB, &mut d).unwrap();
+    let handle = u32_of(&d, 16);
+    let set = DrmModeCursor2 {
+        flags: DRM_MODE_CURSOR_BO | DRM_MODE_CURSOR_MOVE,
+        crtc_id: i.crtc,
+        x: 100,
+        y: 50,
+        width: 64,
+        height: 64,
+        handle,
+        hot_x: 3,
+        hot_y: 4,
+    };
+    ctl(&f, DRM_IOCTL_MODE_CURSOR2, &set).unwrap();
+    let t = take(&calls);
+    assert!(t.iter().any(|l| l.ends_with("at 100,50 hot 3,4")), "{t:?}");
+    // A move alone keeps the image.
+    let mv = DrmModeCursor {
+        flags: DRM_MODE_CURSOR_MOVE,
+        crtc_id: i.crtc,
+        x: -10,
+        y: 7,
+        ..Default::default()
+    };
+    ctl(&f, DRM_IOCTL_MODE_CURSOR, &mv).unwrap();
+    let t = take(&calls);
+    assert!(t.iter().any(|l| l.ends_with("at -10,7 hot 3,4")), "{t:?}");
+    // The image goes with a zero handle; a size that is too big, or no
+    // flags, is refused.
+    let off = DrmModeCursor {
+        flags: DRM_MODE_CURSOR_BO,
+        crtc_id: i.crtc,
+        ..Default::default()
+    };
+    ctl(&f, DRM_IOCTL_MODE_CURSOR, &off).unwrap();
+    assert!(take(&calls).iter().any(|l| l.starts_with("cursor fb=0 ")));
+    let big = DrmModeCursor {
+        width: 128,
+        height: 128,
+        handle,
+        ..set_one(&set)
+    };
+    assert_eq!(
+        ctl(&f, DRM_IOCTL_MODE_CURSOR, &big).err(),
+        Some(Errno::EINVAL)
+    );
+    let none = DrmModeCursor {
+        flags: 0,
+        crtc_id: i.crtc,
+        ..Default::default()
+    };
+    assert_eq!(
+        ctl(&f, DRM_IOCTL_MODE_CURSOR, &none).err(),
+        Some(Errno::EINVAL)
+    );
+    // A card without a cursor plane has no cursor.
+    let (plain, _) = card_logged();
+    let g = open(&plain);
+    let pi = ids(&g);
+    let bad = DrmModeCursor {
+        flags: DRM_MODE_CURSOR_MOVE,
+        crtc_id: pi.crtc,
+        ..Default::default()
+    };
+    assert_eq!(
+        ctl(&g, DRM_IOCTL_MODE_CURSOR, &bad).err(),
+        Some(Errno::ENXIO)
+    );
+    drop((f, g, other));
+    plain.unregister(&s());
+    c.unregister(&s());
+}
+
+fn set_one(a: &DrmModeCursor2) -> DrmModeCursor {
+    DrmModeCursor {
+        flags: DRM_MODE_CURSOR_BO,
+        crtc_id: a.crtc_id,
+        x: a.x,
+        y: a.y,
+        width: a.width,
+        height: a.height,
+        handle: a.handle,
+    }
 }
 
 #[test]
