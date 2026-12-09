@@ -201,10 +201,27 @@ O(log n) with each entry's largest free gap kept in the tree. `munmap` (`unmap_l
 5. Mesa's per-frame `mmap`/`munmap`/`close` of its own buffers (2+2+1 a frame) is Mesa's: the same on
    FreeBSD; a kernel that makes each cheap is the lever.
 
+### 7.5 Fix 1 done (`f3f0dba5`): `mmap` placement
+
+Each map chunk now keeps the widest hole between its entries (invalidated by any mutable access, worked out
+again when a search needs it), and `first_fit` steps over a chunk whose widest hole is under the request
+(`sys/vm/src/map.rs`, `map/entries.rs`; a random test compares it with a search of every entry). Same board,
+same `gl_frames`, the earlier kernel against this one:
+
+| | before | after |
+|---|---:|---:|
+| `VmMap::first_fit` samples (30,000 frames) | 5,419 (6.1% of busy) | 1,307 (1.5%) |
+| memory-map group | 15,556 samples | 11,804 |
+| 30,000 frames, wall | 8,348 ms | 7,886 ms (5.5% faster) |
+| last 100 frames | 0.291 ms | 0.265 ms |
+| `upload`, 20,000 frames | 19,009 ms | 18,655 ms (1.9% faster) |
+
+What is left of `first_fit` is the partial first chunk, searched entry by entry from the mapping base.
+The memory-map group is still the second largest: `unmap_locked` (4.8%), `Entries::locate` (1.9%), faults.
+
 ## 8. Next steps
 
-1. Fix 7.4 item 1 first (largest, and the single clearest algorithmic gap against FreeBSD), then rerun this
-   profile and compare. Then items 2-4.
+1. Item 1 of 7.4 is done (7.5). Next: items 2-4, and `unmap_locked`.
 2. Time the phases of the wake path with the counter stamps (submit to doorbell, doorbell to interrupt,
    interrupt to `wake_all`, `wake_all` to the thread running).
 3. Rebuild `panthor` and `komeda` for the no-debug FreeBSD kernel to have a stock frame time.
