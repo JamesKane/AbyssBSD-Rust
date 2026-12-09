@@ -225,6 +225,15 @@ before the fix (`ed83737a`) against after (`f3f0dba5`):
 | `gl_frames upload`, 10,000 frames | 2,393 ms | 2,301 ms (3.9% faster) |
 | `glmark2` score | 6,133 | 6,331 (3.2% higher) |
 
+**Like-for-like with section 3 (2026-12-09):** the full `glmark2` windowed under Sway at 800x600 on the big
+cores (CPUs 0-1 and 6-11), as the reference run, with the kernel after the fix (`f3f0dba5`) and no profiler:
+**score 4,830**. Section 3's rows read 4,838 for VectraOS and 3,064 for "AbyssBSD Panfrost, 2026-11-26". So
+on this test AbyssBSD is now within 0.2% of VectraOS (the 1.58 ratio in the table is gone), and 1.58 times
+its own figure of two weeks ago. Not yet separated: how much of the 3,064 to 4,830 is the work since
+2026-11-26, and how much is a difference in how that reference run was made (its commit and settings are not
+recorded here). The Vulkan row (vkmark 9,283 against 2,273) is a separate measurement and is not touched by
+this one.
+
 The profiled table below overstates the gain (5.5%) because the run it came from was 4x slower.
 `glmark2` offscreen here is not the 3,064 / 4,838 of section 3: that reference was windowed, under Sway, on
 the big cores. A like-for-like run is the next measurement.
