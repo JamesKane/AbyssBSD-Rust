@@ -10,6 +10,7 @@
 //! an insert or remove moves at most a chunk's entries.
 
 use alloc::vec::Vec;
+use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::Entry;
@@ -20,12 +21,98 @@ const MAX: usize = 32;
 /// two fit in half a chunk.
 const MIN: usize = MAX / 4;
 
+/// A value of [`Chunk::gap`] for a gap not worked out yet.
+const UNKNOWN: u64 = u64::MAX;
+
+/// A short sorted run of entries, and the widest hole between two of them
+/// (what lets a search for free space step over a chunk that has none big
+/// enough: FreeBSD's map keeps the same for each subtree, `max_free`).
+///
+/// Every way to change the entries (the mutable dereference) forgets the
+/// hole; the next search that needs it works it out again, a pass over at
+/// most [`MAX`] entries.
+struct Chunk {
+    entries: Vec<Entry>,
+    /// The widest hole between two consecutive entries of this chunk, or
+    /// [`UNKNOWN`].
+    gap: AtomicU64,
+}
+
+impl Chunk {
+    fn new(entries: Vec<Entry>) -> Self {
+        Self {
+            entries,
+            gap: AtomicU64::new(UNKNOWN),
+        }
+    }
+
+    /// The widest hole between two consecutive entries.
+    fn widest_hole(&self) -> u64 {
+        let known = self.gap.load(Ordering::Relaxed);
+        if known != UNKNOWN {
+            return known;
+        }
+        let widest = self
+            .entries
+            .windows(2)
+            .map(|w| w[1].start.get().saturating_sub(w[0].end.get()))
+            .max()
+            .unwrap_or(0)
+            .min(UNKNOWN - 1);
+        self.gap.store(widest, Ordering::Relaxed);
+        widest
+    }
+}
+
+impl Deref for Chunk {
+    type Target = Vec<Entry>;
+
+    fn deref(&self) -> &Vec<Entry> {
+        &self.entries
+    }
+}
+
+impl DerefMut for Chunk {
+    fn deref_mut(&mut self) -> &mut Vec<Entry> {
+        *self.gap.get_mut() = UNKNOWN;
+        &mut self.entries
+    }
+}
+
+impl<'a> IntoIterator for &'a Chunk {
+    type Item = &'a Entry;
+    type IntoIter = core::slice::Iter<'a, Entry>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Chunk {
+    type Item = &'a mut Entry;
+    type IntoIter = core::slice::IterMut<'a, Entry>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        *self.gap.get_mut() = UNKNOWN;
+        self.entries.iter_mut()
+    }
+}
+
+impl IntoIterator for Chunk {
+    type Item = Entry;
+    type IntoIter = alloc::vec::IntoIter<Entry>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.into_iter()
+    }
+}
+
 /// Non-overlapping entries ordered by start address.
 #[derive(Default)]
 pub(super) struct Entries {
     /// Each non-empty and sorted; each chunk's entries all start below
     /// the next chunk's.
-    chunks: Vec<Vec<Entry>>,
+    chunks: Vec<Chunk>,
     /// Where the last search ended (chunk and index, packed): the next
     /// is tried there and just after before it searches, since a call
     /// looks near where the last one did (`mmap` then `munmap` of the
@@ -136,6 +223,26 @@ impl Entries {
             .flat_map(move |(k, chunk)| &chunk[if k == 0 { i } else { 0 }..])
     }
 
+    /// The entries starting at or above `key`, a chunk at a time: each
+    /// run is the rest of the first chunk, then whole chunks, with the
+    /// widest hole between two entries of the run (`u64::MAX` for the
+    /// first, partial one, which is to be searched entry by entry).
+    pub(super) fn runs_from(&self, key: u64) -> impl Iterator<Item = (&[Entry], u64)> {
+        let Pos(c, i) = self.locate(key);
+        self.chunks
+            .get(c..)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .map(move |(k, chunk)| {
+                if k == 0 {
+                    (&chunk[i..], u64::MAX)
+                } else {
+                    (&chunk[..], chunk.widest_hole())
+                }
+            })
+    }
+
     /// [`Self::starting_at`], to change in place (not their ranges).
     pub(super) fn starting_at_mut(&mut self, key: u64) -> impl Iterator<Item = &mut Entry> {
         let Pos(c, i) = self.locate(key);
@@ -153,7 +260,7 @@ impl Entries {
         if self.chunks.is_empty() {
             let mut chunk = Vec::with_capacity(MAX + 1);
             chunk.push(entry);
-            self.chunks.push(chunk);
+            self.chunks.push(Chunk::new(chunk));
             return;
         }
         let Pos(c, i) = self.locate(key);
@@ -167,8 +274,9 @@ impl Entries {
         chunk.insert(i, entry);
         if chunk.len() > MAX {
             let mut right = Vec::with_capacity(MAX + 1);
-            right.extend(chunk.drain(chunk.len() / 2..));
-            self.chunks.insert(c + 1, right);
+            let half = chunk.len() / 2;
+            right.extend(chunk.drain(half..));
+            self.chunks.insert(c + 1, Chunk::new(right));
         }
     }
 

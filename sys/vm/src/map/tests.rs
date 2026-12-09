@@ -533,6 +533,81 @@ fn insert_rejects_bad_ranges() {
     p.map.insert(anon(range(8, 1))).unwrap();
 }
 
+/// The lowest free `len` bytes at or above `hint` by looking at every
+/// entry (the search before the chunks kept their widest hole).
+fn naive_first_fit(
+    map: &VmMap,
+    len: u64,
+    align: u64,
+    hint: u64,
+    limit: u64,
+    from: u64,
+) -> Option<u64> {
+    let mut start = from.max(hint).next_multiple_of(align);
+    loop {
+        let end = start.checked_add(len)?;
+        if end > limit {
+            return None;
+        }
+        match map
+            .entries
+            .iter()
+            .find(|e| e.start.get() < end && e.end.get() > start)
+        {
+            None => return Some(start),
+            Some(e) => start = e.end.get().next_multiple_of(align),
+        }
+    }
+}
+
+#[test]
+fn find_space_agrees_with_a_search_of_every_entry() {
+    let mut rng = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+    let pages = Pages::new();
+    let mut map = VmMap::new(va(0)..va(1 << 16), pages);
+    let bounds = map.bounds();
+    let (lo, hi) = (bounds.start.get(), bounds.end.get());
+    for round in 0..6000 {
+        // Fill up, thin out, fill again: many entries with holes of all
+        // widths.
+        let fill = round % 3000 < 1800;
+        let first = next() % (1 << 16);
+        let pages_n = next() % 6 + 1;
+        let r = range(first, pages_n);
+        if fill {
+            if r.end.get() <= hi {
+                let _ = map.insert(Entry::anonymous(r, Prot::RW, Prot::ALL));
+            }
+        } else {
+            let _ = map.remove(range(first, next() % 3 + 1));
+        }
+        for _ in 0..3 {
+            let len = (next() % 12 + 1) * P;
+            let align = P << (next() % 4);
+            let hint = lo + (next() % (1 << 16)) * P;
+            let limit = if next() % 4 == 0 {
+                lo + (next() % (1 << 16)) * P
+            } else {
+                hi
+            };
+            let want = naive_first_fit(&map, len, align, hint, limit, lo)
+                .map(VirtAddr::new)
+                .or_else(|| naive_first_fit(&map, len, align, lo, limit, lo).map(VirtAddr::new));
+            assert_eq!(
+                map.find_space_below(len, align, VirtAddr::new(hint), VirtAddr::new(limit)),
+                want,
+                "round {round}: len {len:#x} align {align:#x} hint {hint:#x} limit {limit:#x}"
+            );
+        }
+    }
+}
+
 #[test]
 fn find_space_is_first_fit_above_the_hint() {
     let pages = Pages::new();

@@ -563,16 +563,28 @@ impl VmMap {
         {
             cursor = e.end;
         }
-        for e in self.entries.starting_at(from.get()) {
-            let start = cursor.align_up(align)?;
-            let end = start.get().checked_add(len)?;
-            if end > limit.get() {
-                return None;
+        for (run, widest_hole) in self.entries.runs_from(from.get()) {
+            for (n, e) in run.iter().enumerate() {
+                let start = cursor.align_up(align)?;
+                let end = start.get().checked_add(len)?;
+                if end > limit.get() {
+                    return None;
+                }
+                if end <= e.start.get() {
+                    return Some(start);
+                }
+                cursor = cursor.max(e.end);
+                // The hole before the run's first entry is looked at; if
+                // no hole between its entries is big enough, the rest of
+                // the run (which ends where its last entry does) is
+                // stepped over.
+                if n == 0 && widest_hole < len {
+                    if let Some(last) = run.last() {
+                        cursor = cursor.max(last.end);
+                    }
+                    break;
+                }
             }
-            if end <= e.start.get() {
-                return Some(start);
-            }
-            cursor = cursor.max(e.end);
         }
         let start = cursor.align_up(align)?;
         (start.get().checked_add(len)? <= limit.get()).then_some(start)
