@@ -239,6 +239,37 @@ at or close to the microkernel's.** The evidence that triggered this reassessmen
 kernel as it is now. What remains is VectraOS's small lead on the Vulkan scores, about 9%, in a test whose
 spread is 8%.
 
+### 7.4b Vulkan: where the last 9% could be (2026-12-09)
+
+Two checks, both on the board, main at `f3f0dba5` plus temporary stamps (removed again, not committed):
+
+- **The GPU clock is the same.** AbyssBSD runs the core clock at 900 MHz and the shader stacks at 1 GHz
+  (read at attach); VectraOS's notes give the same two figures. So the GPU runs equally fast.
+- **The kernel's part of a frame is small.** Stamps at the doorbell write, the interrupt filter, the
+  interrupt thread, `wake_all` and the waiter running again, averaged over 4,000 waits, headless `vkmark`
+  (stamps cost a few percent: 7,857 with them against about 8,400 without):
+
+| Step | Per wait |
+|---|---:|
+| doorbell to interrupt filter (the GPU running the job) | 65-97 us |
+| filter to interrupt thread running | 2.3 us |
+| interrupt thread to `wake_all` | 3.9-4.3 us |
+| `wake_all` to the waiter running | 1.9-2.4 us |
+| `GROUP_SUBMIT` ioctl, whole | 20-48 us |
+
+  The wake path is about 8.5 us in a frame of 100-125 us, 7% at most, and most of that is two scheduler
+  hops that a microkernel's IPC would also pay. The GPU's own time is 80% of a frame.
+
+- **VectraOS's reference is not constant.** Its own notes show 9,283 at the first merge and 8,055 after its
+  conformance work (2026-12-06), with `cube` and `clear` halved, and 8,884 on 11-27 from a different
+  build. Against 8,055 AbyssBSD's 8,400 is ahead; against 9,283 it is 9% behind. The spread between
+  VectraOS's own builds is as large as the gap.
+
+So there is no kernel cost left that explains a Vulkan gap: the GPU runs the same clocks, the
+completion path is under 10 us of a frame, and the other side's figure moves by more than the difference.
+The part left to compare would be the GPU's 65-97 us itself (shader code and memory attributes of the
+two compilers' output), which is Mesa's `panvk` against VectraOS's own compiler, not the kernel.
+
 ### 7.5 Fix 1 done (`f3f0dba5`): `mmap` placement
 
 **Measured without the profiler (the figures that count):** the same board, `gl_frames` 20,000 frames three
