@@ -180,6 +180,21 @@ impl Dumper {
     }
 }
 
+/// Whether a mount of `disk` would lie over the bytes the dump device may write: the same disk
+/// (or one the dumper's window covers, or that covers it) is the dump device.
+pub(crate) fn overlaps(disk: &Arc<Disk>) -> bool {
+    let Some(g) = DUMPER.try_lock() else {
+        // Being configured or removed right now: not now.
+        return true;
+    };
+    let Some(d) = g.as_ref() else {
+        return false;
+    };
+    let (root, first) = disk.dump_root();
+    let (droot, dfirst) = d.disk.dump_root();
+    Arc::ptr_eq(&root, &droot) && first < dfirst + d.window.len() && dfirst < first + disk.bytes()
+}
+
 /// The configured dump device, if any (one at a time).
 static DUMPER: SpinLock<Option<Dumper>> = SpinLock::new(None);
 
@@ -203,6 +218,18 @@ pub fn configure(s: &sched::Sleepable, disk: &Arc<Disk>) -> Result<(), Errno> {
     };
     if disk.is_gone() {
         return Err(Errno::ENXIO);
+    }
+    // One device at a time: the old one goes first, which also frees its claim.
+    remove(None);
+    // A dump writes around the file systems: none may hold any of its bytes.
+    let (root, first) = disk.dump_root();
+    let end = first + disk.bytes();
+    let busy = crate::disk::all().iter().any(|d| {
+        let (r, f) = d.dump_root();
+        d.is_mounted() && Arc::ptr_eq(&r, &root) && f < end && first < f + d.bytes()
+    });
+    if busy {
+        return Err(Errno::EBUSY);
     }
     let target = disk.dump_target(s).ok_or(Errno::ENODEV)?;
     let claim = disk.claim_for_mount().ok_or(Errno::EBUSY)?;

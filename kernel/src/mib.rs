@@ -100,6 +100,25 @@ pub(crate) fn sysctl_init(s: &Sleepable) {
             }),
         )
         .expect("debug.bootverbose");
+        // `debug.minidump`: FreeBSD's default is 1, and `dumpon`'s `check_size` refuses a device
+        // smaller than RAM unless it is. The only dump is a text dump, whose size does not depend
+        // on it (docs/DUMP.md §3).
+        static MINIDUMP: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(1);
+        t.add_writable(
+            debug,
+            Number::Auto,
+            "minidump",
+            "Enable mini crash dumps",
+            abi::sysctl::ctlflag::TUN,
+            Value::Int(Box::new(|| {
+                MINIDUMP.load(core::sync::atomic::Ordering::Relaxed)
+            })),
+            sysctl::int_writer(|n| {
+                MINIDUMP.store(n, core::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }),
+        )
+        .expect("debug.minidump");
         // USB's buses hold it while they find what the boot has plugged
         // in, which can outlast the root's mount.
         t.add_value(

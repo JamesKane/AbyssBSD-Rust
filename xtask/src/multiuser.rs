@@ -98,6 +98,22 @@ const LOGGED_IN: &[Step] = &[
         "\nuncron-42\r\n",
         "crontab -r",
     ),
+    // FreeBSD's dumpon (docs/DUMP.md): the disk that holds the root is refused, an unmounted
+    // partition (the ESP, for the test) becomes the dump device (its name is in the sysctl dumpon -l reads), and
+    // `dumpon off` removes it.
+    step(
+        "dumpon /dev/nda0 2>&1 | grep -qi busy && echo dumpbusy-$((6*7))\n",
+        "\ndumpbusy-42\r\n",
+        "dumpon refuses the disk the root is mounted from",
+    ),
+    step(
+        "umount /boot/efi && dumpon /dev/nda0p1 && [ \"$(sysctl -n kern.shutdown.dumpdevname)\" = nda0p1 ] \
+         && dumpon -l | grep -q nda0p1 && ! mount -t msdosfs /dev/nda0p1 /mnt 2>/dev/null \
+         && dumpon off && [ -z \"$(sysctl -n kern.shutdown.dumpdevname)\" ] \
+         && mount /boot/efi && echo dumpon-$((6*7))\n",
+        "\ndumpon-42\r\n",
+        "dumpon sets, lists and removes a dump device",
+    ),
     step(
         "cur=$(efibootmgr | sed -n 's/^BootCurrent: //p') && efibootmgr -v | grep -qi \"^+Boot$cur\" \
          && efibootmgr -n -b $cur >/dev/null \

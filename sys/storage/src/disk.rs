@@ -369,6 +369,10 @@ impl Disk {
     #[must_use]
     pub fn claim_for_mount(self: &Arc<Self>) -> Option<MountClaim> {
         use core::sync::atomic::Ordering;
+        // Not over bytes a kernel dump may write (docs/DUMP.md §7).
+        if crate::dump::overlaps(self) {
+            return None;
+        }
         self.mounted
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
             .ok()
@@ -590,6 +594,22 @@ impl Disk {
         // Cloned in its own statement: no spinlock across the call.
         let queues = queues.lock().clone();
         queues?.ioctl(s, req, arg)
+    }
+
+    /// The disk its driver serves, and where this one starts on it, in bytes.
+    pub(crate) fn dump_root(self: &Arc<Self>) -> (Arc<Disk>, u64) {
+        match &self.target {
+            Target::Device { .. } => (Arc::clone(self), 0),
+            Target::Partition { parent, first, .. } => {
+                let (root, at) = parent.dump_root();
+                (root, at + first)
+            }
+        }
+    }
+
+    /// Whether a file system holds it (or its whole disk's claim).
+    pub(crate) fn is_mounted(&self) -> bool {
+        self.mounted.load(Ordering::Acquire)
     }
 
     /// Where a dump to this disk starts on the disk its driver serves: its partitions' offsets

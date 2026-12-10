@@ -5584,6 +5584,8 @@ ktest! {
         // A configured disk cannot be mounted.
         assert!(nda.claim_for_mount().is_none());
         write_and_check_test_dump(&s, &nda);
+        // Configuring it again is allowed: the old configuration goes first.
+        storage::dump::configure(&s, &nda).expect("configured again");
         // The configuration goes, and the claim with it.
         storage::dump::remove(None);
         assert_eq!(storage::dump::device_name(), "");

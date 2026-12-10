@@ -46,8 +46,9 @@ what userland sees, not the source of the code ([ADR-0007](adr/0007-license-and-
 - The MAC framework, `audit`, and `rctl`/`racct`: their system calls answer as on a kernel without
   those options (`ENOSYS`, or `kern.racct.enable=0`), which base copes with.
 - VNET jails, jail descriptors (`jail_attach_jd`), and hierarchical jail resource limits.
-- Swap and the full pageout daemon (P11). Core dumps to swap (`dumpon`, `savecore`) find no dump
-  device, as on a machine without one.
+- Swap and the full pageout daemon (P11). Kernel dumps are a text dump to one NVMe partition,
+  which `dumpon` configures and `savecore` extracts ([DUMP.md](DUMP.md)); there is no dump to swap
+  or memory dump.
 - Linux and 32-bit ABIs (permanent, [COMPATIBILITY.md §1](COMPATIBILITY.md#1-target)).
 - `EVFILT_SENDFILE` (P7, with `sendfile`). POSIX AIO, with `EVFILT_AIO` and `EVFILT_LIO`, came
   in P9 (§7.6). (`inotify`, listed here at first as 16-CURRENT's,
