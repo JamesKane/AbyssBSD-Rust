@@ -40,6 +40,12 @@ pub trait Watchdog: Send + Sync {
     /// Arms it (or re-arms it) to expire `timeout_ms` from now, returning
     /// the timeout it actually counts (the hardware's granularity).
     fn arm(&self, timeout_ms: u64) -> Result<u64, WatchdogError>;
+    /// [`Watchdog::arm`] for a panic: `None` if it would have to wait for a lock (a stopped
+    /// CPU may hold it), or the driver has not said how to avoid one.
+    fn try_arm(&self, timeout_ms: u64) -> Option<Result<u64, WatchdogError>> {
+        let _ = timeout_ms;
+        None
+    }
     /// Restarts the countdown.
     fn pat(&self);
     /// Stops it.
@@ -83,6 +89,11 @@ pub fn unregister(w: &Arc<dyn Watchdog>) {
 
 /// The first registered watchdog.
 #[must_use]
+/// [`first`] without waiting for the list's lock (a panic's way in).
+pub fn try_first() -> Option<Arc<dyn Watchdog>> {
+    WATCHDOGS.try_lock()?.first().cloned()
+}
+
 pub fn first() -> Option<Arc<dyn Watchdog>> {
     WATCHDOGS.lock().first().cloned()
 }

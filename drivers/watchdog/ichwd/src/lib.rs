@@ -165,6 +165,9 @@ impl Watchdog for IchWatchdog {
     fn arm(&self, timeout_ms: u64) -> Result<u64, WatchdogError> {
         self.tco.lock().arm(timeout_ms)
     }
+    fn try_arm(&self, timeout_ms: u64) -> Option<Result<u64, WatchdogError>> {
+        Some(self.tco.try_lock()?.arm(timeout_ms))
+    }
     fn pat(&self) {
         self.tco.lock().reload();
     }

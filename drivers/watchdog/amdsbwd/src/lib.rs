@@ -171,6 +171,9 @@ impl Watchdog for FchWatchdog {
     fn arm(&self, timeout_ms: u64) -> Result<u64, WatchdogError> {
         self.fch.lock().arm(timeout_ms)
     }
+    fn try_arm(&self, timeout_ms: u64) -> Option<Result<u64, WatchdogError>> {
+        Some(self.fch.try_lock()?.arm(timeout_ms))
+    }
     fn pat(&self) {
         self.fch.lock().pat();
     }

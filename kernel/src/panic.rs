@@ -10,6 +10,10 @@ use crate::arch;
 use crate::symbols::Symbolized;
 
 static PANICKING: AtomicBool = AtomicBool::new(false);
+/// A dump is being written: a panic or fault now goes straight to the reset (docs/DUMP.md §5).
+static DUMPING: AtomicBool = AtomicBool::new(false);
+/// A dump was begun (once, set before the first register access).
+static DUMP_BEGUN: AtomicBool = AtomicBool::new(false);
 /// The CPU that panicked first.
 static PANIC_CPU: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
 
@@ -48,6 +52,7 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     );
     if PANICKING.swap(true, Ordering::Relaxed) {
         out!("\nnested panic: {info}\n");
+        failed_while_dumping();
         arch::cpu::halt_forever();
     }
     let stopped = crate::smp::stop_others(STOP_WAIT_NS);
@@ -58,11 +63,114 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     report_stop(stopped);
     backtrace(arch::backtrace::here());
     crate::mm::zone_report();
+    dump(format_args!("{}", info.message()));
     if !EXPECT_PANIC_RESET.load(Ordering::Relaxed) {
         out!("{}\n", ktest::FAIL_MARKER);
     }
     stop(false)
 }
+
+/// How long the whole dump may take, and so how long the watchdog is armed for besides the
+/// reboot wait.
+const DUMP_NS: u64 = 60_000_000_000;
+
+/// A `fmt::Write` into a fixed buffer, cut at a character boundary.
+struct Fixed<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> core::fmt::Write for Fixed<N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let mut n = s.len().min(N - self.len);
+        while !s.is_char_boundary(n) {
+            n -= 1;
+        }
+        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
+/// A panic or fault while the dump was being written: the dump is lost, so reset at once rather
+/// than halt for good (a halt on the board needs a power cycle).
+fn failed_while_dumping() {
+    if DUMPING.load(Ordering::Relaxed) {
+        out!("panic while writing the dump: resetting\n");
+        crate::power::reset_saying(&|a| out!("{a}\n"));
+    }
+}
+
+/// Writes the textdump to the configured dump device, if there is one (docs/DUMP.md §5): once,
+/// with nothing that sleeps, allocates or waits for a lock, and ending by [`DUMP_NS`]. The
+/// watchdog is armed first for the dump and the reboot wait, so that a hang in it still resets.
+fn dump(why: core::fmt::Arguments<'_>) {
+    use core::fmt::Write as _;
+    if DUMP_BEGUN.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    DUMPING.store(true, Ordering::Relaxed);
+    let wait = REBOOT_WAIT.load(Ordering::Relaxed).max(0).unsigned_abs();
+    if let Some(w) = watchdog::try_first() {
+        let ms = (DUMP_NS / 1_000_000) + u64::from(wait) * 1000 + 30_000;
+        match w.try_arm(ms) {
+            Some(Ok(_)) => {}
+            Some(Err(e)) => out!("dump: watchdog {} not armed: {e:?}\n", w.name()),
+            None => out!("dump: watchdog {} not armed (a lock is held)\n", w.name()),
+        }
+    }
+    let mut panic = Fixed::<175> {
+        buf: [0; 175],
+        len: 0,
+    };
+    let _ = panic.write_fmt(why);
+    // Cut at a boundary, so valid text.
+    let panic = core::str::from_utf8(&panic.buf[..panic.len]).unwrap_or("");
+    let mut version = Fixed::<192> {
+        buf: [0; 192],
+        len: 0,
+    };
+    let _ = write!(
+        version,
+        "AbyssBSD {} ({}, {} ABI)",
+        env!("CARGO_PKG_VERSION"),
+        arch::NAME,
+        abi::sysctl::identity::OSRELEASE
+    );
+    let version = core::str::from_utf8(&version.buf[..version.len]).unwrap_or("");
+    let mut messages = crate::console::PanicMessages::new();
+    let started = crate::time::now_ns();
+    let deadline = if started == 0 { 0 } else { started + DUMP_NS };
+    let result = storage::dump::try_with(|d| {
+        out!("dumping to {}\n", d.name());
+        d.write(
+            textdump::Dump {
+                media_size: 0,
+                header: textdump::Header {
+                    architecture: ARCH,
+                    length: 0,
+                    time: crate::time::realtime_ns().map_or(0, |n| n / 1_000_000_000),
+                    hostname: "",
+                    version,
+                    panic,
+                },
+                messages: &mut messages,
+            },
+            deadline,
+        )
+    });
+    match result {
+        None => {}
+        Some(Ok(s)) => out!("dump complete: {} bytes\n", s.length),
+        Some(Err(e)) => out!("dump failed: {e:?}\n"),
+    }
+    DUMPING.store(false, Ordering::Relaxed);
+}
+
+#[cfg(target_arch = "aarch64")]
+const ARCH: (&str, u32) = textdump::ARCH_AARCH64;
+#[cfg(target_arch = "x86_64")]
+const ARCH: (&str, u32) = textdump::ARCH_AMD64;
 
 /// How long a CPU may wait for a spinning lock before the kernel gives up:
 /// FreeBSD's `_mtx_lock_indefinite_check` panics after 10 s.
@@ -101,6 +209,7 @@ pub(crate) fn fatal_trap(report: &arch::TrapReport) -> ! {
     );
     if PANICKING.swap(true, Ordering::Relaxed) {
         out!("\nfatal trap while panicking:\n{report}");
+        failed_while_dumping();
         arch::cpu::halt_forever();
     }
     let stopped = crate::smp::stop_others(STOP_WAIT_NS);
@@ -110,6 +219,10 @@ pub(crate) fn fatal_trap(report: &arch::TrapReport) -> ! {
     report_stop(stopped);
     out!("at {}\n", Symbolized::pc(report.pc()));
     backtrace(report.frame_pointer());
+    dump(format_args!(
+        "fatal trap at {}",
+        Symbolized::pc(report.pc())
+    ));
     if EXPECT_FATAL_TRAP.load(Ordering::Relaxed) {
         out!("ktest: deliberate fatal fault reported\n");
         out!("{}\n", ktest::PASS_MARKER);

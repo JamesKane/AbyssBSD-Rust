@@ -121,10 +121,21 @@ const SCRATCH: usize = 64 * 1024;
 struct Out<'a> {
     window: Window,
     target: &'a dyn DumpTarget,
+    /// The platform clock (nanoseconds) the whole dump must end by; 0 for none.
+    deadline_ns: u64,
+}
+
+impl Out<'_> {
+    fn late(&self) -> bool {
+        self.deadline_ns != 0 && sched::now_ns() > self.deadline_ns
+    }
 }
 
 impl Sink for Out<'_> {
     fn write(&mut self, offset: u64, data: &[u8]) -> Result<(), SinkError> {
+        if self.late() {
+            return Err(SinkError);
+        }
         let lba = self.window.lba(offset, data.len()).map_err(|_| SinkError)?;
         self.target.write(lba, data).map_err(|_| SinkError)
     }
@@ -140,15 +151,21 @@ impl Dumper {
         &self.name
     }
 
-    /// Writes the textdump `d` describes. Allocates nothing and sleeps never.
+    /// Writes the textdump `d` describes, ending by `deadline_ns` on the platform clock (0 for
+    /// no limit). Allocates nothing and sleeps never.
     ///
     /// # Errors
     ///
     /// [`textdump::Error`]; nothing that reads as a dump is left on a failure.
-    pub fn write(&mut self, d: textdump::Dump<'_>) -> Result<textdump::Summary, textdump::Error> {
+    pub fn write(
+        &mut self,
+        d: textdump::Dump<'_>,
+        deadline_ns: u64,
+    ) -> Result<textdump::Summary, textdump::Error> {
         let mut out = Out {
             window: self.window,
             target: &*self.target,
+            deadline_ns,
         };
         let d = textdump::Dump {
             media_size: self.window.len(),

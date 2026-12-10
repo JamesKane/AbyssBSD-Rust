@@ -81,6 +81,13 @@ pub(crate) fn run(_s: &sched::Sleepable) -> ! {
             }
             // A panic with the other CPUs running: they are stopped, and
             // the machine reboots after `kern.panic_reboot_wait_time`.
+            if crate::boot::flag("abyss.test.dump") {
+                // The panic below writes its textdump to the first NVMe disk; the second boot
+                // reads it back (`check_panic_dump`).
+                bus::root_mount_wait(&cx());
+                let nda = storage::find("nda0").expect("nda0");
+                storage::dump::configure(_s, &nda).expect("a dump device on nda0");
+            }
             if crate::boot::flag("abyss.test.panic_reset") {
                 crate::panic::EXPECT_PANIC_RESET.store(true, Ordering::Relaxed);
                 panic!("deliberate panic (abyss.test.panic_reset)");
@@ -104,6 +111,9 @@ pub(crate) fn run(_s: &sched::Sleepable) -> ! {
     // Tests count pages and read events: buses still finding devices
     // (USB) would be counted with them.
     bus::root_mount_wait(&cx());
+    if crate::boot::flag("abyss.test.dump") {
+        check_panic_dump(&cx());
+    }
     let clock = || crate::time::now_ns() / 1_000_000;
     // `abyss.test.skip=a::b,c::d` leaves out the tests under those paths
     // (the boot tier's reset and watchdog cases skip the slow user-memory
@@ -121,6 +131,64 @@ pub(crate) fn run(_s: &sched::Sleepable) -> ! {
     crate::panic::EXPECT_FATAL_TRAP.store(true, Ordering::Relaxed);
     kprintln!("ktest: taking a deliberate fatal page fault on the stack guard page");
     deliberate_fault();
+}
+
+/// The second boot of a panic-with-a-dump case: the first boot's panic left a textdump at the
+/// end of `nda0`, with its panic message and the messages it had logged (docs/DUMP.md §8).
+fn check_panic_dump(s: &sched::Sleepable) {
+    let nda = storage::find("nda0").expect("nda0");
+    let end = nda.bytes();
+    let last = nda.read(s, end - 512, 512).expect("read the last sector");
+    let tail = textdump::parse_header(&last).expect("a dump header at the end of nda0");
+    assert_eq!(tail.kind, textdump::Kind::Text);
+    assert!(
+        tail.panic_string().contains("deliberate panic"),
+        "panic string {:?}",
+        tail.panic_string()
+    );
+    assert!(
+        tail.version_string().starts_with("AbyssBSD"),
+        "{:?}",
+        tail.version_string()
+    );
+    let first = nda
+        .read(s, end - 1024 - tail.length, 512)
+        .expect("read the first header");
+    assert_eq!(
+        textdump::parse_header(&first).expect("first header").length,
+        tail.length
+    );
+    // msgbuf.txt comes first in the file order, so it is the last blocks before the trailer.
+    let hdr = nda
+        .read(s, end - 1024, 512)
+        .expect("read msgbuf.txt's header");
+    let (name, size) = textdump::parse_ustar(hdr[..].try_into().unwrap()).expect("a ustar header");
+    assert_eq!(name, "msgbuf.txt");
+    assert!(size > 100, "{size} bytes of messages");
+    let blocks = (u64::from(size)).div_ceil(512);
+    // Descending blocks: the first block of text is the highest; read them back in order.
+    let mut text = alloc::vec::Vec::new();
+    for i in 0..blocks {
+        let b = nda
+            .read(s, end - 1024 - 512 * (1 + i), 512)
+            .expect("read msgbuf.txt");
+        text.extend_from_slice(&b);
+    }
+    text.truncate(size as usize);
+    let text = alloc::string::String::from_utf8_lossy(&text);
+    assert!(
+        text.contains("logring: first boot marker"),
+        "the dump holds the first boot's messages"
+    );
+    assert!(
+        text.contains("deliberate panic"),
+        "and the panic's own report"
+    );
+    kprintln!(
+        "dump: found a {} byte textdump from the first boot: {}",
+        tail.length,
+        tail.panic_string()
+    );
 }
 
 #[inline(never)]
@@ -5464,18 +5532,21 @@ fn write_and_check_test_dump(s: &sched::Sleepable, nda: &alloc::sync::Arc<storag
     }
     let mut text = Lines(b"nvme0: dump test line one\npanic: deliberate\n");
     let sum = storage::dump::try_with(|d| {
-        d.write(textdump::Dump {
-            media_size: 0,
-            header: textdump::Header {
-                architecture: textdump::ARCH_AARCH64,
-                length: 0,
-                time: 1,
-                hostname: "test",
-                version: "AbyssBSD test",
-                panic: "deliberate",
+        d.write(
+            textdump::Dump {
+                media_size: 0,
+                header: textdump::Header {
+                    architecture: textdump::ARCH_AARCH64,
+                    length: 0,
+                    time: 1,
+                    hostname: "test",
+                    version: "AbyssBSD test",
+                    panic: "deliberate",
+                },
+                messages: &mut text,
             },
-            messages: &mut text,
-        })
+            0,
+        )
     })
     .expect("dump lock free")
     .expect("dump written");

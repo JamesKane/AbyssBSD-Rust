@@ -996,6 +996,40 @@ impl Write for PanicVt {
     }
 }
 
+/// The message buffer, read for a panic's dump (docs/DUMP.md §5): a piece at a time, without
+/// waiting for the console's lock and without allocating. The text is what the ring holds now;
+/// a CPU that was not stopped may still add to it.
+pub(crate) struct PanicMessages {
+    seq: u64,
+}
+
+impl PanicMessages {
+    pub(crate) fn new() -> Self {
+        Self { seq: 0 }
+    }
+}
+
+impl textdump::Source for PanicMessages {
+    fn read(&mut self, out: &mut [u8]) -> usize {
+        let mut read = |c: &mut Sinks, seq: u64| {
+            c.ring
+                .as_ref()
+                .map_or((seq, 0), |ring| ring.read_from(seq, out))
+        };
+        let (start, n) = match CONSOLE.try_lock() {
+            Some(mut c) => read(&mut c, self.seq),
+            None => {
+                // SAFETY: as in `print_panic`: a panic is under way, the other CPUs are
+                // stopped or were given the time to stop, and only this CPU runs the dump.
+                let c = unsafe { CONSOLE.force() };
+                read(c, self.seq)
+            }
+        };
+        self.seq = start + n as u64;
+        n
+    }
+}
+
 /// A `fmt::Write` sink for code that takes one (the test harness).
 pub(crate) struct Writer;
 

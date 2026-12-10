@@ -579,11 +579,12 @@ const BOOT_CASES: &[BootCase] = &[
         // The first boot panics with the other CPUs running; they stop,
         // and the machine reboots after kern.panic_reboot_wait_time (as
         // FreeBSD's panic does); the second boot runs the tests.
-        cmdline: "abyss.test.panic_reset=1 kern.panic_reboot_wait_time=1 \
+        cmdline: "abyss.test.panic_reset=1 abyss.test.dump=1 kern.panic_reboot_wait_time=1 \
                   abyss.test.skip=kernel::tests::user_memory",
         pass_status: 0,
         expect: &[],
-        expect_saved: Some("Automatic reboot in 1 seconds"),
+        // The dump is written before the reboot wait.
+        expect_saved: Some("dump complete"),
         lowmem: false,
         audio: false,
         cpu: None,
@@ -598,11 +599,12 @@ const BOOT_CASES: &[BootCase] = &[
         iommu: false,
         warm_reset: true,
         // As aarch64-panic-reset.
-        cmdline: "abyss.test.panic_reset=1 kern.panic_reboot_wait_time=1 \
+        cmdline: "abyss.test.panic_reset=1 abyss.test.dump=1 kern.panic_reboot_wait_time=1 \
                   abyss.test.skip=kernel::tests::user_memory",
         pass_status: 33,
         expect: &[],
-        expect_saved: Some("Automatic reboot in 1 seconds"),
+        // The dump is written before the reboot wait.
+        expect_saved: Some("dump complete"),
         lowmem: false,
         audio: false,
         cpu: None,
