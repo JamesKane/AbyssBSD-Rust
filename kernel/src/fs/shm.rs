@@ -135,7 +135,7 @@ impl Shm {
     /// A new empty object (`shm_alloc`).
     fn new(cred: &Ucred, mode: u16, seals: u32, flags: u32) -> Arc<Self> {
         let now = super::now();
-        let object = Object::anonymous(crate::mm::space::page_ops()).reserving();
+        let object = Object::file_anonymous(crate::mm::space::page_ops());
         object.set_limit(0);
         let shm = Arc::new(Self {
             object,
@@ -205,7 +205,34 @@ impl Shm {
             inner: uio,
             left: usize::try_from(st.size - offset).unwrap_or(usize::MAX),
         };
-        let n = vfs::pagecache::write(s, &self.object, offset, &mut lim)?;
+        // The page daemon leaves an object a writer is inside alone, so a write that finds no
+        // memory gives up holding it; the object is let go while this waits for the daemon
+        // (as a thread that sleeps in `vm_wait` holds no object's busy pages) and goes on.
+        let mut n = 0;
+        let mut idle = 0;
+        loop {
+            let before = lim.inner.resid();
+            let r = vfs::pagecache::write(s, &self.object, offset + n as u64, &mut lim);
+            let moved = before - lim.inner.resid();
+            match r {
+                Ok(m) => {
+                    n += m;
+                    break;
+                }
+                Err(Errno::ENOMEM) => {
+                    n += moved;
+                    idle = if moved > 0 { 0 } else { idle + 1 };
+                    if idle >= 20 {
+                        if n > 0 {
+                            break;
+                        }
+                        return Err(Errno::ENOMEM);
+                    }
+                    crate::mm::pageout::wait_for_memory(s);
+                }
+                Err(e) => return Err(e),
+            }
+        }
         if n > 0 {
             st.mtime = super::now();
             st.ctime = st.mtime;

@@ -313,3 +313,10 @@ What this says to build, in order:
   it is `PROT_NONE`; a private file mapping only once it is writable (`mmap` or `mprotect`, `ENOMEM` if refused);
   shared file mappings never. A POSIX shared-memory object is charged by its size (`ftruncate`, given back on shrink
   or close) and a System V segment at `shmget` until `IPC_RMID` and the last detach (`tests/user/swapres.c`).
+- **Shared memory swaps (2026-12-10).** POSIX shared-memory objects and System V segments are
+  `Object::file_anonymous`, so the daemon lists them. Found by a 1200 MiB `pwrite`/`pread` test in a 629 MiB
+  guest: `pagecache::read` took a swapped page's read-back for failure when memory was short (it waits now,
+  `here_waiting`); the daemon skips an object a writer is inside, so a write that found no memory could never be
+  helped (`Shm::write` lets the object go and waits for the daemon between tries); and a slow disk made a pass last
+  seconds, so waiters now count each swap run as progress. Not checked on aarch64 or under a jail; `SHM_LARGEPAGE`
+  still does not exist.

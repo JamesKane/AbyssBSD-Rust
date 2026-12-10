@@ -317,7 +317,7 @@ pub(crate) fn shmget(key: i64, size: u64, flg: u32, cred: &Ucred, pid: i32) -> R
         SHMMNI,
         Segment {
             ds,
-            object: Object::anonymous(crate::mm::space::page_ops()),
+            object: Object::file_anonymous(crate::mm::space::page_ops()),
             removed: false,
             _swap: swap,
         },

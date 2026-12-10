@@ -196,6 +196,31 @@ fn fill_waiting(s: &Sleepable, object: &Object, index: PageIndex) -> Result<vm::
     }
 }
 
+/// `object.page_here_or_swapped(index)`, waiting for the page daemon as [`fill_waiting`] does
+/// when reading a swapped page back finds no memory.
+fn here_waiting(
+    s: &Sleepable,
+    object: &Object,
+    index: PageIndex,
+) -> Result<Option<vm::Pfn>, Errno> {
+    let mut idle = 0;
+    loop {
+        match object.page_here_or_swapped(index) {
+            Err(LookupError::OutOfMemory) => {
+                if wait_for_memory(s) {
+                    idle = 0;
+                } else {
+                    idle += 1;
+                    if idle >= WAITS {
+                        return Err(Errno::ENOMEM);
+                    }
+                }
+            }
+            other => return other.map_err(errno),
+        }
+    }
+}
+
 /// Zeros for holes.
 static ZEROS: [u8; PAGE_BYTES] = [0; PAGE_BYTES];
 
@@ -217,7 +242,7 @@ pub fn read(
         let n = (PAGE_BYTES - within)
             .min(uio.resid())
             .min(usize::try_from(size - at).unwrap_or(usize::MAX));
-        let page = match object.page_here_or_swapped(index).map_err(errno)? {
+        let page = match here_waiting(s, object, index)? {
             Some(p) => Some(p),
             // A hole in an object with no pager: zeros, made by nobody.
             None if !object.has_pager() => None,

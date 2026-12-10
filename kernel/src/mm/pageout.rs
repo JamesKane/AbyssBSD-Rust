@@ -438,6 +438,9 @@ fn reclaim_anon(s: &Sleepable, want: usize, bytes: &mut [u8]) -> (usize, usize) 
             SWAP_RUN
         };
         for run in cold.chunks(run_len) {
+            // A thread waiting for memory sees each run's pages freed as progress, not only the
+            // pass's end (a slow disk makes a pass last many seconds).
+            WORKED.fetch_add(1, Ordering::Relaxed);
             let (slot, n) = match vm::object::swap_slot_run(run.len()) {
                 Some(slot) => (slot, run.len()),
                 None => match vm::object::swap_slot() {
