@@ -83,8 +83,9 @@ fn put_str(dst: &mut [u8], s: &str) {
     dst[..n].copy_from_slice(&s.as_bytes()[..n]);
 }
 
-/// `kerneldump_parity`: the XOR of the header's 32-bit words (little-endian), the parity word as
-/// stored.
+/// `kerneldump_parity`: the XOR of the header's 32-bit words in the CPU's order (little-endian on
+/// both architectures), the parity word as stored. The other numbers are big-endian on disk
+/// (`htod32`).
 #[must_use]
 pub fn parity(block: &[u8; BLOCK]) -> u32 {
     block
@@ -103,12 +104,12 @@ pub fn encode_header(h: &Header<'_>) -> [u8; BLOCK] {
         "FreeBSD Text Dump",
     );
     put_str(&mut b[OFF_ARCH..OFF_ARCH + LEN_ARCH], h.architecture.0);
-    b[OFF_VERSION..OFF_VERSION + 4].copy_from_slice(&VERSION.to_le_bytes());
-    b[OFF_ARCH_VERSION..OFF_ARCH_VERSION + 4].copy_from_slice(&h.architecture.1.to_le_bytes());
-    b[OFF_LENGTH..OFF_LENGTH + 8].copy_from_slice(&h.length.to_le_bytes());
-    b[OFF_TIME..OFF_TIME + 8].copy_from_slice(&h.time.to_le_bytes());
-    b[OFF_KEY_SIZE..OFF_KEY_SIZE + 4].copy_from_slice(&0u32.to_le_bytes());
-    b[OFF_BLOCK_SIZE..OFF_BLOCK_SIZE + 4].copy_from_slice(&(BLOCK as u32).to_le_bytes());
+    b[OFF_VERSION..OFF_VERSION + 4].copy_from_slice(&VERSION.to_be_bytes());
+    b[OFF_ARCH_VERSION..OFF_ARCH_VERSION + 4].copy_from_slice(&h.architecture.1.to_be_bytes());
+    b[OFF_LENGTH..OFF_LENGTH + 8].copy_from_slice(&h.length.to_be_bytes());
+    b[OFF_TIME..OFF_TIME + 8].copy_from_slice(&h.time.to_be_bytes());
+    b[OFF_KEY_SIZE..OFF_KEY_SIZE + 4].copy_from_slice(&0u32.to_be_bytes());
+    b[OFF_BLOCK_SIZE..OFF_BLOCK_SIZE + 4].copy_from_slice(&(BLOCK as u32).to_be_bytes());
     put_str(
         &mut b[OFF_HOSTNAME..OFF_HOSTNAME + LEN_HOSTNAME],
         h.hostname,
@@ -121,7 +122,7 @@ pub fn encode_header(h: &Header<'_>) -> [u8; BLOCK] {
     }
     put_str(&mut b[OFF_PANIC..OFF_PANIC + LEN_PANIC], h.panic);
     b[OFF_COMPRESSION] = 0;
-    b[OFF_EXTENT..OFF_EXTENT + 8].copy_from_slice(&h.length.to_le_bytes());
+    b[OFF_EXTENT..OFF_EXTENT + 8].copy_from_slice(&h.length.to_be_bytes());
     let p = parity(&b);
     b[OFF_PARITY..OFF_PARITY + 4].copy_from_slice(&p.to_le_bytes());
     b
@@ -222,11 +223,11 @@ pub fn parse_header(b: &[u8]) -> Result<Parsed<'_>, HeaderError> {
     if parity(&z) != stored {
         return Err(HeaderError::Parity);
     }
-    let u32_at = |o: usize| u32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]);
+    let u32_at = |o: usize| u32::from_be_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]);
     let u64_at = |o: usize| {
         let mut x = [0u8; 8];
         x.copy_from_slice(&raw[o..o + 8]);
-        u64::from_le_bytes(x)
+        u64::from_be_bytes(x)
     };
     Ok(Parsed {
         raw,

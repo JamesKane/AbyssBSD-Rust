@@ -131,21 +131,21 @@ fn a_header_is_one_block_with_fields_where_freebsd_has_them() {
     assert_eq!(&b[..17], b"FreeBSD Text Dump");
     assert_eq!(b[17], 0);
     assert_eq!(&b[20..27], b"aarch64");
-    assert_eq!(u32::from_le_bytes(b[32..36].try_into().unwrap()), 4);
-    assert_eq!(u32::from_le_bytes(b[36..40].try_into().unwrap()), 1);
-    assert_eq!(u64::from_le_bytes(b[40..48].try_into().unwrap()), 0x1234);
+    assert_eq!(u32::from_be_bytes(b[32..36].try_into().unwrap()), 4);
+    assert_eq!(u32::from_be_bytes(b[36..40].try_into().unwrap()), 1);
+    assert_eq!(u64::from_be_bytes(b[40..48].try_into().unwrap()), 0x1234);
     assert_eq!(
-        u64::from_le_bytes(b[48..56].try_into().unwrap()),
+        u64::from_be_bytes(b[48..56].try_into().unwrap()),
         1_765_000_000
     );
-    assert_eq!(u32::from_le_bytes(b[60..64].try_into().unwrap()), 512);
+    assert_eq!(u32::from_be_bytes(b[60..64].try_into().unwrap()), 512);
     assert_eq!(&b[64..77], b"abyss.example");
     assert_eq!(&b[128..133], b"Abyss");
     assert_eq!(&b[320..328], b"panic: x");
     // The extent is the length; nothing is compressed or encrypted.
-    assert_eq!(u64::from_le_bytes(b[496..504].try_into().unwrap()), 0x1234);
+    assert_eq!(u64::from_be_bytes(b[496..504].try_into().unwrap()), 0x1234);
     assert_eq!(b[495], 0);
-    assert_eq!(u32::from_le_bytes(b[56..60].try_into().unwrap()), 0);
+    assert_eq!(u32::from_be_bytes(b[56..60].try_into().unwrap()), 0);
 }
 
 #[test]
@@ -405,4 +405,20 @@ fn a_cleared_header_is_a_header_but_not_a_text_dump() {
     .to_le_bytes();
     b[508..512].copy_from_slice(&p);
     assert_eq!(parse_header(&b).unwrap().kind, Kind::Cleared);
+}
+
+/// Writes an image for FreeBSD's own `savecore` to read: `TEXTDUMP_IMAGE=path cargo test -p
+/// textdump -- --ignored`.
+#[test]
+#[ignore = "writes a file for savecore on a FreeBSD host"]
+fn write_an_image_for_savecore() {
+    let path = std::env::var("TEXTDUMP_IMAGE").expect("TEXTDUMP_IMAGE");
+    let mut msg = Vec::new();
+    for i in 0..300u32 {
+        msg.extend_from_slice(std::format!("boot message {i}\n").as_bytes());
+    }
+    std::fs::write("/dev/null", b"").unwrap();
+    let (disk, _) = dump(&msg, "panic: deliberate", 4096);
+    std::fs::write(&path, &disk.image).unwrap();
+    std::fs::write(std::format!("{path}.msgbuf"), &msg).unwrap();
 }
