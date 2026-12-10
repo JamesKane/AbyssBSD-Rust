@@ -811,6 +811,20 @@ impl AddressSpace {
 
     /// A copy of every entry, in order (for process information:
     /// `kern.proc.vmmap`, `ki_size`).
+    /// Pages of the process's memory that are out on swap (`vmspace_swap_count`), or `None`
+    /// if the map is busy (the caller does not wait for it).
+    pub(crate) fn swapped(&self) -> Option<u64> {
+        let map = self.map.try_lock()?;
+        Some(
+            map.entries()
+                .filter_map(|e| {
+                    let pages = (e.end().get() - e.start().get()) / PAGE_SIZE;
+                    e.object().map(|o| o.swapped_pages(e.offset(), pages))
+                })
+                .sum(),
+        )
+    }
+
     pub(crate) fn entries(&self, s: &Sleepable) -> alloc::vec::Vec<Entry> {
         self.map.lock(s).entries().cloned().collect()
     }

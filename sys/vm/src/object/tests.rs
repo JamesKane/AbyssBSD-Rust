@@ -890,6 +890,24 @@ fn a_swapped_copy_hides_the_page_below() {
     shadow.access(pfn, &mut |p| assert_eq!(p.byte(5), 9));
 }
 
+/// What a process has on swap is counted through its shadows (the out-of-memory kill's size).
+#[test]
+fn swapped_pages_are_counted_through_the_chain() {
+    let mem = Memory::leak();
+    let _one = swap_space_for_test(mem);
+    let below = Object::process_anonymous(mem);
+    for i in 0..4 {
+        below.page_for_write(i).unwrap();
+    }
+    assert_eq!(swap_out(mem, &below), 4);
+    let shadow = Object::shadow(Arc::clone(&below), 0);
+    shadow.page_for_write(1).unwrap();
+    assert_eq!(shadow.swapped_pages(0, 4), 4);
+    assert_eq!(shadow.swapped_pages(2, 2), 2);
+    assert_eq!(shadow.swapped_pages(4, 4), 0);
+    assert_eq!(below.swapped_pages(0, 2), 2);
+}
+
 #[test]
 fn page_bytes_copy_by_address() {
     use crate::object::PageBytes;

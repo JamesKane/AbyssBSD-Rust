@@ -302,3 +302,6 @@ What this says to build, in order:
   the limit here is in pages too (stock check in `tests/user/overcommit.c`); `mmap` refused for lack of
   reservation is `EINVAL`, `fork` is `ENOMEM`. Open: partial unmaps, and shared memory, are not charged as FreeBSD's
   object charges are.
+- **Out-of-memory ranking (2026-12-10).** `oom_kill` adds the pages a process has on swap (`vmspace_swap_count`: each
+  entry's object chain, windowed by the entry) to its resident pages, under the map's `try_lock`. Unit test:
+  `swapped_pages_are_counted_through_the_chain`.

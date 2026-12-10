@@ -4329,6 +4329,30 @@ impl Object {
         self.inner.lock().pages.len()
     }
 
+    /// How many of pages `[first, first + pages)` are out on a swap device, in this object and
+    /// the ones below it that the window reaches (`vmspace_swap_count` for one entry): a page
+    /// the object above holds, in memory or on swap, hides the one below.
+    #[must_use]
+    pub fn swapped_pages(self: &Arc<Self>, first: PageIndex, pages: u64) -> u64 {
+        let mut count = 0;
+        let (mut object, mut first, mut end) = (Arc::clone(self), first, first.saturating_add(pages));
+        // A bounded walk: a chain is a few objects deep.
+        for _ in 0..64 {
+            let next = {
+                let i = object.inner.lock();
+                count += i.swapped.range(first..end).count() as u64;
+                i.backing.as_ref().map(|(b, off)| (Arc::clone(b), *off))
+            };
+            let Some((below, off)) = next else {
+                break;
+            };
+            first += off;
+            end += off;
+            object = below;
+        }
+        count
+    }
+
     /// The object this one shadows, and the page offset into it.
     #[must_use]
     pub fn backing(&self) -> Option<(Arc<Self>, PageIndex)> {

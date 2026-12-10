@@ -503,9 +503,9 @@ fn swap_has_room() -> bool {
     crate::swap::has_room()
 }
 
-/// Kills the process using the most memory (`vm_pageout_oom`): resident
-/// pages and, as it has no way to count what it has on swap, only those. Not
-/// init, not a zombie, not a process with nothing mapped.
+/// Kills the process using the most memory (`vm_pageout_oom`): the pages it has on swap and the
+/// ones resident. Not init, not a zombie, not a process with nothing mapped. A process whose map
+/// is busy is counted by its resident pages alone, as FreeBSD skips one it cannot lock.
 fn oom_kill() {
     use abi::signal::{SIGKILL, Siginfo, code::SI_KERNEL};
     let range = addr::VirtAddr::new(0)..addr::VirtAddr::new(1 << 47);
@@ -515,6 +515,7 @@ fn oom_kill() {
             continue;
         }
         let pages = p.space().resident(range.clone());
+        let pages = pages + p.space().swapped().unwrap_or(0);
         if pages > 0 && worst.as_ref().is_none_or(|(w, _)| pages > *w) {
             worst = Some((pages, p));
         }
@@ -534,7 +535,7 @@ fn oom_kill() {
     LAST_PID.store(p.pid(), Ordering::Relaxed);
     LAST_AT.store(now, Ordering::Relaxed);
     kprintln!(
-        "pid {} ({}), jid 0, uid {}: out of swap space; killed ({} pages resident)",
+        "pid {} ({}), jid 0, uid {}: out of swap space; killed ({} pages)",
         p.pid(),
         p.with_comm(|c| alloc::string::String::from_utf8_lossy(c).into_owned()),
         p.cred().ruid,
