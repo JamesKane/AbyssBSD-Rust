@@ -51,6 +51,7 @@
 
 extern crate alloc;
 
+mod dump;
 pub mod fault;
 mod pass;
 mod status;
@@ -64,7 +65,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering, fence};
 
 use abi::errno::Errno;
 use abi::sysctl::{ctlflag, ctltype};
@@ -572,8 +573,15 @@ impl Knobs {
 pub struct Controller {
     regs: Regs,
     tag: DmaTag,
+    /// For queue rings and the dump queue's memory (no boundary).
+    rings_tag: DmaTag,
     unit: u32,
     queues: Vec<Mutex<IoQueue>>,
+    /// The queue pair the controller granted beyond the I/O queues, kept for dumps (docs/DUMP.md
+    /// §5): its ID, 0 if there is none.
+    spare: AtomicU16,
+    /// The dump queue, once a dump device has been configured on this controller.
+    dump: SpinLock<Option<Arc<dump::DumpQueue>>>,
     /// The counters and settings the sysctls show (shared with them
     /// apart from the registers, which go with the instance).
     knobs: Arc<Knobs>,
@@ -952,7 +960,10 @@ impl Controller {
         admin
             .run(regs, s, &id, t)
             .map_err(|_| "nvme_identify_controller failed!")?;
-        let n = self.queues.len() as u32;
+        let io = self.queues.len() as u32;
+        // The spare pair is asked for again, if there was one.
+        let spare = u32::from(self.spare.load(Ordering::Acquire) != 0);
+        let n = io + spare;
         let dw0 = admin
             .run(
                 regs,
@@ -966,8 +977,18 @@ impl Controller {
                 t,
             )
             .map_err(|_| "nvme_ctrlr_set_num_qpairs failed!")?;
-        if (dw0 & 0xffff).min(dw0 >> 16) + 1 < n {
+        let granted = (dw0 & 0xffff).min(dw0 >> 16) + 1;
+        if granted < io {
             return Err("number of I/O queues changed across the reset");
+        }
+        if granted < n {
+            self.log(format_args!(
+                "the spare queue pair for dumps was not granted again"
+            ));
+            self.spare.store(0, Ordering::Release);
+            if let Some(q) = self.dump.lock().take() {
+                drop(q);
+            }
         }
         for (i, m) in self.queues.iter().enumerate() {
             let (qid, cq, sq, entries) = {
@@ -989,6 +1010,7 @@ impl Controller {
                 .run(regs, s, &create_sq, t)
                 .map_err(|_| "nvme_create_io_sq failed!")?;
         }
+        self.restart_dump(s, admin);
         regs.unmask_unheld();
         Ok(())
     }
@@ -996,6 +1018,7 @@ impl Controller {
     /// Disables every I/O queue for a reset (`nvme_io_qpair_disable`):
     /// interrupts are ignored, new requests wait, and nothing times out.
     fn disable_queues(&self, s: &Sleepable) {
+        self.disable_dump();
         for (q, m) in self.queues.iter().enumerate() {
             let mut io = m.lock(s);
             io.recovery = Recovery::Waiting;
@@ -1205,6 +1228,11 @@ impl DiskQueues for NsQueues {
     /// commands as I/O commands.
     fn ioctl(&self, s: &Sleepable, req: u32, arg: &mut [u8]) -> Option<Result<(), Errno>> {
         Some(user::nda_ioctl(&self.ctrl, self.nsid, s, req, arg))
+    }
+
+    /// The spare queue pair, if the controller granted one (docs/DUMP.md §5).
+    fn dump_target(&self, s: &Sleepable) -> Option<Box<dyn storage::dump::DumpTarget>> {
+        dump::target(&self.ctrl, s, self.nsid, self.shift)
     }
 
     fn submit(&self, s: &Sleepable, q: usize, bios: &mut Vec<Bio>) {
@@ -1779,6 +1807,9 @@ impl Driver for Nvme {
         // and the MSI-X vectors allow (vector 0 is shared with admin).
         let cpus = sched::online_cpus().max(1);
         let want = u16::try_from(cpus).unwrap_or(u16::MAX);
+        // One pair more is asked for, for a dump (docs/DUMP.md §5): the I/O queues below are
+        // what they would be without it, since `granted.min(cpus)` is the same either way.
+        let ask = want.saturating_add(1);
         let granted = admin
             .run(
                 &regs,
@@ -1786,7 +1817,7 @@ impl Driver for Nvme {
                 &Command {
                     opcode: ADMIN_SET_FEATURES,
                     cdw10: FEATURE_QUEUES,
-                    cdw11: u32::from(want - 1) << 16 | u32::from(want - 1),
+                    cdw11: u32::from(ask - 1) << 16 | u32::from(ask - 1),
                     ..Command::default()
                 },
                 admin_ms,
@@ -1802,6 +1833,22 @@ impl Driver for Nvme {
             lines.push(cx.irq(0).map_err(|e| failed(&regs, e.into()))?);
         }
         let nqueues = granted.min(cpus).min(lines.len()).max(1);
+        let spare = if granted > nqueues {
+            (nqueues + 1) as u16
+        } else {
+            0
+        };
+        bus::manager().log(format_args!(
+            "nvme{}: {nqueues} I/O queue pairs ({granted} granted of {ask} asked for, {} MSI-X \
+             vectors), {}",
+            cx.unit(),
+            msix,
+            if spare == 0 {
+                "no spare pair for dumps"
+            } else {
+                "a spare pair for dumps"
+            }
+        ));
         let entries = IO_ENTRIES.min(mqes.saturating_add(1));
         let mut queues = Vec::new();
         let mut stats = Vec::new();
@@ -1905,8 +1952,11 @@ impl Driver for Nvme {
             ctrl: Arc::new(Controller {
                 regs,
                 tag,
+                rings_tag,
                 unit,
                 queues,
+                spare: AtomicU16::new(spare),
+                dump: SpinLock::new(None),
                 knobs: Arc::new(Knobs {
                     stats,
                     timeout_period: AtomicU32::new(io_period),

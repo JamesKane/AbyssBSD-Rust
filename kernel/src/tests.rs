@@ -5450,6 +5450,96 @@ ktest! {
     }
 }
 
+/// Writes a textdump to the configured dump device and reads it back from `nda`; the stream's
+/// length.
+fn write_and_check_test_dump(s: &sched::Sleepable, nda: &alloc::sync::Arc<storage::Disk>) -> u64 {
+    struct Lines(&'static [u8]);
+    impl textdump::Source for Lines {
+        fn read(&mut self, out: &mut [u8]) -> usize {
+            let n = self.0.len().min(out.len());
+            out[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            n
+        }
+    }
+    let mut text = Lines(b"nvme0: dump test line one\npanic: deliberate\n");
+    let sum = storage::dump::try_with(|d| {
+        d.write(textdump::Dump {
+            media_size: 0,
+            header: textdump::Header {
+                architecture: textdump::ARCH_AARCH64,
+                length: 0,
+                time: 1,
+                hostname: "test",
+                version: "AbyssBSD test",
+                panic: "deliberate",
+            },
+            messages: &mut text,
+        })
+    })
+    .expect("dump lock free")
+    .expect("dump written");
+    assert_eq!(sum.message_bytes, 44);
+    let end = nda.bytes();
+    let last = nda.read(s, end - 512, 512).unwrap();
+    let tail = textdump::parse_header(&last).expect("a header at the end");
+    assert_eq!(tail.kind, textdump::Kind::Text);
+    assert_eq!(tail.length, sum.length);
+    assert_eq!(tail.panic_string(), "deliberate");
+    let first = nda.read(s, end - 1024 - sum.length, 512).unwrap();
+    assert_eq!(
+        textdump::parse_header(&first).expect("first header").length,
+        sum.length
+    );
+    // The stream starts under the last header with msgbuf.txt's, sized after the fact.
+    let file = nda.read(s, end - 1024, 512).unwrap();
+    assert_eq!(
+        textdump::parse_ustar(file[..].try_into().unwrap()),
+        Some(("msgbuf.txt", 44))
+    );
+    let data = nda.read(s, end - 1536, 512).unwrap();
+    assert!(data.starts_with(b"nvme0: dump test line one\npanic: deliberate\n"));
+    sum.length
+}
+
+ktest! {
+    /// A textdump written through the dump queue (docs/DUMP.md §5) reads back from the disk as a
+    /// dump FreeBSD's `savecore` accepts: the last header, then the stream.
+    fn nvme_dump_queue_writes_a_textdump() {
+        let s = cx();
+        let nda = storage::find("nda0").expect("nda0");
+        storage::dump::configure(&s, &nda).expect("a spare queue pair on nvme0");
+        assert_eq!(storage::dump::device_name(), "nda0");
+        // A configured disk cannot be mounted.
+        assert!(nda.claim_for_mount().is_none());
+        write_and_check_test_dump(&s, &nda);
+        // The configuration goes, and the claim with it.
+        storage::dump::remove(None);
+        assert_eq!(storage::dump::device_name(), "");
+        assert!(nda.claim_for_mount().is_some());
+    }
+}
+
+ktest! {
+    /// A controller reset deletes the dump queue; it is made again, and a dump after the reset
+    /// still reads back.
+    fn nvme_dump_queue_survives_a_reset() {
+        let s = cx();
+        let nda = storage::find("nda0").expect("nda0");
+        storage::dump::configure(&s, &nda).expect("a spare queue pair on nvme0");
+        write_and_check_test_dump(&s, &nda);
+        {
+            let _faults = Nvme0Faults::new();
+            nvme::fault::lose_completions(1);
+            nvme0_round_trip(&s, 3 << 20, 0x5a);
+        }
+        // Scribble over the old dump, so that what reads back is the new one.
+        nda.write(&s, nda.bytes() - 4096, &[0u8; 4096]).unwrap();
+        write_and_check_test_dump(&s, &nda);
+        storage::dump::remove(None);
+    }
+}
+
 /// `dev.nvme.0.<name>`, a 64-bit counter (or a 32-bit `u_int`).
 fn nvme0_counter(s: &sched::Sleepable, name: &str) -> i64 {
     crate::sysctl::read(s, |t| {

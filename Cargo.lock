@@ -887,6 +887,7 @@ dependencies = [
  "sync",
  "sysctl",
  "tcp",
+ "textdump",
  "tty",
  "uart",
  "uart-16550",
