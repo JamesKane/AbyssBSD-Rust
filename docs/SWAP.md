@@ -294,3 +294,11 @@ What this says to build, in order:
   (parallel tests share the global swap registries); the data-sized copies in `Disk::write_parts` and `start_read_parts` could use lent pages
   (FreeBSD does I/O on the pages); one wait primitive for every sleepable page allocation (the table in §6,
   row 1, is still the plan: per-caller counters remain).
+- **Reservations (2026-12-10).** `vm.overcommit`, `vm.swap_reserved` and per-user `RLIMIT_SWAP`:
+  `VmMap` charges each private writable (by maximum rights) entry to the mapping thread's real user
+  through `vm::map::Account`, at `insert`, `insert_stack`, stack growth and `fork` (reserved before
+  anything changes, so a refusal leaves the parent as it was); `Entry::release` gives it back at unmap and
+  exit. FreeBSD 15.1 keeps `ui_vmsize` in pages and compares it with the limit in bytes-as-given, so
+  the limit here is in pages too (stock check in `tests/user/overcommit.c`); `mmap` refused for lack of
+  reservation is `EINVAL`, `fork` is `ENOMEM`. Open: partial unmaps, and shared memory, are not charged as FreeBSD's
+  object charges are.

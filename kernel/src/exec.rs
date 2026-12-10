@@ -187,7 +187,7 @@ fn place(s: &Sleepable, space: &AddressSpace, from: u64, len: u64) -> Result<u64
 
 fn space_error(e: SpaceError) -> Errno {
     match e {
-        SpaceError::OutOfMemory => Errno::ENOMEM,
+        SpaceError::OutOfMemory | SpaceError::Map(vm::map::MapError::NoReserve) => Errno::ENOMEM,
         SpaceError::Map(_) => Errno::ENOEXEC,
         SpaceError::Io => Errno::EIO,
     }

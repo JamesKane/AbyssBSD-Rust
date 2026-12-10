@@ -174,7 +174,7 @@ impl Proc {
     }
 
     fn fork(&mut self) -> Self {
-        let forked = self.map.fork();
+        let forked = self.map.fork().unwrap();
         for r in forked.write_protect {
             for (_, (_, prot)) in self.ptes.range_mut(page_of(r.start)..page_of(r.end)) {
                 *prot = prot.without(Prot::WRITE);
@@ -270,13 +270,13 @@ fn a_fork_protects_only_entries_written_since_the_last() {
     let mut parent = Proc::new(pages);
     parent.mmap(0, 4);
     parent.write(0, 1).unwrap();
-    assert_eq!(parent.map.fork().write_protect, [range(0, 4)]);
+    assert_eq!(parent.map.fork().unwrap().write_protect, [range(0, 4)]);
     // Still copy-on-write: no mapping of it can write.
-    assert_eq!(parent.map.fork().write_protect, []);
+    assert_eq!(parent.map.fork().unwrap().write_protect, []);
     // The test took the map's forks itself: its mappings go by hand.
     parent.ptes.clear();
     parent.write(0, 2).unwrap();
-    assert_eq!(parent.map.fork().write_protect, [range(0, 4)]);
+    assert_eq!(parent.map.fork().unwrap().write_protect, [range(0, 4)]);
 }
 
 #[test]
@@ -1705,7 +1705,7 @@ fn pages_are_cleanable_once_their_writable_mappings_go() {
     object.mark_mapped_writable(1);
     // A forked child shares the mapping.
     a.set_inherit(range(0, 4), Inherit::Share).unwrap();
-    let mut child = a.fork().child;
+    let mut child = a.fork().unwrap().child;
     // Part of the parent's goes, then all of it: the child's still writes.
     a.remove(range(2, 2)).unwrap();
     object.sync(0, 4).unwrap();
@@ -1874,4 +1874,84 @@ fn nothing_is_put_past_the_end() {
     assert!(object.get_or_insert(1, None).is_some());
     assert!(object.get_or_insert(2, None).is_none());
     assert_eq!(pages.live(), 1);
+}
+
+/// A user's reservation: pages held, and a ceiling.
+struct Budget {
+    held: std::sync::atomic::AtomicU64,
+    limit: u64,
+}
+
+impl Account for Budget {
+    fn reserve(&self, pages: u64) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.held.fetch_add(pages, SeqCst) + pages > self.limit {
+            self.held.fetch_sub(pages, SeqCst);
+            return false;
+        }
+        true
+    }
+
+    fn release(&self, pages: u64) {
+        self.held
+            .fetch_sub(pages, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+struct Who(Arc<Budget>);
+
+impl Charger for Who {
+    fn current(&self) -> Option<Arc<dyn Account>> {
+        Some(Arc::clone(&self.0) as Arc<dyn Account>)
+    }
+}
+
+fn held(b: &Budget) -> u64 {
+    b.held.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn swap_is_reserved_for_private_writable_memory_and_given_back() {
+    let budget = Arc::new(Budget {
+        held: 0.into(),
+        limit: 100,
+    });
+    let who: &'static Who = Box::leak(Box::new(Who(Arc::clone(&budget))));
+    let mut map = VmMap::new(
+        VirtAddr::new(0x10000)..VirtAddr::new(0x1000_0000),
+        Pages::new(),
+    );
+    map.set_charger(who);
+    let at = |p: u64| VirtAddr::new(0x10000 + p * PAGE_SIZE);
+    // Memory that can never be written costs nothing; memory that can, costs its pages even
+    // while it is read-only.
+    map.insert(Entry::anonymous(at(0)..at(10), Prot::READ, Prot::READ))
+        .unwrap();
+    assert_eq!(held(&budget), 0);
+    map.insert(Entry::anonymous(at(10)..at(30), Prot::READ, Prot::ALL))
+        .unwrap();
+    assert_eq!(held(&budget), 20);
+    // Changing the rights within the maximum changes nothing.
+    map.protect(at(10)..at(20), Prot::RW, None).unwrap();
+    assert_eq!(held(&budget), 20);
+    assert_eq!(
+        map.insert(Entry::anonymous(at(40)..at(140), Prot::RW, Prot::ALL)),
+        Err(MapError::NoReserve)
+    );
+    assert_eq!(held(&budget), 20);
+    // Taking part of an entry back gives back that part.
+    map.remove(at(10)..at(20)).unwrap();
+    assert_eq!(held(&budget), 10);
+    // A fork reserves the child's copy, or fails whole.
+    let forked = map.fork().unwrap();
+    assert_eq!(held(&budget), 20);
+    drop(forked);
+    assert_eq!(held(&budget), 10);
+    map.insert(Entry::anonymous(at(50)..at(120), Prot::RW, Prot::ALL))
+        .unwrap();
+    assert_eq!(held(&budget), 80);
+    assert!(map.fork().is_err());
+    assert_eq!(held(&budget), 80);
+    drop(map);
+    assert_eq!(held(&budget), 0);
 }

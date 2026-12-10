@@ -117,6 +117,21 @@ pub enum Role {
 /// `vm_object_deallocate_vnode`).
 pub type Keep = Arc<dyn core::any::Any + Send + Sync>;
 
+/// What a mapping's swap reservation is charged to (`swap_reserve_by_cred`): the user who
+/// mapped it, and the system as a whole. `reserve` may refuse; `release` gives back exactly
+/// what `reserve` took.
+pub trait Account: Send + Sync {
+    /// Reserves `pages` of swap, or says no (`vm.overcommit`, `RLIMIT_SWAP`).
+    fn reserve(&self, pages: u64) -> bool;
+    /// Gives back `pages` reserved.
+    fn release(&self, pages: u64);
+}
+
+/// Names the account of the thread that is mapping, if any.
+pub trait Charger: Sync {
+    fn current(&self) -> Option<Arc<dyn Account>>;
+}
+
 /// One mapped range.
 #[derive(Clone)]
 pub struct Entry {
@@ -141,6 +156,9 @@ pub struct Entry {
     cow: bool,
     /// Kept while mapped; every piece and every `fork`'s copy keeps it.
     keep: Option<Keep>,
+    /// Who paid for the swap its private writable memory may need (the pages of the entry),
+    /// and gets it back when the entry goes.
+    charge: Option<Arc<dyn Account>>,
 }
 
 impl Entry {
@@ -160,6 +178,7 @@ impl Entry {
             writecnt: false,
             cow: false,
             keep: None,
+            charge: None,
         }
     }
 
@@ -197,6 +216,7 @@ impl Entry {
             writecnt: false,
             cow: false,
             keep: None,
+            charge: None,
         }
     }
 
@@ -223,6 +243,7 @@ impl Entry {
             writecnt: false,
             cow: true,
             keep: None,
+            charge: None,
         }
     }
 
@@ -333,9 +354,21 @@ impl Entry {
         right
     }
 
+    /// Whether the entry's memory is private and may ever be written, so that it may need swap
+    /// (`vm_map_insert` charges by the maximum rights: a read-only anonymous mapping costs as
+    /// much as a writable one).
+    fn wants_charge(&self) -> bool {
+        matches!(self.role, Role::Normal | Role::Stack)
+            && self.max_prot.contains(Prot::WRITE)
+            && (self.object.is_none() || self.cow)
+    }
+
     /// Releases the pages of a removed entry that nothing else can reach.
     /// What it kept is returned, to let go of with the map unlocked.
     fn release(self) -> Option<Keep> {
+        if let Some(a) = &self.charge {
+            a.release(self.pages());
+        }
         if self.writecnt
             && let Some(object) = &self.object
         {
@@ -380,6 +413,8 @@ pub enum MapError {
     NotMapped,
     /// The rights asked exceed an entry's maximum.
     Protection,
+    /// Swap cannot be reserved for the memory (`vm.overcommit`, `RLIMIT_SWAP`).
+    NoReserve,
 }
 
 /// A process address space's map.
@@ -399,6 +434,8 @@ pub struct VmMap {
     /// once it is unlocked (FreeBSD's `vm_map_entry_deallocate` and
     /// `vm_map_process_deferred`).
     dead: Vec<Keep>,
+    /// Where swap reservations are charged.
+    charger: Option<&'static dyn Charger>,
 }
 
 /// The process's main stack (FreeBSD's `vm_maxsaddr`, `vm_stacktop`, and
@@ -437,7 +474,28 @@ impl VmMap {
             stack_limit: u64::MAX,
             stamp: 0,
             dead: Vec::new(),
+            charger: None,
         }
+    }
+
+    /// Charges the swap that private writable memory may need to `charger`'s account.
+    pub const fn set_charger(&mut self, charger: &'static dyn Charger) {
+        self.charger = Some(charger);
+    }
+
+    /// Reserves swap for `e` if it needs it and has none yet.
+    fn charge(&self, e: &mut Entry) -> Result<(), MapError> {
+        if e.charge.is_some() || !e.wants_charge() {
+            return Ok(());
+        }
+        let Some(a) = self.charger.and_then(Charger::current) else {
+            return Ok(());
+        };
+        if !a.reserve(e.pages()) {
+            return Err(MapError::NoReserve);
+        }
+        e.charge = Some(a);
+        Ok(())
     }
 
     /// How many times the entries have changed (`vm_map`'s `timestamp`,
@@ -510,13 +568,14 @@ impl VmMap {
     }
 
     /// Adds `entry`, which must not overlap any other.
-    pub fn insert(&mut self, entry: Entry) -> Result<(), MapError> {
+    pub fn insert(&mut self, mut entry: Entry) -> Result<(), MapError> {
         self.stamp = self.stamp.wrapping_add(1);
         let range = entry.range();
         self.check(&range)?;
         if self.overlaps(&range) {
             return Err(MapError::Overlap);
         }
+        self.charge(&mut entry)?;
         if entry.writecnt
             && let Some(object) = &entry.object
         {
@@ -765,10 +824,12 @@ impl VmMap {
             return Err(MapError::Overlap);
         }
         let bottom = VirtAddr::new(range.end.get() - SGROWSIZ.min(len - guard));
-        self.entries.insert(Entry {
+        let mut stack = Entry {
             role: Role::Stack,
             ..Entry::anonymous(bottom..range.end, prot, max_prot)
-        });
+        };
+        self.charge(&mut stack)?;
+        self.entries.insert(stack);
         if bottom > range.start {
             self.entries.insert(Entry {
                 role: Role::StackGap {
@@ -845,15 +906,17 @@ impl VmMap {
             amount = amount.min(r & !(PAGE_SIZE - 1));
         }
         let grow_start = VirtAddr::new(gap_end.get() - amount);
+        let mut grown = Entry {
+            role: Role::Stack,
+            ..Entry::anonymous(grow_start..gap_end, prot, max_prot)
+        };
+        self.charge(&mut grown)?;
         if grow_start == gap_start {
             let _ = self.entries.take_exact(gap_start.get(), gap_end.get());
         } else if let Some(g) = self.entry_mut(gap_start) {
             g.end = grow_start;
         }
-        self.entries.insert(Entry {
-            role: Role::Stack,
-            ..Entry::anonymous(grow_start..gap_end, prot, max_prot)
-        });
+        self.entries.insert(grown);
         if let (Some(st), Some(_)) = (&mut self.stack, room) {
             st.size += amount;
         }
@@ -877,8 +940,32 @@ impl VmMap {
     }
 
     /// The child's map for `fork`, by each entry's inheritance.
-    pub fn fork(&mut self) -> Forked {
+    ///
+    /// # Errors
+    ///
+    /// `NoReserve` if swap cannot be reserved for the child's private writable memory.
+    pub fn fork(&mut self) -> Result<Forked, MapError> {
         let mut child = Self::new(self.bounds.clone(), self.pages);
+        child.charger = self.charger;
+        // Reserve the child's swap before anything changes, so that a refusal leaves the parent
+        // as it was (`vmspace_fork` fails the same way).
+        let mut taken: Vec<(Arc<dyn Account>, u64)> = Vec::new();
+        for e in self.entries.iter() {
+            let copied = match e.inherit {
+                Inherit::Zero => true,
+                Inherit::Copy => !e.object.as_ref().is_some_and(|o| o.is_device()),
+                _ => false,
+            };
+            if let (true, Some(a)) = (copied, &e.charge) {
+                if !a.reserve(e.pages()) {
+                    for (a, n) in taken {
+                        a.release(n);
+                    }
+                    return Err(MapError::NoReserve);
+                }
+                taken.push((Arc::clone(a), e.pages()));
+            }
+        }
         child.stack.clone_from(&self.stack);
         child.stack_limit = self.stack_limit;
         let mut write_protect = Vec::new();
@@ -919,7 +1006,10 @@ impl VmMap {
                         e.needs_copy = false;
                     }
                     object.set_shared();
-                    let shared = e.clone();
+                    let shared = Entry {
+                        charge: None,
+                        ..e.clone()
+                    };
                     if let (true, Some(object)) = (shared.writecnt, &shared.object) {
                         object.add_writemappings(shared.pages() * PAGE_SIZE);
                     }
@@ -930,6 +1020,7 @@ impl VmMap {
                 Inherit::Copy if e.object.as_ref().is_some_and(|o| o.is_device()) => {
                     child.entries.insert(Entry {
                         writecnt: false,
+                        charge: None,
                         ..e.clone()
                     });
                 }
@@ -955,10 +1046,10 @@ impl VmMap {
                 }
             }
         }
-        Forked {
+        Ok(Forked {
             child,
             write_protect,
-        }
+        })
     }
 }
 

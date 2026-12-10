@@ -140,6 +140,8 @@ pub mod vm {
     pub const V_FREE_RESERVED: i32 = 5;
     pub const V_INACTIVE_TARGET: i32 = 6;
     pub const V_PAGEOUT_FREE_MIN: i32 = 9;
+    /// `vm.overcommit` (int).
+    pub const OVERCOMMIT: i32 = 12;
 }
 
 /// `hw.*` fixed numbers.
@@ -293,6 +295,7 @@ pub const CONSTANTS: &[ConstValue] = &[
     v("VM_V_FREE_RESERVED", vm::V_FREE_RESERVED),
     v("VM_V_INACTIVE_TARGET", vm::V_INACTIVE_TARGET),
     v("VM_V_PAGEOUT_FREE_MIN", vm::V_PAGEOUT_FREE_MIN),
+    v("VM_OVERCOMMIT", vm::OVERCOMMIT),
     c("HW_MACHINE", hw::MACHINE as i64),
     c("HW_MODEL", hw::MODEL as i64),
     c("HW_NCPU", hw::NCPU as i64),

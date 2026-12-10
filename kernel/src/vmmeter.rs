@@ -41,7 +41,7 @@ unsafe impl Plain for Vmtotal {}
 unsafe impl Plain for Clockinfo {}
 
 /// Pages in all, free, and held by memory objects.
-fn pages() -> (u64, u64, u64) {
+pub(crate) fn pages() -> (u64, u64, u64) {
     let st = crate::mm::phys_stats();
     let held = u64::try_from(crate::mm::space::OBJECT_PAGES.sum(Ordering::Relaxed)).unwrap_or(0);
     (
@@ -51,7 +51,7 @@ fn pages() -> (u64, u64, u64) {
     )
 }
 
-fn wired() -> u64 {
+pub(crate) fn wired() -> u64 {
     let (all, free, active) = pages();
     all.saturating_sub(free).saturating_sub(active)
 }
@@ -393,7 +393,9 @@ pub(crate) fn init(s: &Sleepable) {
             Number::Auto,
             "swap_reserved",
             "Amount of swap storage needed to back all allocated anonymous memory.",
-            Value::U64(Box::new(|| 0)),
+            Value::U64(Box::new(|| {
+                crate::uidinfo::SWAP_RESERVED.load(Ordering::Relaxed) * 4096
+            })),
         );
         add(
             v,
@@ -677,5 +679,20 @@ pub(crate) fn init(s: &Sleepable) {
             Arc::new(devname),
         )
         .expect("kern.devname");
+        t.add_writable(
+            v,
+            Number::Fixed(vmn::OVERCOMMIT),
+            "overcommit",
+            "Configure virtual memory overcommit behavior. See tuning(7) for details.",
+            0,
+            Value::Int(Box::new(|| {
+                crate::uidinfo::OVERCOMMIT.load(Ordering::Relaxed)
+            })),
+            sysctl::int_writer(|n| {
+                crate::uidinfo::OVERCOMMIT.store(n, Ordering::Relaxed);
+                Ok(())
+            }),
+        )
+        .expect("vm.overcommit");
     });
 }

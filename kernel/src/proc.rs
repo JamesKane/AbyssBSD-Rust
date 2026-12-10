@@ -719,6 +719,8 @@ pub(crate) struct Process {
     layout: SharedLayout,
     pub(crate) signals: SpinLock<Signals>,
     pub(crate) limits: PreemptLock<[Rlimit; rlimit::NLIMITS]>,
+    /// The real user's swap reservations, as of the last time it was asked (`cr_ruidinfo`).
+    vmacct: SpinLock<Option<Arc<crate::uidinfo::UserVm>>>,
     /// Each of `limits`' soft limits, stored with it locked, for the
     /// paths that test one on every call (FreeBSD's `lim_cur` reads the
     /// thread's own `td_limit` without a lock).
@@ -1085,6 +1087,7 @@ impl Process {
                 signals: SpinLock::new(signals),
                 limit_cur: core::array::from_fn(|i| AtomicU64::new(limits[i].rlim_cur)),
                 limits: PreemptLock::new(limits),
+                vmacct: SpinLock::new(None),
                 exterr: AtomicU64::new(parent.map_or(0, |p| p.exterr.load(Ordering::Relaxed))),
                 pgid: AtomicI32::new(parent.map_or(pid, |p| p.pgid())),
                 sid: AtomicI32::new(parent.map_or(pid, |p| p.sid())),
@@ -1183,6 +1186,20 @@ impl Process {
     }
 
     /// Its credential. The running thread's own is [`crate::fs::cred`].
+    /// The account its mappings' swap is charged to: the real user's.
+    pub(crate) fn vm_account(&self) -> Arc<crate::uidinfo::UserVm> {
+        let ruid = self.cred.lock().ruid;
+        let mut a = self.vmacct.lock();
+        match &*a {
+            Some(u) if u.ruid() == ruid => Arc::clone(u),
+            _ => {
+                let u = crate::uidinfo::user_vm(ruid);
+                *a = Some(Arc::clone(&u));
+                u
+            }
+        }
+    }
+
     pub(crate) fn cred(&self) -> Arc<Ucred> {
         Arc::clone(&self.cred.lock())
     }

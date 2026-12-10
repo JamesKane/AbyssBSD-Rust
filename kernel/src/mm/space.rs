@@ -867,10 +867,9 @@ impl AddressSpace {
 
     /// An empty address space.
     pub(crate) fn new() -> Result<Arc<Self>, SpaceError> {
-        Self::with_map(VmMap::new(
-            VirtAddr::new(USER_START)..VirtAddr::new(USER_END),
-            &PAGES,
-        ))
+        let mut map = VmMap::new(VirtAddr::new(USER_START)..VirtAddr::new(USER_END), &PAGES);
+        map.set_charger(&crate::uidinfo::CHARGER);
+        Self::with_map(map)
     }
 
     fn with_map(map: VmMap) -> Result<Arc<Self>, SpaceError> {
@@ -1473,7 +1472,7 @@ impl AddressSpace {
     /// The child's address space for `fork`.
     pub(crate) fn fork(&self, s: &Sleepable) -> Result<Arc<Self>, SpaceError> {
         let mut map = self.map.lock(s);
-        let forked = map.fork();
+        let forked = map.fork()?;
         // The pages that lose write: usually the few the parent wrote since
         // the last fork, which are flushed one by one; past a batch, the
         // whole space.
