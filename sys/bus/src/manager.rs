@@ -280,6 +280,9 @@ pub struct Manager {
     disabled_hint: fn(&str, u32) -> bool,
     drivers: &'static [DriverDecl],
     topo: SxLock<Topology>,
+    /// The device a kernel dump needs to the end: shut down after every other
+    /// (docs/DUMP.md §6).
+    shutdown_last: SpinLock<Option<DeviceId>>,
     /// Nodes waiting for a worker.
     jobs: SpinLock<VecDeque<Job>>,
     jobs_q: WaitQueue,
@@ -423,6 +426,7 @@ pub fn init(
             platform,
             drivers,
             topo: SxLock::new(&TOPOLOGY, topo),
+            shutdown_last: SpinLock::new(None),
             jobs: SpinLock::new(VecDeque::new()),
             jobs_q: WaitQueue::new(),
             busy: AtomicUsize::new(0),
@@ -2185,6 +2189,21 @@ impl Manager {
         self.shutdown_under(self.root(), s);
     }
 
+    /// Keeps `dev`, and the devices it depends on, to the end of every shutdown (a kernel dump's
+    /// disk controller, so that a panic while the others stop can still be dumped); `None`
+    /// puts the order back.
+    pub fn set_shutdown_last(&self, dev: Option<DeviceId>) {
+        *self.shutdown_last.lock() = dev;
+    }
+
+    /// Clears the device kept for last if it is `dev`.
+    pub fn clear_shutdown_last(&self, dev: DeviceId) {
+        let mut g = self.shutdown_last.lock();
+        if *g == Some(dev) {
+            *g = None;
+        }
+    }
+
     /// [`Manager::shutdown`] for `top`'s subtree only.
     pub fn shutdown_under(&self, top: DeviceId, s: &Sleepable) {
         // A device halfway through its attach is not in the order below
@@ -2202,18 +2221,24 @@ impl Manager {
             }
             let mut g = t.graph.clone();
             let _ = g.break_cycles();
-            g.shutdown_order()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|&i| i != 0 && t.attached(i) && under.get(i as usize) == Some(&true))
-                // Adopted devices are the kernel's: they outlive the drivers.
-                .filter(|&i| {
-                    t.nodes[i as usize]
-                        .as_ref()
-                        .is_some_and(|n| n.adopted.is_none())
-                })
-                .filter_map(|i| t.id(i))
-                .collect()
+            let last = (*self.shutdown_last.lock())
+                .filter(|d| t.id(d.index) == Some(*d))
+                .map(|d| d.index);
+            match last {
+                Some(l) if g.nodes().any(|n| n == l) => g.shutdown_order_last(l),
+                _ => g.shutdown_order(),
+            }
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&i| i != 0 && t.attached(i) && under.get(i as usize) == Some(&true))
+            // Adopted devices are the kernel's: they outlive the drivers.
+            .filter(|&i| {
+                t.nodes[i as usize]
+                    .as_ref()
+                    .is_some_and(|n| n.adopted.is_none())
+            })
+            .filter_map(|i| t.id(i))
+            .collect()
         };
         for id in order {
             let _ = self.detach(id, DetachReason::Shutdown, s);

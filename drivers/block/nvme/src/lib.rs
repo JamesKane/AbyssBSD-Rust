@@ -576,6 +576,8 @@ pub struct Controller {
     /// For queue rings and the dump queue's memory (no boundary).
     rings_tag: DmaTag,
     unit: u32,
+    /// Its place in the device tree.
+    node: bus::DeviceId,
     queues: Vec<Mutex<IoQueue>>,
     /// The queue pair the controller granted beyond the I/O queues, kept for dumps (docs/DUMP.md
     /// §5): its ID, 0 if there is none.
@@ -1954,6 +1956,7 @@ impl Driver for Nvme {
                 tag,
                 rings_tag,
                 unit,
+                node: cx.node(),
                 queues,
                 spare: AtomicU16::new(spare),
                 dump: SpinLock::new(None),

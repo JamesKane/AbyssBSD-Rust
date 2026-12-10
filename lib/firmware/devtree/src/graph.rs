@@ -303,6 +303,26 @@ impl<N: Copy + Ord> Graph<N> {
         })
     }
 
+    /// [`Graph::shutdown_order`] with `last` and everything it depends on (its suppliers, and
+    /// theirs) at the end, each group in its own shutdown order. Moving a node and all its
+    /// suppliers later breaks no edge: a consumer of a moved node is either moved too, or stays
+    /// before it. A kernel dump's controller goes last so that a panic during shutdown can
+    /// still be dumped (docs/DUMP.md §6).
+    pub fn shutdown_order_last(&self, last: N) -> Result<Vec<N>, Cycle<N>> {
+        let mut keep = BTreeSet::new();
+        let mut stack = alloc::vec![last];
+        while let Some(n) = stack.pop() {
+            if keep.insert(n) {
+                stack.extend(self.suppliers(n).map(|e| e.supplier));
+            }
+        }
+        let (late, early): (Vec<N>, Vec<N>) = self
+            .shutdown_order()?
+            .into_iter()
+            .partition(|n| keep.contains(n));
+        Ok(early.into_iter().chain(late).collect())
+    }
+
     /// Finds one cycle, as its edges in order.
     fn find_cycle(&self) -> Option<Vec<Edge<N>>> {
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -446,6 +466,28 @@ mod tests {
         assert_eq!(g.topo_order().unwrap(), vec![0, 1, 2, 3, 4]);
         assert_eq!(g.shutdown_order().unwrap(), vec![4, 3, 2, 1, 0]);
         assert!(!g.add_edge_dup());
+    }
+
+    #[test]
+    fn a_node_and_its_suppliers_can_be_shut_down_last() {
+        let g = sample();
+        // touch(4) needs i2c(3), gpio(2), acpi(1), root(0): all of them, so nothing moves.
+        assert_eq!(g.shutdown_order_last(4).unwrap(), vec![4, 3, 2, 1, 0]);
+        // i2c(3) needs gpio(2), acpi(1), root(0); touch(4) is not its supplier: it goes first.
+        assert_eq!(g.shutdown_order_last(3).unwrap(), vec![4, 3, 2, 1, 0]);
+        // A leaf that nothing depends on, with only its parents as suppliers.
+        let mut g = Graph::new();
+        for (p, c) in [(0, 1), (1, 2), (1, 3), (1, 4)] {
+            g.add_edge(tree(p, c));
+        }
+        assert_eq!(g.shutdown_order().unwrap(), vec![4, 3, 2, 1, 0]);
+        assert_eq!(g.shutdown_order_last(3).unwrap(), vec![4, 2, 3, 1, 0]);
+        // Every edge still goes consumer before supplier.
+        let order = g.shutdown_order_last(3).unwrap();
+        let at = |n| order.iter().position(|&x| x == n).unwrap();
+        for e in g.edges() {
+            assert!(at(e.consumer) < at(e.supplier), "{e:?}");
+        }
     }
 
     impl Graph<u32> {

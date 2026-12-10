@@ -260,6 +260,10 @@ impl DumpTarget for Target {
     fn flush(&self) -> Result<(), DumpError> {
         self.run(IO_FLUSH, 0, 0, None)
     }
+
+    fn device(&self) -> Option<bus::DeviceId> {
+        Some(self.ctrl.node)
+    }
 }
 
 #[cfg(test)]

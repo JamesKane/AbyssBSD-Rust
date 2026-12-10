@@ -48,6 +48,11 @@ pub trait DumpTarget: Send + Sync {
     ///
     /// [`DumpError`] if it could not be.
     fn flush(&self) -> Result<(), DumpError>;
+    /// The device whose controller does the writing: it is shut down after all the others, with
+    /// what it depends on (docs/DUMP.md §6).
+    fn device(&self) -> Option<bus::DeviceId> {
+        None
+    }
 }
 
 /// The part of a disk a dump may write: fixed when the device is configured.
@@ -201,6 +206,7 @@ pub fn configure(s: &sched::Sleepable, disk: &Arc<Disk>) -> Result<(), Errno> {
     }
     let target = disk.dump_target(s).ok_or(Errno::ENODEV)?;
     let claim = disk.claim_for_mount().ok_or(Errno::EBUSY)?;
+    let node = target.device();
     let new = Dumper {
         disk: Arc::clone(disk),
         name: String::from(disk.name()),
@@ -211,7 +217,10 @@ pub fn configure(s: &sched::Sleepable, disk: &Arc<Disk>) -> Result<(), Errno> {
     };
     // The old one is dropped (releasing its claim) after the lock is.
     let old = DUMPER.lock().replace(new);
-    drop(old);
+    if let Some(old) = old {
+        release(old);
+    }
+    bus::manager().set_shutdown_last(node);
     bus::manager().log(format_args!("{}: kernel dumps go here", disk.name()));
     Ok(())
 }
@@ -226,7 +235,16 @@ pub fn remove(name: Option<&str>) {
             None
         }
     };
-    drop(old);
+    if let Some(old) = old {
+        release(old);
+    }
+}
+
+/// A dumper that is no more: its controller no longer has to be the last to stop.
+fn release(old: Dumper) {
+    if let Some(node) = old.target.device() {
+        bus::manager().clear_shutdown_last(node);
+    }
 }
 
 /// Drops the dump device if it is `disk`: the disk was withdrawn or its size changed.
@@ -244,6 +262,7 @@ pub(crate) fn forget(disk: &Arc<Disk>, why: &str) {
             "{}: no longer the dump device ({why})",
             d.name
         ));
+        release(d);
     }
 }
 
