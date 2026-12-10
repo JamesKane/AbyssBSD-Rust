@@ -139,6 +139,47 @@ pub unsafe fn set_tls(v: u64) {
     }
 }
 
+/// Loads `DR0` to `DR3`, `DR6` and `DR7` from `w` (in that order: `[dr0, dr1, dr2, dr3, dr6, dr7]`).
+///
+/// # Safety
+///
+/// Interrupts are masked, and `w` was validated: addresses of user space only and no reserved
+/// bits in `DR7`, since a bad value faults here or traps later.
+pub unsafe fn load_debug(w: &[u64; 6]) {
+    // SAFETY: the debug registers are for the kernel to set; `DR7` goes first so no breakpoint
+    // is armed while the addresses change.
+    unsafe {
+        asm!("mov dr7, {}", in(reg) 0u64, options(nomem, nostack));
+        asm!("mov dr0, {}", in(reg) w[0], options(nomem, nostack));
+        asm!("mov dr1, {}", in(reg) w[1], options(nomem, nostack));
+        asm!("mov dr2, {}", in(reg) w[2], options(nomem, nostack));
+        asm!("mov dr3, {}", in(reg) w[3], options(nomem, nostack));
+        asm!("mov dr6, {}", in(reg) w[4], options(nomem, nostack));
+        asm!("mov dr7, {}", in(reg) w[5], options(nomem, nostack));
+    }
+}
+
+/// Turns every breakpoint and watchpoint off and clears `DR6` (FreeBSD's `reset_dbregs`).
+///
+/// # Safety
+///
+/// Interrupts are masked.
+pub unsafe fn clear_debug() {
+    // SAFETY: as for `load_debug`.
+    unsafe { load_debug(&[0; 6]) }
+}
+
+/// Reads `DR6` and clears it: the processor sets its bits and never clears them.
+pub fn take_dr6() -> u64 {
+    let v: u64;
+    // SAFETY: reading and zeroing `DR6` loses nothing the caller does not take.
+    unsafe {
+        asm!("mov {}, dr6", out(reg) v, options(nomem, nostack));
+        asm!("mov dr6, {}", in(reg) 0u64, options(nomem, nostack));
+    }
+    v
+}
+
 /// The user GS base, which the kernel's `swapgs` keeps in
 /// `IA32_KERNEL_GS_BASE` while it runs.
 pub fn tls2() -> u64 {

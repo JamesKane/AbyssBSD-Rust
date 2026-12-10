@@ -385,6 +385,8 @@ pub struct PerCpu {
     /// The user thread registers as last saved or loaded here, so a switch
     /// writes only those that differ (kernel threads leave them be).
     user_tls: Cell<[u64; 2]>,
+    /// This CPU's hardware breakpoints and watchpoints are loaded with a user thread's state.
+    debug_loaded: Cell<bool>,
     /// CR0.TS as this CPU has it (`crate::fpu`), to write it only on a
     /// change.
     fpu_ts: Cell<bool>,
@@ -491,6 +493,7 @@ fn new_percpu(id: CpuId) -> &'static mut PerCpu {
         window_end: Cell::new(0),
         space: Cell::new(None),
         user_tls: Cell::new([0; 2]),
+        debug_loaded: Cell::new(false),
         fpu_ts: Cell::new(false),
     }))
 }
@@ -1472,6 +1475,22 @@ fn load_space(c: &PerCpu) {
         }
     }
     c.user_tls.set(tls);
+    // Its debugger's hardware breakpoints, or none: the previous thread's must not stay armed.
+    // SAFETY: only the thread itself writes its `debug` while it runs, or another thread while
+    // it is off CPU and held there; interrupts are masked.
+    match unsafe { (*t.debug.get()).as_deref() } {
+        Some(words) => {
+            // SAFETY: interrupts are masked; the state was validated when it was set.
+            unsafe { hal::user::load_debug(words) };
+            c.debug_loaded.set(true);
+        }
+        None if c.debug_loaded.get() => {
+            // SAFETY: interrupts are masked.
+            unsafe { hal::user::clear_debug() };
+            c.debug_loaded.set(false);
+        }
+        None => {}
+    }
     let loaded = c.space.take();
     if loaded.as_ref().is_some_and(|l| Arc::ptr_eq(l, want)) {
         c.space.set(loaded);
@@ -1485,6 +1504,45 @@ fn load_space(c: &PerCpu) {
     // The previously loaded space, if this was its last reference, goes
     // here; its owner tore its mappings down already, so little is left.
     drop(loaded);
+}
+
+/// Sets the running thread's hardware debug state (or removes it) and loads it on this CPU at
+/// once: `exec` clears it, and a debug exception records `DR6` in it.
+///
+/// # Safety
+///
+/// The caller is a user thread; `state` holds only what the arch validated.
+pub unsafe fn set_current_debug(state: Option<Box<[u64; hal::user::DEBUG_WORDS]>>) {
+    let irq = hal::irq::disable();
+    let c = this_cpu();
+    // SAFETY: the current thread writes its own `debug`, with interrupts masked so no switch
+    // reads it meanwhile.
+    unsafe {
+        let t = current_ref();
+        match state.as_deref() {
+            Some(words) => {
+                hal::user::load_debug(words);
+                c.debug_loaded.set(true);
+            }
+            None if c.debug_loaded.get() => {
+                hal::user::clear_debug();
+                c.debug_loaded.set(false);
+            }
+            None => {}
+        }
+        *t.debug.get() = state;
+    }
+    hal::irq::restore(irq);
+}
+
+/// The running thread's hardware debug state, if it has any.
+#[must_use]
+pub fn current_debug() -> Option<[u64; hal::user::DEBUG_WORDS]> {
+    let irq = hal::irq::disable();
+    // SAFETY: the current thread's own, and interrupts are masked.
+    let d = unsafe { (*current_ref().debug.get()).as_deref().copied() };
+    hal::irq::restore(irq);
+    d
 }
 
 /// Sets the current thread's user address space (at `exec`, or when a new

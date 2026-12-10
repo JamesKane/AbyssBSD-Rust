@@ -417,6 +417,12 @@ fn handle(frame: &mut TrapFrame) {
         return;
     }
     let trap = Trap::decode(frame);
+    // The processor never clears `DR6`: read and clear it for every debug exception.
+    let dr6 = if frame.vector == 1 {
+        crate::user::take_dr6()
+    } else {
+        0
+    };
     if frame.cs & 3 == 0
         && frame.rip == abyss_iretq as *const () as u64
         && !matches!(trap, Trap::Nmi)
@@ -434,12 +440,19 @@ fn handle(frame: &mut TrapFrame) {
         }
     }
     let user = frame.cs & 3 != 0;
+    if !user && trap == Trap::Debug && dr6 & 0xf != 0 {
+        // A watchpoint on a user address, hit by the kernel's own access (a system call copying
+        // to a buffer the debugger watches): FreeBSD's `user_dbreg_trap` ignores these. The
+        // kernel sets no breakpoints of its own.
+        return;
+    }
     if trap == Trap::Nmi {
         let report = TrapReport {
             frame: *frame,
             trap,
             cr3: crate::cpu::cr3(),
             user_gs: false,
+            dr6: 0,
         };
         // A second NMI inside this one (see `nmi_enter`) is dropped: the
         // first one's report is still being written.
@@ -502,6 +515,7 @@ fn handle(frame: &mut TrapFrame) {
         trap,
         cr3: crate::cpu::cr3(),
         user_gs: false,
+        dr6,
     };
     if user {
         // SAFETY: defined by the kernel through `kernel_hooks!`.
@@ -673,6 +687,9 @@ pub struct TrapReport {
     /// The trap came from kernel mode but GS held the user's base (a bug
     /// on a user-mode boundary); the handler swapped it back.
     pub user_gs: bool,
+    /// `DR6` as the debug exception (vector 1) found it, which the handler cleared: the
+    /// breakpoint or watchpoint that hit (bits 0 to 3) and a finished single step (bit 14).
+    pub dr6: u64,
 }
 
 impl TrapReport {

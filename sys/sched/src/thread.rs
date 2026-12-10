@@ -449,6 +449,11 @@ pub struct Thread {
     /// The user thread registers (`hal::user::tls` and `tls2`) while the
     /// thread is off CPU (same rules as `space`).
     pub(crate) tls: UnsafeCell<[u64; 2]>,
+    /// The hardware breakpoints and watchpoints a debugger set for the thread
+    /// (`hal::user::load_debug`), loaded as it is switched in; none for almost every thread.
+    /// Written by the thread itself, or by another while this one is off CPU and held there
+    /// ([`Thread::while_asleep`]).
+    pub(crate) debug: UnsafeCell<Option<Box<[u64; hal::user::DEBUG_WORDS]>>>,
     /// What the kernel runs the thread for (its process), opaque here.
     /// Written only by the thread itself.
     pub(crate) owner: UnsafeCell<Option<alloc::sync::Arc<dyn core::any::Any + Send + Sync>>>,
@@ -555,6 +560,7 @@ impl Thread {
             space_at: AtomicPtr::new(core::ptr::null_mut()),
             kstack_top,
             tls: UnsafeCell::new([0; 2]),
+            debug: UnsafeCell::new(None),
             owner: UnsafeCell::new(None),
             owner_at: AtomicPtr::new(core::ptr::null_mut()),
             ast: AtomicU32::new(0),
@@ -783,6 +789,29 @@ impl Thread {
         // SAFETY: written only as the thread switches out; the caller
         // guarantees it is off CPU.
         unsafe { *self.tls.get() }
+    }
+
+    /// The hardware debug state set for the thread, if any.
+    ///
+    /// # Safety
+    ///
+    /// The thread must be off CPU and held there, or be the caller.
+    #[must_use]
+    pub unsafe fn debug_state(&self) -> Option<[u64; hal::user::DEBUG_WORDS]> {
+        // SAFETY: by the contract no CPU writes it meanwhile.
+        unsafe { (*self.debug.get()).as_deref().copied() }
+    }
+
+    /// Sets (or, with `None`, removes) the hardware debug state the thread runs with; it is
+    /// loaded when the thread is next switched in. Use [`set_current_debug`] for the running
+    /// thread, which also changes this CPU.
+    ///
+    /// # Safety
+    ///
+    /// The thread must be off CPU and held there.
+    pub unsafe fn set_debug_state(&self, state: Option<Box<[u64; hal::user::DEBUG_WORDS]>>) {
+        // SAFETY: by the contract nothing reads it meanwhile.
+        unsafe { *self.debug.get() = state };
     }
 
     /// Asks for `bits` of work before the thread next returns to user mode

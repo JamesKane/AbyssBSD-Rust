@@ -148,7 +148,7 @@ Each was checked against the code on 2026-12-08. Their rows are in
 | There is no `vm.overcommit` and no swap reservation | `swap_reserve` and `vm.overcommit` as FreeBSD's, which the swap limit above rests on | Every anonymous mapping is then accounted, so the `vm` benchmarks are rerun |
 | The out-of-memory kill ranks processes by resident pages only | It counts what a process has on swap too | Needs swap use counted per process |
 | ~~A panic prints its report and reboots; no dump is saved~~ **Done 2026-12-10**: a panic writes a text dump to a `dumpon` device (NVMe), and stock `savecore` reads it, on QEMU and on the Orange Pi ([DUMP.md](DUMP.md), `d640f834`) | Kernel text dumps, as designed and accepted: [DUMP.md](DUMP.md), [ADR-0030](adr/0030-kernel-text-dumps.md) | Left: a boot case for a panic in the middle of device shutdown; `dumpon` is not set by the rc files |
-| No hardware breakpoints or watchpoints for debuggers | `PT_GETDBREGS` and `PT_SETDBREGS`, with the debug registers switched between threads | amd64, arm64, and RV64 |
+| ~~No hardware breakpoints or watchpoints for debuggers~~ **Done 2026-12-10 for amd64 and arm64**: `PT_GETDBREGS` and `PT_SETDBREGS` set a thread's debug registers, which the scheduler loads as the thread is switched in; a hit stops the debugger with `SIGTRAP`; `exec` clears them; `tests/user/ptrace.c` passes on FreeBSD 15.1 and on ours | `PT_GETDBREGS` and `PT_SETDBREGS`, with the debug registers switched between threads | RV64 comes with Phase 12 |
 
 **Exit (proposed):** each behaves as FreeBSD 15.1 does, shown by its kyua cases, and the
 performance components it touches still pass.

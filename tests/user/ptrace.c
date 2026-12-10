@@ -6,7 +6,8 @@
  * arguments and results, PT_IO and PT_GETREGS on a stopped child, a
  * signal handed on with PT_CONTINUE, PT_ATTACH to a sleeping process
  * (which sleeps on) and PT_DETACH, which hands it back to its real
- * parent, and PT_KILL.
+ * parent, PT_KILL, and (on amd64 and arm64) hardware watchpoints and breakpoints through
+ * PT_SETDBREGS and PT_GETDBREGS.
  *
  * Runs on FreeBSD too. Exits 0 on success; prints what failed otherwise.
  */
@@ -17,11 +18,16 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
+#include <machine/reg.h>
+
+#include <sys/sysctl.h>
+
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sched.h>
 #include <unistd.h>
 
 static int failed;
@@ -228,11 +234,243 @@ kill_child(void)
 	    WTERMSIG(status) == SIGKILL, "status %#x", status);
 }
 
-int
-main(void)
+#if defined(__amd64__) || defined(__aarch64__)
+#define	HAVE_DBREGS
+#endif
+
+#ifdef HAVE_DBREGS
+static volatile int watched;
+
+/* A function to put a breakpoint on. */
+static void __attribute__((noinline))
+hit_here(void)
 {
+	__asm__ volatile("" ::: "memory");
+}
+
+/* Sets one watchpoint (a write of `watched`) in `d`, or one breakpoint at `hit_here`. */
+static void
+dbreg_watch(struct dbreg *d)
+{
+	memset(d, 0, sizeof(*d));
+#ifdef __amd64__
+	/* DR0, local enable, break on write (01), four bytes (11). */
+	d->dr[0] = (uintptr_t)&watched;
+	d->dr[7] = 1 | 1UL << 16 | 3UL << 18;
+#else
+	/* Enabled, EL0 only, stores, all four bytes. */
+	d->db_watchregs[0].dbw_addr = (uintptr_t)&watched;
+	d->db_watchregs[0].dbw_ctrl = 1 | 2 << 1 | 2 << 3 | 0xf << 5;
+#endif
+}
+
+static void
+dbreg_break(struct dbreg *d)
+{
+	memset(d, 0, sizeof(*d));
+#ifdef __amd64__
+	/* DR0, local enable, break on execution (00), one byte (00). */
+	d->dr[0] = (uintptr_t)hit_here;
+	d->dr[7] = 1;
+#else
+	/* Enabled, EL0 only, the instruction's four bytes. */
+	d->db_breakregs[0].dbr_addr = (uintptr_t)hit_here;
+	d->db_breakregs[0].dbr_ctrl = 1 | 2 << 1 | 0xf << 5;
+#endif
+}
+
+/* Whether `d` holds no breakpoint or watchpoint. */
+static int
+dbreg_empty(const struct dbreg *d)
+{
+#ifdef __amd64__
+	int i;
+
+	for (i = 0; i < 16; i++)
+		if (d->dr[i] != 0)
+			return (0);
+	return (1);
+#else
+	int i;
+
+	for (i = 0; i < 16; i++)
+		if (d->db_breakregs[i].dbr_addr != 0 || d->db_breakregs[i].dbr_ctrl != 0 ||
+		    d->db_watchregs[i].dbw_addr != 0 || d->db_watchregs[i].dbw_ctrl != 0)
+			return (0);
+	return (1);
+#endif
+}
+
+static uintptr_t
+reg_pc(const struct reg *r)
+{
+#ifdef __amd64__
+	return (r->r_rip);
+#else
+	return (r->elr);
+#endif
+}
+
+/*
+ * Hardware watchpoints and breakpoints: a write to `watched` stops the child with SIGTRAP, the
+ * debug registers show it (amd64's %dr6), the address is the variable's on arm64, and a
+ * breakpoint on `hit_here` stops it at the function. A debugger cannot set one on a kernel
+ * address, and exec gives the new image none.
+ */
+static void
+hw_debug(void)
+{
+	struct ptrace_lwpinfo pl;
+	struct dbreg d, zero;
+	struct reg r;
+	pid_t child;
+	int pfd[2], seven = 7, i;
+
+	CHECK(pipe(pfd) == 0, "pipe: %s", strerror(errno));
+	CHECK(write(pfd[1], &seven, sizeof(seven)) == sizeof(seven), "write: %s",
+	    strerror(errno));
+	child = fork();
+	if (child == 0) {
+		if (ptrace(PT_TRACE_ME, 0, NULL, 0) != 0)
+			_exit(CHILD_FAIL);
+		raise(SIGSTOP);
+		/* The kernel writes `watched` (a read into it): no stop. */
+		if (read(pfd[0], (void *)&watched, sizeof(watched)) != sizeof(watched) || watched != 7)
+			_exit(CHILD_FAIL);
+		watched = 1;
+		hit_here();
+		_exit(watched == 1 ? 0 : CHILD_FAIL);
+	}
+	CHECK(child > 0, "fork: %s", strerror(errno));
+	stopped_with(child, SIGSTOP, __LINE__);
+
+	/* None to begin with; a kernel address is refused. */
+	memset(&d, 0xff, sizeof(d));
+	CHECK(ptrace(PT_GETDBREGS, child, (caddr_t)&d, 0) == 0, "PT_GETDBREGS: %s",
+	    strerror(errno));
+	CHECK(dbreg_empty(&d), "debug registers not empty at the start");
+	memset(&d, 0, sizeof(d));
+#ifdef __amd64__
+	d.dr[0] = ~(uint64_t)0 - 4095;
+	d.dr[7] = 1;
+#else
+	d.db_watchregs[0].dbw_addr = ~(uint64_t)0 - 4095;
+	d.db_watchregs[0].dbw_ctrl = 1 | 2 << 1 | 2 << 3 | 0xf << 5;
+#endif
+	CHECK(ptrace(PT_SETDBREGS, child, (caddr_t)&d, 0) == -1 && errno == EINVAL,
+	    "PT_SETDBREGS of a kernel address: %s", strerror(errno));
+
+	/* A watchpoint on a write. */
+	dbreg_watch(&d);
+	CHECK(ptrace(PT_SETDBREGS, child, (caddr_t)&d, 0) == 0, "PT_SETDBREGS: %s",
+	    strerror(errno));
+	memset(&zero, 0, sizeof(zero));
+	CHECK(ptrace(PT_GETDBREGS, child, (caddr_t)&zero, 0) == 0, "PT_GETDBREGS: %s",
+	    strerror(errno));
+#ifdef __amd64__
+	CHECK(zero.dr[0] == d.dr[0] && zero.dr[7] == d.dr[7], "dr0 %#lx dr7 %#lx", zero.dr[0],
+	    zero.dr[7]);
+#else
+	CHECK(zero.db_watchregs[0].dbw_addr == d.db_watchregs[0].dbw_addr &&
+	    zero.db_watchregs[0].dbw_ctrl == d.db_watchregs[0].dbw_ctrl, "watchpoint read back");
+#endif
+	CHECK(ptrace(PT_CONTINUE, child, (caddr_t)1, 0) == 0, "PT_CONTINUE: %s",
+	    strerror(errno));
+	/*
+	 * Here, on the same address in our own space, with the CPU going back and forth: the
+	 * child's watchpoint is its thread's, not the CPU's or ours.
+	 */
+	for (i = 0; i < 2000; i++) {
+		watched = i;
+		sched_yield();
+	}
+	stopped_with(child, SIGTRAP, __LINE__);
+	CHECK(ptrace(PT_LWPINFO, child, (caddr_t)&pl, sizeof(pl)) == 0 &&
+	    (pl.pl_flags & PL_FLAG_SI) != 0 && pl.pl_siginfo.si_code == TRAP_TRACE,
+	    "watchpoint stop: flags %#x si_code %d", pl.pl_flags, pl.pl_siginfo.si_code);
+#ifdef __amd64__
+	CHECK(ptrace(PT_GETDBREGS, child, (caddr_t)&zero, 0) == 0 && (zero.dr[6] & 1) != 0,
+	    "dr6 %#lx after the hit", zero.dr[6]);
+#else
+	CHECK(pl.pl_siginfo.si_addr == (void *)&watched, "si_addr %p, want %p",
+	    pl.pl_siginfo.si_addr, (void *)&watched);
+#endif
+
+	/* Off again (arm64 stops before the store, so the store must be allowed to finish). */
+	memset(&zero, 0, sizeof(zero));
+	CHECK(ptrace(PT_SETDBREGS, child, (caddr_t)&zero, 0) == 0, "PT_SETDBREGS clear: %s",
+	    strerror(errno));
+
+	/* A breakpoint at hit_here. */
+	dbreg_break(&d);
+	CHECK(ptrace(PT_SETDBREGS, child, (caddr_t)&d, 0) == 0, "PT_SETDBREGS: %s",
+	    strerror(errno));
+	CHECK(ptrace(PT_CONTINUE, child, (caddr_t)1, 0) == 0, "PT_CONTINUE: %s",
+	    strerror(errno));
+	stopped_with(child, SIGTRAP, __LINE__);
+	CHECK(ptrace(PT_GETREGS, child, (caddr_t)&r, 0) == 0 &&
+	    reg_pc(&r) == (uintptr_t)hit_here, "pc %#lx, want %#lx", (unsigned long)reg_pc(&r),
+	    (unsigned long)(uintptr_t)hit_here);
+	CHECK(ptrace(PT_SETDBREGS, child, (caddr_t)&zero, 0) == 0, "PT_SETDBREGS clear: %s",
+	    strerror(errno));
+	CHECK(ptrace(PT_GETDBREGS, child, (caddr_t)&d, 0) == 0 && dbreg_empty(&d),
+	    "debug registers not empty after clearing");
+	CHECK(ptrace(PT_CONTINUE, child, (caddr_t)1, 0) == 0, "PT_CONTINUE: %s",
+	    strerror(errno));
+	exited_with(child, 0, __LINE__);
+}
+
+/* exec leaves the new image none of the old one's breakpoints. */
+static void
+hw_debug_exec(void)
+{
+	char path[1024], *argv[3];
+	size_t len = sizeof(path);
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1 };
+	struct dbreg d;
+	pid_t child;
+
+	CHECK(sysctl(mib, 4, path, &len, NULL, 0) == 0, "KERN_PROC_PATHNAME: %s",
+	    strerror(errno));
+	argv[0] = path;
+	argv[1] = "exec-target";
+	argv[2] = NULL;
+	child = fork();
+	if (child == 0) {
+		if (ptrace(PT_TRACE_ME, 0, NULL, 0) != 0)
+			_exit(CHILD_FAIL);
+		raise(SIGSTOP);
+		execv(path, argv);
+		_exit(CHILD_FAIL);
+	}
+	CHECK(child > 0, "fork: %s", strerror(errno));
+	stopped_with(child, SIGSTOP, __LINE__);
+	dbreg_watch(&d);
+	CHECK(ptrace(PT_SETDBREGS, child, (caddr_t)&d, 0) == 0, "PT_SETDBREGS: %s",
+	    strerror(errno));
+	CHECK(ptrace(PT_CONTINUE, child, (caddr_t)1, 0) == 0, "PT_CONTINUE: %s",
+	    strerror(errno));
+	/* The stop after the exec. */
+	stopped_with(child, SIGTRAP, __LINE__);
+	CHECK(ptrace(PT_GETDBREGS, child, (caddr_t)&d, 0) == 0 && dbreg_empty(&d),
+	    "debug registers kept across exec");
+	CHECK(ptrace(PT_CONTINUE, child, (caddr_t)1, 0) == 0, "PT_CONTINUE: %s",
+	    strerror(errno));
+	exited_with(child, 0, __LINE__);
+}
+#endif /* HAVE_DBREGS */
+
+int
+main(int argc, char **argv)
+{
+	if (argc > 1 && strcmp(argv[1], "exec-target") == 0)
+		return (0);
 	trace_me();
 	attach_detach();
 	kill_child();
+#ifdef HAVE_DBREGS
+	hw_debug();
+	hw_debug_exec();
+#endif
 	return (failed);
 }

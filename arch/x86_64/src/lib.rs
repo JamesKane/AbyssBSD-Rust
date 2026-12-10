@@ -336,6 +336,23 @@ mod hal_hooks {
         // SAFETY: the hal's contract is the arch function's.
         unsafe { crate::user::set_tls(v) }
     }
+    /// # Safety
+    ///
+    /// See `hal::user::load_debug`: `words` points at `DEBUG_WORDS` words.
+    #[unsafe(no_mangle)]
+    unsafe fn abyss_hal_load_debug(words: *const u64) {
+        // SAFETY: the hal's contract is the arch function's.
+        unsafe { crate::user::load_debug(&*words.cast::<[u64; 6]>()) }
+    }
+
+    /// # Safety
+    ///
+    /// See `hal::user::clear_debug`.
+    #[unsafe(no_mangle)]
+    unsafe fn abyss_hal_clear_debug() {
+        // SAFETY: the hal's contract is the arch function's.
+        unsafe { crate::user::clear_debug() }
+    }
     #[unsafe(no_mangle)]
     fn abyss_hal_user_tls2() -> u64 {
         crate::user::tls2()

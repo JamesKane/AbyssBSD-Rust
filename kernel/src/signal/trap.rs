@@ -180,6 +180,10 @@ fn classify(s: &Sleepable, p: &Process, report: &crate::arch::TrapReport) -> Opt
         Trap::Breakpoint(_) => Some(Fault::new(SIGTRAP, TRAP_BRKPT, pc, ec)),
         // A software step from EL0 (`EXCP_SOFTSTP_EL0`).
         Trap::Other(0x32) => Some(Fault::new(SIGTRAP, TRAP_TRACE, pc, ec)),
+        // A hardware breakpoint (`EXCP_BRKPT_EL0`) and a watchpoint (`EXCP_WATCHPT_EL0`, which
+        // reports the address accessed) a debugger set.
+        Trap::Other(0x30) => Some(Fault::new(SIGTRAP, TRAP_BRKPT, pc, ec)),
+        Trap::Other(0x34) => Some(Fault::new(SIGTRAP, TRAP_TRACE, f.far, ec)),
         Trap::PcAlignment => Some(Fault::new(SIGBUS, BUS_ADRALN, pc, ec)),
         Trap::SpAlignment => Some(Fault::new(SIGBUS, BUS_ADRALN, f.sp, ec)),
         // FreeBSD reports FAR_EL1 for an undefined instruction, and a
@@ -222,8 +226,18 @@ pub(crate) fn trap(s: &Sleepable, report: &crate::arch::TrapReport, frame: &mut 
     let Some(fault) = classify(s, &p, report) else {
         return;
     };
+    // A hardware watchpoint hit is not a finished step (FreeBSD's `trap_clear_step` only for the
+    // step bit of `%dr6`, `EXCP_SOFTSTP_EL0`).
+    #[cfg(target_arch = "x86_64")]
+    let watched = report.dr6 & 0xf != 0 && report.dr6 & (1 << 14) == 0;
+    #[cfg(target_arch = "aarch64")]
+    let watched = fault.trapno == 0x34;
+    #[cfg(target_arch = "x86_64")]
+    if report.dr6 & 0xf != 0 {
+        crate::ptrace::debug_hit(report.dr6);
+    }
     // A debugger's step is over (`T_TRCTRAP`, `EXCP_SOFTSTP_EL0`).
-    if fault.sig == SIGTRAP && fault.code == TRAP_TRACE {
+    if fault.sig == SIGTRAP && fault.code == TRAP_TRACE && !watched {
         crate::ptrace::step_done(&t, frame);
     }
     let info = Siginfo {

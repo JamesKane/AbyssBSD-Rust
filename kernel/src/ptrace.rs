@@ -929,14 +929,14 @@ fn request(
             Ok(0)
         }
         PT_GETDBREGS => {
-            let r = read_dbregs();
+            let r = read_dbregs(td2)?;
             UserPtr::<Dbreg>::new(addr).write(&r)?;
             Ok(0)
         }
         PT_SETDBREGS => {
             let r = UserPtr::<Dbreg>::new(addr).read()?;
             td2.dbg.set(tdb::USERWR);
-            write_dbregs(&r)?;
+            write_dbregs(td2, &r)?;
             Ok(0)
         }
         PT_GETREGSET | PT_SETREGSET => regset(td2, req == PT_SETREGSET, data, addr),
@@ -1520,17 +1520,54 @@ fn user_tls(t: &UserThread, which: usize) -> u64 {
     })
 }
 
-/// `fill_dbregs`: no hardware breakpoints or watchpoints are given out.
-fn read_dbregs() -> Dbreg {
-    machdep::fill_dbregs()
+/// `fill_dbregs`: the hardware breakpoints and watchpoints the thread has (none unless a debugger
+/// set them).
+fn read_dbregs(t: &UserThread) -> Result<Dbreg, Errno> {
+    if is_current(t) {
+        return Ok(machdep::fill_dbregs(sched::current_debug()));
+    }
+    let st = t.sched().ok_or(Errno::EBUSY)?;
+    parked(&st, || {
+        // SAFETY: `parked` runs this while `t` is off CPU and held there.
+        machdep::fill_dbregs(unsafe { st.debug_state() })
+    })
 }
 
-/// `set_dbregs`: only the empty set.
-fn write_dbregs(r: &Dbreg) -> Result<(), Errno> {
-    if *r == machdep::fill_dbregs() {
-        Ok(())
-    } else {
-        Err(Errno::EINVAL)
+/// `set_dbregs`: validates the set (FreeBSD's rules, and no more than the hardware takes), and
+/// keeps it for the thread, which loads it when it next runs. A set of all zeros removes it.
+fn write_dbregs(t: &UserThread, r: &Dbreg) -> Result<(), Errno> {
+    let mut state = machdep::set_dbregs(r)?;
+    if is_current(t) {
+        // SAFETY: a user thread's own, validated just now.
+        unsafe { sched::set_current_debug(state) };
+        return Ok(());
+    }
+    let st = t.sched().ok_or(Errno::EBUSY)?;
+    parked(&st, || {
+        // SAFETY: `parked` runs this while `t` is off CPU and held there; the state is
+        // validated.
+        unsafe { st.set_debug_state(state.take()) };
+    })
+}
+
+/// A hardware breakpoint or watchpoint hit in user mode (`dr6`'s low bits on amd64): the thread's
+/// saved `DR6` says which, as a debugger reads it with `PT_GETDBREGS`.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn debug_hit(dr6: u64) {
+    let Some(mut state) = sched::current_debug() else {
+        return;
+    };
+    state[4] = state[4] & !0xf | dr6 & 0xf;
+    // SAFETY: the running user thread's own state with only `DR6` changed.
+    unsafe { sched::set_current_debug(Some(alloc::boxed::Box::new(state))) };
+}
+
+/// `x86_clear_dbregs`, `dbg_register_sync`'s clear: `exec` leaves the new image none of the old
+/// one's breakpoints.
+pub(crate) fn clear_dbregs() {
+    if sched::current_debug().is_some() {
+        // SAFETY: a user thread clearing its own.
+        unsafe { sched::set_current_debug(None) };
     }
 }
 
@@ -1584,6 +1621,7 @@ pub(crate) fn prstatus(t: &UserThread, cursig: i32) -> Result<Vec<u8>, Errno> {
 
 #[cfg(target_arch = "x86_64")]
 mod machdep {
+    use alloc::boxed::Box;
     use alloc::vec::Vec;
 
     use abi::errno::Errno;
@@ -1692,8 +1730,53 @@ mod machdep {
         }
     }
 
-    pub(super) fn fill_dbregs() -> Dbreg {
-        Dbreg::default()
+    /// `DR7` bits that enable a breakpoint: local and global, for each of four.
+    const fn dr7_enabled(dr7: u64, i: u32) -> bool {
+        dr7 & (0x3 << (i * 2)) != 0
+    }
+
+    /// `struct dbreg` from the words `hal::user::load_debug` takes: `DR0` to `DR3`, `DR6`, `DR7`.
+    pub(super) fn fill_dbregs(state: Option<[u64; hal::user::DEBUG_WORDS]>) -> Dbreg {
+        let w = state.unwrap_or([0; hal::user::DEBUG_WORDS]);
+        let mut r = Dbreg::default();
+        r.dr[..4].copy_from_slice(&w[..4]);
+        r.dr[6] = w[4];
+        r.dr[7] = w[5];
+        r
+    }
+
+    /// `set_dbregs`'s checks, and the words to load. Debug registers 4, 5 and 8 to 15 are ignored.
+    /// `None` for no breakpoints at all.
+    pub(super) fn set_dbregs(
+        r: &Dbreg,
+    ) -> Result<Option<Box<[u64; hal::user::DEBUG_WORDS]>>, Errno> {
+        let (dr6, dr7) = (r.dr[6], r.dr[7]);
+        // Upper halves of `DR6` and `DR7` must be zero (writing them faults).
+        if dr6 >> 32 != 0 || dr7 >> 32 != 0 {
+            return Err(Errno::EINVAL);
+        }
+        // General detect (bit 13) would trap the kernel's own next access to a debug register.
+        if dr7 & (1 << 13) != 0 {
+            return Err(Errno::EINVAL);
+        }
+        for i in 0..4u32 {
+            // Read/write field 2 is an I/O breakpoint: undefined without CR4.DE.
+            if dr7 >> (16 + 4 * i) & 3 == 2 {
+                return Err(Errno::EINVAL);
+            }
+            // Only breakpoints on user addresses: one in the kernel would stop the kernel.
+            if dr7_enabled(dr7, i) && r.dr[i as usize] >= crate::mm::space::USER_END {
+                return Err(Errno::EINVAL);
+            }
+        }
+        if r.dr[..4].iter().all(|&a| a == 0) && dr6 == 0 && dr7 == 0 {
+            return Ok(None);
+        }
+        let mut w = Box::new([0u64; hal::user::DEBUG_WORDS]);
+        w[..4].copy_from_slice(&r.dr[..4]);
+        w[4] = dr6;
+        w[5] = dr7;
+        Ok(Some(w))
     }
 
     pub(super) fn regset_get(t: &UserThread, note: i32) -> Result<Vec<u8>, Errno> {
@@ -1748,6 +1831,7 @@ mod machdep {
 
 #[cfg(target_arch = "aarch64")]
 mod machdep {
+    use alloc::boxed::Box;
     use alloc::vec::Vec;
 
     use abi::errno::Errno;
@@ -1835,11 +1919,94 @@ mod machdep {
         }
     }
 
-    pub(super) fn fill_dbregs() -> Dbreg {
-        Dbreg {
-            db_debug_ver: 0,
-            ..Dbreg::default()
+    /// `DBGBCR_EL1` fields: enable, privilege mode control, byte address select.
+    const BCR_EN: u32 = 1;
+    const BCR_PMC: u32 = 0x6;
+    const BCR_BAS: u32 = 0x1e0;
+    /// `DBGWCR_EL1` fields: enable, privileged access control, load/store control, byte address
+    /// select, address mask.
+    const WCR_EN: u32 = 1;
+    const WCR_PAC: u32 = 0x6;
+    const WCR_LSC: u32 = 0x18;
+    const WCR_BAS: u32 = 0x1fe0;
+    const WCR_MASK: u32 = 0x1f00_0000;
+    /// The privilege field's value for EL0 only.
+    const PRIV_EL0: u32 = 0x4;
+
+    /// `struct dbreg` from the words `hal::user::load_debug` takes (its own bytes), with the
+    /// hardware's version and counts (`fill_dbregs`).
+    pub(super) fn fill_dbregs(state: Option<[u64; hal::user::DEBUG_WORDS]>) -> Dbreg {
+        let mut r = Dbreg::default();
+        if let Some(w) = state {
+            let mut bytes = [0u8; size_of::<Dbreg>()];
+            for (c, v) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(w) {
+                *c = v.to_ne_bytes();
+            }
+            crate::uaccess::bytes_of_mut(&mut r).copy_from_slice(&bytes);
         }
+        let (ver, nb, nw) = crate::arch::user::debug_features();
+        r.db_debug_ver = ver;
+        r.db_nbkpts = nb;
+        r.db_nwtpts = nw;
+        r.db_pad = [0; 5];
+        r
+    }
+
+    /// `set_dbregs`'s checks and the words to load: user addresses only, unlinked address
+    /// breakpoints and watchpoints, EL0 only, none beyond what the hardware has. `None` for none
+    /// at all.
+    pub(super) fn set_dbregs(
+        r: &Dbreg,
+    ) -> Result<Option<Box<[u64; hal::user::DEBUG_WORDS]>>, Errno> {
+        let (_, nb, nw) = crate::arch::user::debug_features();
+        let mut out = Dbreg::default();
+        let mut any = false;
+        for (i, b) in r.db_breakregs.iter().enumerate() {
+            if b.addr >= crate::mm::space::USER_END {
+                return Err(Errno::EINVAL);
+            }
+            // The low two bits of the address are ignored; other control fields are too.
+            let addr = b.addr & !3;
+            let ctrl = b.ctrl & (BCR_EN | BCR_PMC | BCR_BAS);
+            if ctrl & BCR_EN != 0 {
+                if ctrl & BCR_PMC != PRIV_EL0 || i >= usize::from(nb) {
+                    return Err(Errno::EINVAL);
+                }
+                any = true;
+            }
+            out.db_breakregs[i].addr = addr;
+            out.db_breakregs[i].ctrl = ctrl;
+        }
+        for (i, w) in r.db_watchregs.iter().enumerate() {
+            if w.addr >= crate::mm::space::USER_END {
+                return Err(Errno::EINVAL);
+            }
+            let ctrl = w.ctrl & (WCR_EN | WCR_PAC | WCR_LSC | WCR_BAS | WCR_MASK);
+            if ctrl & WCR_EN != 0 {
+                if ctrl & WCR_PAC != PRIV_EL0
+                    || ctrl & WCR_LSC == 0
+                    || i >= usize::from(nw)
+                    // A byte address select range excludes a mask.
+                    || (ctrl & WCR_BAS != WCR_BAS && ctrl & WCR_MASK != 0)
+                {
+                    return Err(Errno::EINVAL);
+                }
+                any = true;
+            }
+            out.db_watchregs[i].addr = w.addr;
+            out.db_watchregs[i].ctrl = ctrl;
+        }
+        if !any && out == Dbreg::default() {
+            return Ok(None);
+        }
+        let mut words = Box::new([0u64; hal::user::DEBUG_WORDS]);
+        for (v, c) in words
+            .iter_mut()
+            .zip(crate::uaccess::bytes_of(&out).as_chunks::<8>().0)
+        {
+            *v = u64::from_ne_bytes(*c);
+        }
+        Ok(Some(words))
     }
 
     pub(super) fn regset_get(t: &UserThread, note: i32) -> Result<Vec<u8>, Errno> {

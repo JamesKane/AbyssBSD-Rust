@@ -765,6 +765,166 @@ pub fn test_program() -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(start, end as usize - start as usize) }
 }
 
+/// `MDSCR_EL1.MDE`: breakpoint and watchpoint debug events are enabled.
+const MDSCR_MDE: u64 = 1 << 15;
+
+/// `ID_AA64DFR0_EL1`: debug version, and how many breakpoints and watchpoints the hardware has.
+pub fn debug_features() -> (u8, u8, u8) {
+    let v: u64;
+    // SAFETY: reading an ID register changes nothing.
+    unsafe { asm!("mrs {}, id_aa64dfr0_el1", out(reg) v, options(nomem, nostack)) };
+    // Each field is four bits, so the counts (plus one) fit a byte.
+    let field = |shift: u32| u8::try_from(v >> shift & 0xf).unwrap_or(0);
+    (field(8), field(12) + 1, field(20) + 1)
+}
+
+/// Writes `DBGB{V,C}R<n>_EL1` (`kind` 0 value, 1 control) and `DBGW{V,C}R<n>_EL1` (2, 3).
+///
+/// # Safety
+///
+/// `n` is below the number the hardware has, and `MDSCR_EL1.MDE` is clear.
+unsafe fn write_debug_reg(kind: u8, n: usize, v: u64) {
+    // SAFETY: per the contract; these registers take effect only for EL0 and only with MDE.
+    unsafe {
+        match (kind, n) {
+            (0, 0) => asm!("msr dbgbvr0_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 1) => asm!("msr dbgbvr1_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 2) => asm!("msr dbgbvr2_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 3) => asm!("msr dbgbvr3_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 4) => asm!("msr dbgbvr4_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 5) => asm!("msr dbgbvr5_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 6) => asm!("msr dbgbvr6_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 7) => asm!("msr dbgbvr7_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 8) => asm!("msr dbgbvr8_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 9) => asm!("msr dbgbvr9_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 10) => asm!("msr dbgbvr10_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 11) => asm!("msr dbgbvr11_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 12) => asm!("msr dbgbvr12_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 13) => asm!("msr dbgbvr13_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 14) => asm!("msr dbgbvr14_el1, {}", in(reg) v, options(nomem, nostack)),
+            (0, 15) => asm!("msr dbgbvr15_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 0) => asm!("msr dbgbcr0_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 1) => asm!("msr dbgbcr1_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 2) => asm!("msr dbgbcr2_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 3) => asm!("msr dbgbcr3_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 4) => asm!("msr dbgbcr4_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 5) => asm!("msr dbgbcr5_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 6) => asm!("msr dbgbcr6_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 7) => asm!("msr dbgbcr7_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 8) => asm!("msr dbgbcr8_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 9) => asm!("msr dbgbcr9_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 10) => asm!("msr dbgbcr10_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 11) => asm!("msr dbgbcr11_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 12) => asm!("msr dbgbcr12_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 13) => asm!("msr dbgbcr13_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 14) => asm!("msr dbgbcr14_el1, {}", in(reg) v, options(nomem, nostack)),
+            (1, 15) => asm!("msr dbgbcr15_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 0) => asm!("msr dbgwvr0_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 1) => asm!("msr dbgwvr1_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 2) => asm!("msr dbgwvr2_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 3) => asm!("msr dbgwvr3_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 4) => asm!("msr dbgwvr4_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 5) => asm!("msr dbgwvr5_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 6) => asm!("msr dbgwvr6_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 7) => asm!("msr dbgwvr7_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 8) => asm!("msr dbgwvr8_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 9) => asm!("msr dbgwvr9_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 10) => asm!("msr dbgwvr10_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 11) => asm!("msr dbgwvr11_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 12) => asm!("msr dbgwvr12_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 13) => asm!("msr dbgwvr13_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 14) => asm!("msr dbgwvr14_el1, {}", in(reg) v, options(nomem, nostack)),
+            (2, 15) => asm!("msr dbgwvr15_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 0) => asm!("msr dbgwcr0_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 1) => asm!("msr dbgwcr1_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 2) => asm!("msr dbgwcr2_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 3) => asm!("msr dbgwcr3_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 4) => asm!("msr dbgwcr4_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 5) => asm!("msr dbgwcr5_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 6) => asm!("msr dbgwcr6_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 7) => asm!("msr dbgwcr7_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 8) => asm!("msr dbgwcr8_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 9) => asm!("msr dbgwcr9_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 10) => asm!("msr dbgwcr10_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 11) => asm!("msr dbgwcr11_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 12) => asm!("msr dbgwcr12_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 13) => asm!("msr dbgwcr13_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 14) => asm!("msr dbgwcr14_el1, {}", in(reg) v, options(nomem, nostack)),
+            (3, 15) => asm!("msr dbgwcr15_el1, {}", in(reg) v, options(nomem, nostack)),
+            _ => {}
+        }
+    }
+}
+
+/// Loads the user's hardware breakpoints and watchpoints (`struct dbreg`'s words, as the kernel
+/// validated them) and turns `MDSCR_EL1.MDE` on when any is enabled; the software step bit stays
+/// as it is.
+///
+/// # Safety
+///
+/// Interrupts are masked.
+pub unsafe fn load_debug(w: &[u64; 65]) {
+    let (_, nb, nw) = debug_features();
+    let mut any = false;
+    // SAFETY: MDE goes off before the registers change, so nothing half set can fire.
+    unsafe { set_mde(false) };
+    for i in 0..usize::from(nb).min(16) {
+        let (addr, ctrl) = (w[1 + 2 * i], w[2 + 2 * i] & 0xffff_ffff);
+        // SAFETY: `i` is below the hardware's count and MDE is clear.
+        unsafe {
+            write_debug_reg(1, i, 0);
+            write_debug_reg(0, i, addr);
+            write_debug_reg(1, i, ctrl);
+        }
+        any |= ctrl & 1 != 0;
+    }
+    for i in 0..usize::from(nw).min(16) {
+        let (addr, ctrl) = (w[33 + 2 * i], w[34 + 2 * i] & 0xffff_ffff);
+        // SAFETY: as above.
+        unsafe {
+            write_debug_reg(3, i, 0);
+            write_debug_reg(2, i, addr);
+            write_debug_reg(3, i, ctrl);
+        }
+        any |= ctrl & 1 != 0;
+    }
+    // SAFETY: the registers hold what was validated.
+    unsafe { set_mde(any) };
+}
+
+/// Turns every breakpoint and watchpoint off (FreeBSD's `dbg_monitor_exit`).
+///
+/// # Safety
+///
+/// Interrupts are masked.
+pub unsafe fn clear_debug() {
+    // SAFETY: per the contract; zeroed control registers disable each one.
+    unsafe { load_debug(&[0; 65]) }
+}
+
+/// Sets or clears `MDSCR_EL1.MDE`, leaving the other bits.
+///
+/// # Safety
+///
+/// Interrupts are masked.
+unsafe fn set_mde(on: bool) {
+    // SAFETY: MDE gates only EL0's breakpoints and watchpoints (KDE stays clear, so EL1 takes no
+    // debug exceptions).
+    unsafe {
+        asm!(
+            "mrs {v}, mdscr_el1",
+            "bic {v}, {v}, {mde}",
+            "orr {v}, {v}, {on}",
+            "msr mdscr_el1, {v}",
+            "isb",
+            v = out(reg) _,
+            mde = in(reg) MDSCR_MDE,
+            on = in(reg) if on { MDSCR_MDE } else { 0 },
+            options(nostack),
+        );
+    }
+}
+
 /// `MDSCR_EL1.SS`: software step.
 const MDSCR_SS: u64 = 1;
 /// `SPSR_EL1.SS`: the step's state for the instruction returned to.

@@ -2169,6 +2169,8 @@ impl Process {
             hal::user::set_tls(0);
             hal::user::set_tls2(0);
         }
+        // The old image's hardware breakpoints and watchpoints mean nothing in the new one.
+        crate::ptrace::clear_dbregs();
         // The new image starts with clear FP registers and SVE not yet
         // started (FreeBSD's `vfp_reset_state`).
         #[cfg(target_arch = "aarch64")]

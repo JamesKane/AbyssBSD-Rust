@@ -217,6 +217,7 @@ A change of comments or of safe code does not make a file stale.
     interrupts disabled" justification no longer describes `CPU0`'s use, and the impl has no
     `T: Send` bound (harmless for the one private use).
     - Resolution: comment corrected.
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo; not an independent review), hardware breakpoints and watchpoints: `abyss_hal_load_debug` turns its pointer into a `&[u64; 65]` over the `DEBUG_WORDS` words the scheduler passes from a `[u64; 65]`; `abyss_hal_clear_debug` takes none. Both call the `user` functions under the hal's contract.
 
 ### arch/aarch64/src/mmu.rs
 - Sites: 11
@@ -289,6 +290,7 @@ A change of comments or of safe code does not make a file stale.
     - Resolution: comment corrected.
 
 FILES: 15 reviewed of 15 with unsafe
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo; not an independent review), hardware breakpoints and watchpoints: `write_debug_reg` writes `DBGB{V,C}R<n>_EL1` and `DBGW{V,C}R<n>_EL1`, only for `n` below the counts `ID_AA64DFR0_EL1` gives (the loop bounds), and only with `MDSCR_EL1.MDE` clear (`load_debug` turns it off first and on again, last, when a control register has its enable bit set); an out of range pair is ignored by the match. The control registers' fields were validated by `set_dbregs` (EL0 only, unlinked, no kernel addresses), and `KDE` stays clear, so EL1 takes no debug exceptions. `set_mde` is a read-modify-write of `MDSCR_EL1` that leaves the software step bit and the rest, with interrupts masked, so it cannot interleave with `sync_step`. The OS lock is open (`init_cpu`).
 
 ### arch/hal/src/lib.rs
 - Sites: 64
@@ -311,6 +313,7 @@ FILES: 15 reviewed of 15 with unsafe
     elsewhere (per-CPU data, `set_kernel_stack`, `switch`) depends on no safe code calling them
     inside such a region. The dependence is not written down anywhere in the crate.
     - Resolution: comment corrected.
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo; not an independent review), hardware breakpoints and watchpoints: `user::load_debug` and `clear_debug` forward to the arch crate's `abyss_hal_load_debug` and `abyss_hal_clear_debug`, declared with the arch crates' signatures (a pointer to `DEBUG_WORDS` words, which a `&[u64; DEBUG_WORDS]` guarantees; nothing). Their contract, interrupts masked and a state the kernel validated, is the callers'; the only callers are the scheduler's switch-in and `set_current_debug`. Nothing is called off the target (`#[cfg(target_os = "none")]`).
 
 ### arch/x86_64/mem/src/lib.rs
 - Sites: 32
@@ -462,6 +465,7 @@ FILES: 15 reviewed of 15 with unsafe
     before interrupts or other CPUs and read-only after. It is `pub(crate)`, so the unbounded
     impl cannot leak.
 - Findings: none
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo; not an independent review), hardware breakpoints and watchpoints: `abyss_hal_load_debug` turns its pointer into a `&[u64; 6]` over the first six of `DEBUG_WORDS` (65) words it was given from a `[u64; 65]`: in bounds and aligned. `abyss_hal_clear_debug` has no input. Both call `user::load_debug`/`clear_debug` under the hal's contract.
 
 ### arch/x86_64/src/mmu.rs
 - Sites: 7
@@ -574,6 +578,7 @@ FILES: 15 reviewed of 15 with unsafe
     - Resolution: comment corrected.
 
 FILES: 15 reviewed of 15 with unsafe
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo; not an independent review), hardware breakpoints and watchpoints: `load_debug` writes `DR7` zero first, then `DR0` to `DR3` and `DR6`, then `DR7`, so no breakpoint is armed while an address changes; it relies on the kernel having rejected what faults or traps the kernel: upper halves of `DR6`/`DR7` set (a `#GP` on write), general detect (bit 13, which traps the next debug register access, this one), I/O breakpoints, and enabled addresses at or above the user space limit (`set_dbregs` in `kernel/src/ptrace.rs`). `take_dr6` reads and zeroes `DR6` in the `#DB` handler. All with interrupts masked, as the scheduler calls them. No memory is touched (`nomem`).
 
 ## The scheduler and locks (`sys/sched`)
 
@@ -648,6 +653,7 @@ FILES: 15 reviewed of 15 with unsafe
     `fpu_ts` with preemption off, not interrupts masked (right, because no interrupt handler
     touches it while the critical section holds off switches).
     - Resolution: comment corrected.
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo; not an independent review), hardware breakpoints and watchpoints: `load_space` reads the thread's `debug` as it is switched in (the thread is about to run here, interrupts masked, so only a writer that waits for it to be off CPU could race, and none runs), loads it, or clears the CPU if the CPU's last thread's was loaded and this thread has none (`debug_loaded`, per CPU, written only here and in `set_current_debug` with interrupts masked). `set_current_debug` and `current_debug` touch the running thread's own cell with interrupts masked. A kernel thread keeps what the CPU has, as for `tls`: the next user thread loads or clears.
 
 ### sys/sched/src/list.rs
 - Sites: 9
@@ -746,6 +752,7 @@ FILES: 15 reviewed of 15 with unsafe
     `read_volatile` (or keep the frame pointer in an atomic) and say so.
     - Resolution: fixed (`with_saved_stack`: one volatile load, `hal::Context::frame_pointer_racy`, under the lock that keeps the stack from being freed; the walk stays inside that stack).
   - (see sys/sched/src/fpu.rs for `fpu_area`, line 641.)
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo; not an independent review), hardware breakpoints and watchpoints: `debug` is an `UnsafeCell<Option<Box<..>>>` like `tls`: the thread writes its own while it runs (`set_current_debug`, with interrupts masked), another thread writes it only while this one is off CPU and held there (`while_asleep`, which `kernel/src/ptrace.rs`'s `parked` calls), and the switch-in reads it with the thread claimed. `debug_state` and `set_debug_state` state that contract; they do not touch hardware.
 
 ## Subsystems (`sys/`)
 
@@ -1589,6 +1596,7 @@ FILES: 48 reviewed of 48
     made here aliases those. The thread is asleep (or is the caller), so there is no concurrent
     access, but the comment should state that this is the rule relied on.
     - Resolution: fixed in the third pass (`with_frame` makes no reference: it reads the frame whole through the pointer, runs the closure on the copy, and writes it back).
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo; not an independent review), hardware breakpoints and watchpoints: New `unsafe`: `read_dbregs` and `write_dbregs` call `Thread::debug_state` and `set_debug_state` inside `parked`, which runs its closure while the thread is off CPU and held there, and `sched::set_current_debug` for a user thread's own state; `debug_hit` and `clear_dbregs` set only the running thread's own (`DR6` bits; none at `exec`). The states they store come from `machdep::set_dbregs`, which checks what the hardware routines rely on (see the arch sections). Request data is copied through `UserPtr` as for the other register sets.
 
 ### kernel/src/qemu.rs
 - Sites: 1

@@ -634,6 +634,39 @@ pub mod user {
         let _ = v;
     }
 
+    /// Words of a thread's hardware debug state ([`load_debug`]): amd64 keeps `DR0` to `DR3`,
+    /// `DR6` and `DR7` in the first six; arm64 keeps `struct dbreg`'s 520 bytes (FreeBSD's layout).
+    pub const DEBUG_WORDS: usize = 65;
+
+    /// Loads the user's hardware breakpoints and watchpoints into this CPU.
+    ///
+    /// # Safety
+    ///
+    /// Call with interrupts masked, for the thread about to run here, with a state the kernel
+    /// validated (user addresses only, no reserved bits).
+    pub unsafe fn load_debug(words: &[u64; DEBUG_WORDS]) {
+        #[cfg(target_os = "none")]
+        // SAFETY: per the contract.
+        unsafe {
+            super::abyss_hal_load_debug(words.as_ptr());
+        }
+        #[cfg(not(target_os = "none"))]
+        let _ = words;
+    }
+
+    /// Turns this CPU's hardware breakpoints and watchpoints off.
+    ///
+    /// # Safety
+    ///
+    /// Call with interrupts masked.
+    pub unsafe fn clear_debug() {
+        #[cfg(target_os = "none")]
+        // SAFETY: per the contract.
+        unsafe {
+            super::abyss_hal_clear_debug();
+        }
+    }
+
     /// This CPU's second user thread register: amd64's GS base; arm64 has
     /// none (0).
     #[must_use]
@@ -743,6 +776,8 @@ unsafe extern "Rust" {
     fn abyss_hal_set_kernel_stack(top: u64);
     fn abyss_hal_user_tls() -> u64;
     fn abyss_hal_set_user_tls(v: u64);
+    fn abyss_hal_load_debug(words: *const u64);
+    fn abyss_hal_clear_debug();
     fn abyss_hal_user_tls2() -> u64;
     fn abyss_hal_set_user_tls2(v: u64);
 }
