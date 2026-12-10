@@ -426,3 +426,46 @@ though the games runtime can start on the `sound(4)` face after A2.
    to confirm from `specs/qcom-sc8280xp`).
 8. **Per-jail devices.** Whether a jail sees the host's devices, a subset, or an aggregate made
    for it, and how that fits jails such as the Windows games runtime's.
+
+---
+
+## 13. While the Orange Pi is away (2026-12-10)
+
+The Orange Pi 6 Plus is lent to VectraOS, so A6 cannot start. What the rest of the stages need, and
+where each can be developed and checked, from what the tree and the captured corpus
+(`tests/corpus/x870e/`) show. Nothing here was probed on the machines: reaching the X870E is the
+user's call (CLAUDE.md), and each item below that needs it says so.
+
+**What the X870E has** (corpus `linux/lspci.txt`, `linux/dmesg.txt`, `abyssbsd/devinfo.txt`): three
+High Definition Audio controllers, all of which attach today (`hdac0` to `hdac2`, each with `hdacc`
+and `hdaa`).
+
+| Controller | Codec | Today | Can be tested here |
+|---|---|---|---|
+| `1022:15e3`, the Ryzen's | Realtek ALC1220: one line out (pin `0x14`), one headphone (`0x1b`), rear and front mic (`0x18`, `0x19`), a digital out (`0x1e`) | Attaches and the widget graph is read; no stream has been run through it | Streams, mixer controls, jack sense, rerouting between line out and headphone (A4 row 3). The part that needs a person or a cable is hearing or capturing the analog output |
+| `1002:1640`, the Radeon 610M's | Radeon HDMI codec | **Plays**: a 1 kHz tone through the Dell ST2421L's audio-out, clean at 1080p60, 720p60 and 640x480 (GRAPHICS.md §16.11) | The digital path with its monitor's capabilities (short audio descriptors, speaker allocation, the codec's ELD buffer, which a test can read with no one present); audio following a mode set |
+| `10de:22bc`, the RTX 4070's | NVIDIA HDMI codec | Attaches | Nothing past attach: it waits for a display driver for the card (GRAPHICS.md §13 question 1) |
+
+The box also has AMD xHCI controllers with real USB 3 ports, which A5 needs.
+
+**By stage** (the vehicle for each stage is already in §9):
+
+| Stage | Where it goes on | What the X870E adds |
+|---|---|---|
+| A0 recorded behavior, ADR | The build server (stock FreeBSD 15.1 in bhyve with its `hda` device: `sndstat`, `mixer`, `sndctl`, `dev.hdaa`, FreeBSD's `tests/sys/sound`). The ADR is prose | The *same-machine* baseline that A4's exit asks for (`sndstat` and `dev.hdaa.N` for the ALC1220 and the Radeon codec under stock `snd_hda`): stock FreeBSD 15.1 is installed on the box's second NVMe (`fbsdroot`), booted once with BootNext. One boot, read-only, but it is the user's decision |
+| A1 `lib/pcm`, `sys/sound`, `snd-dummy`, the `sound(4)` face | Host tests and QEMU only | Nothing: no hardware is involved |
+| A2 the HD Audio driver on the engine | QEMU on both architectures (`x86_64-audio`, `aarch64-audio`; the file back end) and bhyve's `hda` for the performance gate | Nothing needed; a run on the Radeon codec is a cheap second opinion that interrupts and position reads behave on silicon |
+| A3 the native face | QEMU. Its one outside dependency, `mac_priority`, is software (M-D.2) | Nothing |
+| A4 Realtek codecs, jacks, digital outputs | **Needs the machine** | This is the stage the X870E is for. Automatic checks (no person): the mixer's amplifier gains read back through the verbs, pin sense changing when a cable is plugged, the HDMI codec's ELD matching the EDID, the hardware position advancing at the stream's rate, no underrun over a long play. The analog waveform itself needs a line-out to line-in cable, or a listener. Idle power waits for runtime power management (v1.0 deferred it) |
+| A5 `uaudio`, aggregates | The USB audio class driver and its tests in QEMU (`usb-audio` on an xHCI controller). Isochronous transfers in the USB 3 driver come first, and QEMU can test them | Real isochronous timing on AMD's xHCI, with any USB headset or DAC plugged in; unplugging under playback |
+| A6 `sky1-audio`, raw MIDI | The `sky1-audio` driver can be written from `specs/sky1-audio` and unit-tested on the host; it cannot be run. Raw MIDI and the USB MIDI class driver follow A5's USB work | A USB MIDI keyboard on the X870E's xHCI covers A6's MIDI exit ("a USB MIDI keyboard is readable as on FreeBSD"); the Orange Pi is needed only for its jack and its DisplayPort |
+
+**So** A0 to A3 and most of A5 need no hardware, and the X870E is the vehicle for A4, for real
+isochronous timing in A5, and for A6's MIDI half. Only `sky1-audio`'s running and its exit wait for the board.
+
+**What would need the user** (none done): booting stock FreeBSD 15.1 once on the box for the A0 baseline; what is
+plugged into the ALC1220's jacks, and whether a line-out to line-in cable can join two of them; a USB
+audio device and a USB MIDI keyboard for the A5 and A6 checks.
+
+**The next piece of work that moves things**, in order: A0's corpus and ADR (host and build server); then A1,
+which every later stage stands on.
