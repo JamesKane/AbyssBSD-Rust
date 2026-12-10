@@ -123,6 +123,19 @@ pub fn init_cpu() {
     // SAFETY: OSLAR_EL1 only gates debug exceptions, none of which the
     // kernel arms for itself.
     unsafe { asm!("msr oslar_el1, xzr", "isb", options(nostack)) };
+    // Kernel debug (`MDSCR_EL1.KDE`, bit 13) stays off whatever the firmware left, so that no
+    // watchpoint a user thread sets can take an exception in the kernel.
+    // SAFETY: clears one bit of MDSCR_EL1; no kernel debug exception is wanted.
+    unsafe {
+        asm!(
+            "mrs {v}, mdscr_el1",
+            "bic {v}, {v}, #(1 << 13)",
+            "msr mdscr_el1, {v}",
+            "isb",
+            v = out(reg) _,
+            options(nostack)
+        )
+    };
     // SAFETY: this CPU's timer access controls for EL0; the kernel's own
     // timer use is unaffected.
     unsafe {

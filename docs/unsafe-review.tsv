@@ -14,7 +14,7 @@ arch/aarch64/src/mmu.rs	4e00fa958d1932cb	9	ceb84c49+	review agent (Claude Sonnet
 arch/aarch64/src/smp.rs	0bb736439dc0daa3	6	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/aarch64/src/timer.rs	93a9aa4d9a882db2	4	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/aarch64/src/trap.rs	626559eee95d441d	10	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-arch/aarch64/src/user.rs	1870bfeb4d9b1aa4	41	d29594a5	self-review by Claude Sonnet 5.5 (solo, not independent); see UNSAFE-REVIEW.md
+arch/aarch64/src/user.rs	2b50f8f6f09de3f5	42	7dd711bd	self-review by Claude Sonnet 5.5 after Fable 5.2 independent review of 76269554
 arch/hal/src/lib.rs	63cba3f9475e4070	57	d29594a5	self-review by Claude Sonnet 5.5 (solo, not independent); see UNSAFE-REVIEW.md
 arch/x86_64/mem/src/lib.rs	721ff427e70e3261	16	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/x86_64/src/apic.rs	0e24233e141e6ac0	19	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead

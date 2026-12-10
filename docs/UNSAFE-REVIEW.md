@@ -291,6 +291,7 @@ A change of comments or of safe code does not make a file stale.
 
 FILES: 15 reviewed of 15 with unsafe
 - Self-review, 2026-12-10 (Claude Sonnet 5.5, solo; not an independent review), hardware breakpoints and watchpoints: `write_debug_reg` writes `DBGB{V,C}R<n>_EL1` and `DBGW{V,C}R<n>_EL1`, only for `n` below the counts `ID_AA64DFR0_EL1` gives (the loop bounds), and only with `MDSCR_EL1.MDE` clear (`load_debug` turns it off first and on again, last, when a control register has its enable bit set); an out of range pair is ignored by the match. The control registers' fields were validated by `set_dbregs` (EL0 only, unlinked, no kernel addresses), and `KDE` stays clear, so EL1 takes no debug exceptions. `set_mde` is a read-modify-write of `MDSCR_EL1` that leaves the software step bit and the rest, with interrupts masked, so it cannot interleave with `sync_step`. The OS lock is open (`init_cpu`).
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo), after Fable 5.2's review: `init_cpu` clears `MDSCR_EL1.KDE` (a read-modify-write of one bit, interrupts not yet relevant at boot) so firmware cannot leave kernel debug on.
 
 ### arch/hal/src/lib.rs
 - Sites: 64
