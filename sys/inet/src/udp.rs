@@ -368,6 +368,16 @@ impl Socket {
                     }
                 }
             };
+            // `prison_remote_ip4` and `prison_remote_ip6`: loopback is the jail's primary address.
+            let mut dst = dst;
+            if let Some(j) = &cred.jail {
+                let af = if dst.family == Family::Inet {
+                    crate::jailnet::Af::Inet
+                } else {
+                    crate::jailnet::Af::Inet6
+                };
+                j.remote(af, &mut dst.addr)?;
+            }
             if dst.family == Family::Inet {
                 let a = v4_of(&dst.addr);
                 if is_broadcast4(&a) && self.so_options() & SO_BROADCAST == 0 {

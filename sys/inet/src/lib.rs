@@ -50,6 +50,7 @@ pub mod igmp;
 pub mod in6;
 pub mod ip;
 pub mod ip6;
+pub mod jailnet;
 mod md5;
 pub mod mld6;
 pub mod nd6;
@@ -130,7 +131,7 @@ impl Proto {
 
 /// What the caller may do that needs privilege, decided by the kernel's
 /// `priv_check` once per call.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Cred {
     pub uid: u32,
     /// `PRIV_NETINET_RESERVEDPORT`.
@@ -141,6 +142,8 @@ pub struct Cred {
     pub bindany: bool,
     /// `PRIV_NETINET_RAW`.
     pub raw: bool,
+    /// The caller's jail's address policy (`cr_prison`), if it is in a jail.
+    pub jail: Option<Arc<jailnet::JailNet>>,
 }
 
 impl Cred {
@@ -153,6 +156,7 @@ impl Cred {
             reuseport: true,
             bindany: true,
             raw: true,
+            jail: None,
         }
     }
 }
@@ -654,7 +658,9 @@ impl Socket {
             wake_owed: core::sync::atomic::AtomicU8::new(0),
             tls_tx: sync::PreemptLock::new(None),
         });
-        table.lock().alloc_with(&so, cred.uid, init);
+        table
+            .lock()
+            .alloc_with(&so, cred.uid, cred.jail.clone(), init);
         so
     }
 

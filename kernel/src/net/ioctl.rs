@@ -588,12 +588,16 @@ fn ifconf(arg: &mut [u8]) -> Result<usize, Errno> {
         .map_err(|_| Errno::EINVAL)?;
     let ptr = u64::from_ne_bytes(arg[8..16].try_into().unwrap_or([0; 8]));
     let mut out = Vec::new();
+    let jail = crate::fs::inet::cred().jail;
     {
         let vn = curvnet();
         let n = vn.net.lock();
         for i in &n.ifaces {
             let mut entries = alloc::vec![inet::rtmsg::link_sockaddr(i)];
             for a in &i.addrs {
+                if !visible(&jail, a) {
+                    continue;
+                }
                 entries.push(match a.family {
                     Family::Inet => sin(v4_of(&a.addr)),
                     Family::Inet6 => inet::addr::sockaddr_in6(
@@ -642,9 +646,27 @@ fn req_addr6(arg: &[u8], at: usize) -> Option<In6> {
     })
 }
 
+/// `prison_if`: whether a jail sees the address (all of them out of any jail, only its own
+/// within one).
+fn visible(jail: &Option<alloc::sync::Arc<inet::jailnet::JailNet>>, a: &Ifaddr) -> bool {
+    use inet::jailnet::Af;
+    jail.as_ref().is_none_or(|j| {
+        j.allows(
+            match a.family {
+                Family::Inet => Af::Inet,
+                Family::Inet6 => Af::Inet6,
+            },
+            &a.addr,
+        )
+    })
+}
+
 fn first4(i: &Ifnet, want: Option<[u8; 4]>) -> Option<&Ifaddr> {
+    let jail = crate::fs::inet::cred().jail;
     i.addrs.iter().find(|a| {
-        a.family == Family::Inet && want.is_none_or(|w| w == [0; 4] || v4_of(&a.addr) == w)
+        a.family == Family::Inet
+            && want.is_none_or(|w| w == [0; 4] || v4_of(&a.addr) == w)
+            && visible(&jail, a)
     })
 }
 

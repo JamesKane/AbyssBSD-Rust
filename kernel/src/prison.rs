@@ -131,9 +131,16 @@ pub(crate) struct Prison {
     /// Its network stack (`pr_vnet`): its own with `vnet=new`, else its
     /// parent's.
     vnet: Arc<net::Vnet>,
+    /// The addresses it may use (`pr_addrs`, `PR_IP4`, `PR_IP6`).
+    ipnet: Arc<inet::jailnet::JailNet>,
 }
 
 impl Prison {
+    /// Its address policy.
+    pub(crate) fn ipnet(&self) -> &Arc<inet::jailnet::JailNet> {
+        &self.ipnet
+    }
+
     pub(crate) const fn id(&self) -> i32 {
         self.id
     }
@@ -570,6 +577,7 @@ pub(crate) fn prison0() -> &'static Arc<Prison> {
             descs: SpinLock::new(Vec::new()),
             cpuset: crate::cpuset::DEFAULT,
             vnet: Arc::clone(net::vnet0()),
+            ipnet: inet::jailnet::JailNet::new(None, false),
         }));
     }
     PRISON0.get().expect("prison0 set")
@@ -582,6 +590,15 @@ pub(crate) fn of(c: &Ucred) -> Arc<Prison> {
         .and_then(|j| j.as_any().downcast_ref::<Prison>())
         .and_then(|p| find_any(p.id))
         .unwrap_or_else(|| Arc::clone(prison0()))
+}
+
+/// The address policy of the jail credential `c` is in, if it is in one
+/// (`cr_prison`'s `pr_addrs`): no lookup, so the packet paths may ask.
+pub(crate) fn ipnet_of(c: &Ucred) -> Option<Arc<inet::jailnet::JailNet>> {
+    c.jail
+        .as_ref()
+        .and_then(|j| j.as_any().downcast_ref::<Prison>())
+        .map(|p| Arc::clone(&p.ipnet))
 }
 
 /// The calling process's prison.
@@ -730,6 +747,7 @@ pub(crate) fn create(n: New) -> Arc<Prison> {
         } else {
             Arc::clone(&n.parent.vnet)
         },
+        ipnet: inet::jailnet::JailNet::new(Some(Arc::clone(&n.parent.ipnet)), n.vnet),
     });
     let mut jails = JAILS.lock();
     let at = jails

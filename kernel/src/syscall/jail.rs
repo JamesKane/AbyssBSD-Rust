@@ -19,6 +19,8 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::Cell;
 use core::sync::atomic::Ordering;
+use inet::jailnet::Af;
+use net::addr::In6;
 
 use abi::errno::Errno;
 use sched::Sleepable;
@@ -118,6 +120,11 @@ impl Opts {
         Some(o)
     }
 
+    /// `name`'s value as given, if passed (`vfs_getopt`).
+    fn raw(&self, name: &str) -> Option<&[u8]> {
+        self.find(name).map(|o| o.value.as_deref().unwrap_or(&[]))
+    }
+
     /// Whether `name` was passed (`vfs_flagopt`).
     fn flag(&self, name: &str) -> bool {
         self.find(name).is_some()
@@ -160,6 +167,23 @@ impl Opts {
         // larger (`vfs_getopts`).
         let end = v.iter().position(|&c| c == 0).unwrap_or(v.len() - 1);
         Ok(Some(v[..end].to_vec()))
+    }
+
+    /// `vfs_setopt_part`: `bytes` as `name`'s value, in a buffer that may be larger; its length
+    /// goes back in the `iovec` (with no buffer, only the length does). `EINVAL` if it does not fit.
+    fn set_part(&self, name: &str, bytes: &[u8]) -> Result<(), Errno> {
+        let Some(o) = self.find(name) else {
+            return Ok(());
+        };
+        if o.addr != 0 {
+            if o.len < bytes.len() {
+                return Err(Errno::EINVAL);
+            }
+            uaccess::copy_out(o.addr, bytes).map_err(|_| Errno::EFAULT)?;
+        }
+        UserPtr::<u64>::new(o.len_at)
+            .write(&(bytes.len() as u64))
+            .map_err(|_| Errno::EFAULT)
     }
 
     /// Writes `bytes` as `name`'s value (`vfs_setopt`): `EINVAL` unless
@@ -256,6 +280,77 @@ pub(super) fn jail_set(s: &Sleepable, iov: u64, iovcnt: u64, flags: u64) -> SysR
 
 type SetError = (Errno, String);
 
+/// What a `jail_set` asked for one address family.
+#[derive(Default)]
+struct IpAsk {
+    ch: bool,
+    user: bool,
+    list: Option<Vec<In6>>,
+}
+
+/// `prison_ip_conflict_check`: whether another jail below `ppr`'s nearest network stack
+/// already has any of `list` (two jails may share one address only if each has just it).
+fn ip_conflict(ppr: &Arc<Prison>, pr: &Arc<Prison>, af: Af, list: &[In6]) -> bool {
+    let mut top = Arc::clone(ppr);
+    while !top.ipnet().owns_vnet() && !top.is_prison0() {
+        let Some(up) = top.parent().cloned() else {
+            break;
+        };
+        top = up;
+    }
+    for d in prison::descendants(&top) {
+        if Arc::ptr_eq(&d, pr) || !d.is_alive() || d.ipnet().owns_vnet() {
+            continue;
+        }
+        // Not through a jail that ends the search below it.
+        let mut skip = false;
+        let mut a = d.parent().cloned();
+        while let Some(x) = a {
+            if Arc::ptr_eq(&x, &top) {
+                break;
+            }
+            if Arc::ptr_eq(&x, pr)
+                || !x.is_alive()
+                || x.ipnet().owns_vnet()
+                || x.ipnet().restricted(af)
+            {
+                skip = true;
+                break;
+            }
+            a = x.parent().cloned();
+        }
+        if skip || !d.ipnet().restricted(af) {
+            continue;
+        }
+        let theirs = d.ipnet().addrs(af);
+        if theirs.is_empty() || (list.len() == 1 && theirs.len() == 1) {
+            continue;
+        }
+        if list.iter().any(|a| d.ipnet().check(af, a).is_ok()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// `prison_ip_restrict` on every jail below `pr` that shares its network stack.
+fn restrict_below(pr: &Arc<Prison>, af: Af) {
+    for d in prison::descendants(pr) {
+        let mut a = Some(Arc::clone(&d));
+        let mut own = false;
+        while let Some(x) = a {
+            if Arc::ptr_eq(&x, pr) {
+                break;
+            }
+            own |= x.ipnet().owns_vnet();
+            a = x.parent().cloned();
+        }
+        if !own {
+            d.ipnet().restrict(af);
+        }
+    }
+}
+
 fn plain(e: Errno) -> SetError {
     (e, String::new())
 }
@@ -314,6 +409,10 @@ fn set(
         ch_flags |= flags::PERSIST;
     }
     ch_flags |= pr_flags;
+    // What was asked of each address family: `ch` it was named (`PR_IPn_USER` in
+    // `ch_flags`), `user` it is restricted by the caller (`new` or `disable`, or
+    // addresses), and the addresses.
+    let mut ip = [IpAsk::default(), IpAsk::default()];
     // Jailsys parameters: `host` (new or inherit), and the rest, which are
     // remembered as their answer only.
     for name in [
@@ -334,6 +433,17 @@ fn set(
                 ch_flags |= flags::VNET;
             }
             ("vnet", JAIL_SYS_INHERIT) => ch_flags |= flags::VNET,
+            ("ip4" | "ip6", JAIL_SYS_DISABLE | JAIL_SYS_NEW | JAIL_SYS_INHERIT) => {
+                let a = &mut ip[usize::from(name == "ip6")];
+                a.ch = true;
+                a.user = v != JAIL_SYS_INHERIT;
+                if flags & JAIL_UPDATE != 0 {
+                    return Err(said(
+                        Errno::EINVAL,
+                        alloc::format!("{name} cannot be changed after creation"),
+                    ));
+                }
+            }
             (_, JAIL_SYS_DISABLE | JAIL_SYS_NEW | JAIL_SYS_INHERIT) => {}
             _ => return Err(plain(Errno::EINVAL)),
         }
@@ -343,6 +453,38 @@ fn set(
     }
     if flags & (JAIL_CREATE | JAIL_ATTACH) == JAIL_CREATE && pr_flags & flags::PERSIST == 0 {
         return Err(said(Errno::EINVAL, "new jail must persist or attach"));
+    }
+    // `ip4.addr` and `ip6.addr`: naming them restricts the family to them.
+    for (n, (name, af, size, what)) in [
+        ("ip4.addr", Af::Inet, 4usize, "IPv4"),
+        ("ip6.addr", Af::Inet6, 16, "IPv6"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Some(raw) = opts.raw(name) else {
+            continue;
+        };
+        if raw.len() % size != 0 {
+            return Err(plain(Errno::EINVAL));
+        }
+        ip[n].ch = true;
+        ip[n].user = true;
+        if !raw.is_empty() {
+            if raw.len() / size > 255 {
+                return Err(said(
+                    Errno::EINVAL,
+                    alloc::format!("too many {what} addresses"),
+                ));
+            }
+            ip[n].list = Some(inet::jailnet::parse(af, raw).ok_or_else(|| plain(Errno::EINVAL))?);
+        }
+    }
+    if ch_flags & flags::VNET != 0 && (ip[0].ch || ip[1].ch) {
+        return Err(said(
+            Errno::EINVAL,
+            "vnet jails cannot have IP address restrictions",
+        ));
     }
     // allow.* and allow.no*, allow.mount.* likewise.
     let (mut pr_allow, mut ch_allow) = (0u32, 0u32);
@@ -583,6 +725,54 @@ fn set(
         }
         Err(e)
     };
+    // A new jail with no network stack of its own: a family nobody named is
+    // disabled, one left to `inherit` takes the parent's settings.
+    if created && pr_flags & flags::VNET == 0 {
+        for (n, af) in [Af::Inet, Af::Inet6].into_iter().enumerate() {
+            if !ip[n].ch {
+                pr.ipnet().set_disabled(af);
+            } else if !ip[n].user {
+                pr.ipnet().inherit(af);
+            }
+        }
+    }
+    if !created {
+        let own = pr.settings().flags & flags::VNET != 0;
+        if own && (ip[0].ch || ip[1].ch) {
+            return fail(said(
+                Errno::EINVAL,
+                "vnet jails cannot have IP address restrictions",
+            ));
+        }
+        for (n, (af, name)) in [(Af::Inet, "ip4"), (Af::Inet6, "ip6")]
+            .into_iter()
+            .enumerate()
+        {
+            if ip[n].ch && ip[n].user != pr.ipnet().user(af) {
+                return fail(said(
+                    Errno::EINVAL,
+                    alloc::format!("{name} cannot be changed after creation"),
+                ));
+            }
+        }
+    }
+    for (n, (af, what)) in [(Af::Inet, "IPv4"), (Af::Inet6, "IPv6")]
+        .into_iter()
+        .enumerate()
+    {
+        let Some(list) = &ip[n].list else {
+            continue;
+        };
+        if ppr.ipnet().restricted(af) && !ppr.ipnet().list_contains_all(af, list) {
+            return fail(plain(Errno::EPERM));
+        }
+        if ip_conflict(&ppr, &pr, af, list) {
+            return fail(said(
+                Errno::EADDRINUSE,
+                alloc::format!("{what} addresses clash"),
+            ));
+        }
+    }
     if slevel.is_some_and(|l| l < ps.securelevel) {
         return fail(plain(Errno::EPERM));
     }
@@ -607,15 +797,23 @@ fn set(
     if pr_allow & !ps.allow & !differences != 0 {
         return fail(plain(Errno::EPERM));
     }
-    // Source address selection: always on, with no addresses to choose
-    // between.
-    for name in [
-        "ip4.saddrsel",
-        "ip4.nosaddrsel",
-        "ip6.saddrsel",
-        "ip6.nosaddrsel",
-    ] {
-        let _ = opts.flag(name);
+    // Source address selection: a jail's own setting, on by default.
+    let mut saddrsel = [None, None];
+    for (n, (on, off)) in [
+        ("ip4.saddrsel", "ip4.nosaddrsel"),
+        ("ip6.saddrsel", "ip6.nosaddrsel"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (a, b) = (opts.flag(on), opts.flag(off));
+        saddrsel[n] = if a {
+            Some(true)
+        } else if b {
+            Some(false)
+        } else {
+            None
+        };
     }
     if let Some(u) = opts.unknown() {
         return fail(said(
@@ -624,6 +822,15 @@ fn set(
         ));
     }
     // Set what was asked.
+    for (n, af) in [Af::Inet, Af::Inet6].into_iter().enumerate() {
+        if let Some(on) = saddrsel[n] {
+            pr.ipnet().set_saddrsel(af, on);
+        }
+        if ip[n].user {
+            pr.ipnet().set_list(af, ip[n].list.take());
+            restrict_below(&pr, af);
+        }
+    }
     if let Some(l) = slevel {
         pr.update(|st| st.securelevel = l);
         for d in prison::descendants(&pr) {
@@ -1126,8 +1333,18 @@ fn get(
         JAIL_SYS_INHERIT
     };
     opts.set_int("vnet", vnet).map_err(e)?;
-    for name in ["ip4", "ip6", "sysvmsg", "sysvsem", "sysvshm"] {
+    for name in ["sysvmsg", "sysvsem", "sysvshm"] {
         opts.set_int(name, JAIL_SYS_INHERIT).map_err(e)?;
+    }
+    // `ip4` and `ip6`: a restriction the caller set (`new` and `disable` share one flag, so
+    // FreeBSD reports `disable` for both), else `inherit`.
+    for (name, af) in [("ip4", Af::Inet), ("ip6", Af::Inet6)] {
+        let v = if pr.ipnet().user(af) {
+            JAIL_SYS_DISABLE
+        } else {
+            JAIL_SYS_INHERIT
+        };
+        opts.set_int(name, v).map_err(e)?;
     }
     for &(n, bit) in prison::ALLOW_NAMES {
         let on = st.allow & bit != 0;
@@ -1151,12 +1368,17 @@ fn get(
     }
     // jls asks for the addresses; there are none. Source address
     // selection is on, as for every new prison (`_PR_IP_SADDRSEL`).
-    opts.set("ip4.addr", &[]).map_err(e)?;
-    opts.set("ip6.addr", &[]).map_err(e)?;
-    for family in ["ip4", "ip6"] {
-        opts.set_int(&alloc::format!("{family}.saddrsel"), 1)
+    for (name, af) in [("ip4", Af::Inet), ("ip6", Af::Inet6)] {
+        let list = pr.ipnet().addrs(af);
+        opts.set_part(
+            &alloc::format!("{name}.addr"),
+            &inet::jailnet::unparse(af, &list),
+        )
+        .map_err(e)?;
+        let on = pr.ipnet().saddrsel(af);
+        opts.set_int(&alloc::format!("{name}.saddrsel"), i32::from(on))
             .map_err(e)?;
-        opts.set_int(&alloc::format!("{family}.nosaddrsel"), 0)
+        opts.set_int(&alloc::format!("{name}.nosaddrsel"), i32::from(!on))
             .map_err(e)?;
     }
     if let Some(u) = opts.unknown() {
@@ -1180,8 +1402,24 @@ pub(super) fn jail(s: &Sleepable, ptr: u64) -> SysResult {
         return Err(Errno::EINVAL);
     }
     let j = UserPtr::<abi::jail::Jail>::new(ptr).read()?;
-    if j.ip4s > 0 || j.ip6s > 0 {
-        return Err(Errno::EINVAL);
+    // The addresses (`kern_jail`: each family is named, even with none).
+    let mut lists: [Option<Vec<In6>>; 2] = [None, None];
+    for (n, (af, count, at, size)) in [
+        (Af::Inet, j.ip4s, j.ip4, 4usize),
+        (Af::Inet6, j.ip6s, j.ip6, 16),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let count = usize::try_from(count).map_err(|_| Errno::EINVAL)?;
+        if count > 255 {
+            return Err(Errno::EINVAL);
+        }
+        if count > 0 {
+            let mut raw = alloc::vec![0u8; count * size];
+            uaccess::copy_in(&mut raw, at)?;
+            lists[n] = Some(inet::jailnet::parse(af, &raw).ok_or(Errno::EINVAL)?);
+        }
     }
     let p = process()?;
     p.priv_check(Priv::JailSet)?;
@@ -1225,6 +1463,26 @@ pub(super) fn jail(s: &Sleepable, ptr: u64) -> SysResult {
         osreldate: None,
         vnet: false,
     });
+    for (n, (af, what)) in [(Af::Inet, "IPv4"), (Af::Inet6, "IPv6")]
+        .into_iter()
+        .enumerate()
+    {
+        let bad = lists[n].as_ref().and_then(|list| {
+            if mypr.ipnet().restricted(af) && !mypr.ipnet().list_contains_all(af, list) {
+                Some(Errno::EPERM)
+            } else if ip_conflict(&mypr, &pr, af, list) {
+                Some(Errno::EADDRINUSE)
+            } else {
+                None
+            }
+        });
+        let _ = what;
+        if let Some(e) = bad {
+            pr.remove();
+            return Err(e);
+        }
+        pr.ipnet().set_list(af, lists[n].take());
+    }
     if let Some(h) = host {
         pr.update(|st| st.hostname = h.into_bytes());
     }

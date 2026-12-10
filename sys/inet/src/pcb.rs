@@ -29,6 +29,7 @@ use crate::addr::{
     ANY, In6, LOOPBACK6, Sockaddr, from_v4, is_broadcast4, is_multicast4, is_multicast6,
     is_unspecified, is_v4mapped, v4_of,
 };
+use crate::jailnet::{Af, JailNet};
 use crate::{Cred, Family, Proto, Socket, tune};
 
 /// One PCB (`struct inpcb`).
@@ -56,6 +57,8 @@ pub struct Pcb {
     pub hashed: bool,
     /// The creator's uid (`inp_cred->cr_uid`).
     pub uid: u32,
+    /// The creator's jail's address policy (`inp_cred->cr_prison`); `None` out of any jail.
+    pub jail: Option<Arc<JailNet>>,
     /// `inp_gencnt`.
     pub gencnt: u64,
     /// A TCP connection in `TIME_WAIT` after its socket went: when it
@@ -71,6 +74,30 @@ pub struct Pcb {
     /// Its entry in the table's connected hash for the packet paths, as
     /// last published.
     conn: Option<crate::pcbhash::Conn>,
+}
+
+/// A jailed socket's source: the jail's primary address when it may not choose, or when the
+/// route's choice is not one of its addresses (`in_pcbladdr`, `in6_selectsrc`).
+fn jail_source(jail: &Option<Arc<JailNet>>, af: Af, chosen: In6) -> Result<In6, Errno> {
+    let Some(j) = jail else {
+        return Ok(chosen);
+    };
+    if let Some(f) = j.forced_source(af) {
+        return Ok(f);
+    }
+    if j.allows(af, &chosen) {
+        return Ok(chosen);
+    }
+    match j.primary(af)? {
+        Some(p) => Ok(p),
+        None => Err(Errno::EADDRNOTAVAIL),
+    }
+}
+
+/// `prison_equal_ipN`: whether two creators' jails share one address policy (always, out of
+/// any jail).
+fn same_jail(a: &Option<Arc<JailNet>>, b: &Option<Arc<JailNet>>, af: Af) -> bool {
+    (a.is_none() && b.is_none()) || JailNet::equal(a, b, af)
 }
 
 /// A hashed PCB's place in the lookup indices: its VNET, ports, and
@@ -304,7 +331,13 @@ impl Table {
     /// `in_pcballoc`: `so`'s PCB, unbound; then `init` on the PCB before anything can look it
     /// up (`syncache_socket` filling in a connection's addresses), and
     /// into the lookups as it then stands: one hold of the table.
-    pub(crate) fn alloc_with(&mut self, so: &Arc<Socket>, uid: u32, init: impl FnOnce(&mut Pcb)) {
+    pub(crate) fn alloc_with(
+        &mut self,
+        so: &Arc<Socket>,
+        uid: u32,
+        jail: Option<Arc<JailNet>>,
+        init: impl FnOnce(&mut Pcb),
+    ) {
         use core::sync::atomic::Ordering::Relaxed;
         let (vflag, mut flags) = match so.family {
             Family::Inet => (INP_IPV4, 0),
@@ -350,6 +383,7 @@ impl Table {
                 zone: 0,
                 hashed: false,
                 uid,
+                jail,
                 gencnt: self.gencnt,
                 tw_until: None,
                 ip_p: match so.proto {
@@ -628,6 +662,7 @@ impl Table {
         lport: u16,
         wildcard: bool,
         exclude: u64,
+        jail: &Option<Arc<JailNet>>,
     ) -> Option<&Pcb> {
         let laddr_any = laddr == [0; 4];
         if !wildcard {
@@ -638,14 +673,21 @@ impl Table {
                     && p.v4()
                     && p.wild()
                     && p.laddr4() == laddr
-                    && p.lport == lport)
-                    .then_some(p)
+                    && p.lport == lport
+                    && same_jail(&p.jail, jail, Af::Inet))
+                .then_some(p)
             });
         }
         let mut best = None;
         let mut matchwild = 3 + MAPPED_COST;
         for (id, p) in self.on_port(vnet, lport) {
-            if id == exclude || p.vnet.id != vnet || !p.hashed || p.lport != lport || !p.v4() {
+            if id == exclude
+                || p.vnet.id != vnet
+                || !p.hashed
+                || p.lport != lport
+                || !p.v4()
+                || !same_jail(&p.jail, jail, Af::Inet)
+            {
                 continue;
             }
             let mut w = 0;
@@ -683,6 +725,7 @@ impl Table {
         lport: u16,
         wildcard: bool,
         exclude: u64,
+        jail: &Option<Arc<JailNet>>,
     ) -> Option<&Pcb> {
         let laddr_any = is_unspecified(laddr);
         if !wildcard {
@@ -693,14 +736,21 @@ impl Table {
                     && p.v6()
                     && p.wild()
                     && p.laddr == *laddr
-                    && p.lport == lport)
-                    .then_some(p)
+                    && p.lport == lport
+                    && same_jail(&p.jail, jail, Af::Inet6))
+                .then_some(p)
             });
         }
         let mut best = None;
         let mut matchwild = 3;
         for (id, p) in self.on_port(vnet, lport) {
-            if id == exclude || p.vnet.id != vnet || !p.hashed || p.lport != lport || !p.v6() {
+            if id == exclude
+                || p.vnet.id != vnet
+                || !p.hashed
+                || p.lport != lport
+                || !p.v6()
+                || !same_jail(&p.jail, jail, Af::Inet6)
+            {
                 continue;
             }
             let mut w = 0;
@@ -761,24 +811,39 @@ impl Table {
     /// the connected PCBs, for a segment whose connection has just gone.
     #[must_use]
     pub fn lookup4_listener(&self, vnet: u32, laddr: [u8; 4], lport: u16) -> Option<&Pcb> {
-        let (mut exact_l, mut wild, mut wild_mapped) = (None, None, None);
+        // A jail's socket comes first (a jailed exact match at once, then a jailed wildcard),
+        // and only for the addresses of its jail; then the others (`in_pcblookup_hash_wild_locked`).
+        let (mut exact_l, mut wild, mut wild_mapped, mut jail_wild) = (None, None, None, None);
         for p in self.on_port_wild(vnet, lport) {
             if p.vnet.id != vnet || !p.hashed || !p.v4() || !p.wild() || p.lport != lport {
                 continue;
             }
+            let injail = p.jail.as_ref().is_some_and(|j| j.restricted(Af::Inet));
+            if injail
+                && p.jail
+                    .as_ref()
+                    .is_some_and(|j| !j.allows(Af::Inet, &from_v4(laddr)))
+            {
+                continue;
+            }
             if p.laddr4() == laddr {
+                if injail {
+                    return Some(p);
+                }
                 if exact_l.is_none() {
                     exact_l = Some(p);
                 }
             } else if p.laddr4() == [0; 4] {
                 if p.vflag & INP_IPV6PROTO != 0 {
                     wild_mapped = Some(p);
+                } else if injail {
+                    jail_wild = Some(p);
                 } else {
                     wild = Some(p);
                 }
             }
         }
-        exact_l.or(wild).or(wild_mapped)
+        jail_wild.or(exact_l).or(wild).or(wild_mapped)
     }
 
     /// `in6_pcblookup_hash_locked`.
@@ -811,20 +876,31 @@ impl Table {
     /// [`Table::lookup4_listener`] for IPv6.
     #[must_use]
     pub fn lookup6_listener(&self, vnet: u32, laddr: &In6, lport: u16) -> Option<&Pcb> {
-        let (mut exact_l, mut wild) = (None, None);
+        let (mut exact_l, mut wild, mut jail_wild) = (None, None, None);
         for p in self.on_port_wild(vnet, lport) {
             if p.vnet.id != vnet || !p.hashed || !p.v6() || !p.wild() || p.lport != lport {
                 continue;
             }
+            let injail = p.jail.as_ref().is_some_and(|j| j.restricted(Af::Inet6));
+            if injail && p.jail.as_ref().is_some_and(|j| !j.allows(Af::Inet6, laddr)) {
+                continue;
+            }
             if p.laddr == *laddr {
+                if injail {
+                    return Some(p);
+                }
                 if exact_l.is_none() {
                     exact_l = Some(p);
                 }
             } else if is_unspecified(&p.laddr) {
-                wild = Some(p);
+                if injail {
+                    jail_wild = Some(p);
+                } else {
+                    wild = Some(p);
+                }
             }
         }
-        exact_l.or(wild)
+        jail_wild.or(exact_l).or(wild)
     }
 
     /// The socket a packet from `src` to `dst` reaches (`family` the
@@ -895,14 +971,14 @@ impl Table {
         if !is_multicast4(&laddr) && !cred.reuseport {
             // Another user's binding of the port is refused, unless it
             // is a connected stream's (a unique four-tuple).
-            if let Some(t) = self.local4(me.vnet.id, laddr, lport, true, id)
+            if let Some(t) = self.local4(me.vnet.id, laddr, lport, true, id, &cred.jail)
                 && (!so_type_stream || t.wild())
                 && me.uid != t.uid
             {
                 return Err(Errno::EADDRINUSE);
             }
         }
-        if let Some(t) = self.local4(me.vnet.id, laddr, lport, wildcard, id)
+        if let Some(t) = self.local4(me.vnet.id, laddr, lport, wildcard, id, &cred.jail)
             && (reuseport | reuseport_lb) & so_options_of(t) == 0
             && (laddr != [0; 4]
                 || t.laddr4() != [0; 4]
@@ -949,27 +1025,27 @@ impl Table {
         reserved(lport, cred)?;
         let dual = me.flags & inp::IPV6_V6ONLY == 0 && is_unspecified(laddr);
         if !is_multicast6(laddr) && !cred.reuseport {
-            if let Some(t) = self.local6(me.vnet.id, laddr, lport, true, id)
+            if let Some(t) = self.local6(me.vnet.id, laddr, lport, true, id, &cred.jail)
                 && (!so_type_stream || t.wild())
                 && me.uid != t.uid
             {
                 return Err(Errno::EADDRINUSE);
             }
             if dual
-                && let Some(t) = self.local4(me.vnet.id, [0; 4], lport, true, id)
+                && let Some(t) = self.local4(me.vnet.id, [0; 4], lport, true, id, &cred.jail)
                 && (!so_type_stream || t.wild())
                 && me.uid != t.uid
             {
                 return Err(Errno::EADDRINUSE);
             }
         }
-        if let Some(t) = self.local6(me.vnet.id, laddr, lport, wildcard, id)
+        if let Some(t) = self.local6(me.vnet.id, laddr, lport, wildcard, id, &cred.jail)
             && (reuseport | reuseport_lb) & so_options_of(t) == 0
         {
             return Err(Errno::EADDRINUSE);
         }
         if dual
-            && let Some(t) = self.local4(me.vnet.id, [0; 4], lport, wildcard, id)
+            && let Some(t) = self.local4(me.vnet.id, [0; 4], lport, wildcard, id, &cred.jail)
             && (reuseport | reuseport_lb) & so_options_of(t) == 0
             && (t.laddr4() != [0; 4] || t.vflag & INP_IPV6PROTO != 0)
         {
@@ -1045,10 +1121,16 @@ impl Table {
                     .lookup6(vn, &d.addr, d.port, laddr, lport, wildcard)
                     .is_some(),
                 None if v6 => {
-                    self.local6(vn, laddr, lport, wildcard, id).is_some()
-                        || (dual && self.local4(vn, v4_of(laddr), lport, wildcard, id).is_some())
+                    self.local6(vn, laddr, lport, wildcard, id, &cred.jail)
+                        .is_some()
+                        || (dual
+                            && self
+                                .local4(vn, v4_of(laddr), lport, wildcard, id, &cred.jail)
+                                .is_some())
                 }
-                None => self.local4(vn, v4_of(laddr), lport, wildcard, id).is_some(),
+                None => self
+                    .local4(vn, v4_of(laddr), lport, wildcard, id, &cred.jail)
+                    .is_some(),
             };
             if !taken {
                 return Ok(lport);
@@ -1080,6 +1162,20 @@ impl Table {
         }
         let wildcard = sooptions & (SO_REUSEADDR | SO_REUSEPORT | SO_REUSEPORT_LB) == 0;
         let saved = me.vflag;
+        // A jailed socket binds the address of its jail that stands for the one asked
+        // (`prison_local_ip4`, `prison_local_ip6`): the primary for the wildcard of a
+        // one-address jail and for loopback.
+        let mut sa = *sa;
+        if let Some(j) = &cred.jail {
+            let v6only = me.flags & inp::IPV6_V6ONLY != 0;
+            let af = if so.family == Family::Inet || (!v6only && is_v4mapped(&sa.addr)) {
+                Af::Inet
+            } else {
+                Af::Inet6
+            };
+            j.local(af, &mut sa.addr, v6only)?;
+        }
+        let sa = &sa;
         match so.family {
             Family::Inet => {
                 let a = v4_of(&sa.addr);
@@ -1280,7 +1376,12 @@ impl Table {
         if dst.port == 0 {
             return Err(Errno::EADDRNOTAVAIL);
         }
-        let faddr = v4_of(&dst.addr);
+        let mut faddr = v4_of(&dst.addr);
+        if let Some(j) = &cred.jail {
+            let mut a = from_v4(faddr);
+            j.remote(Af::Inet, &mut a)?;
+            faddr = v4_of(&a);
+        }
         // `in_broadcast` covers the wildcard too; without
         // `connect_inaddr_wild` (0 since 15.0) neither is reachable.
         if faddr == [0; 4] || is_broadcast4(&faddr) {
@@ -1293,7 +1394,7 @@ impl Table {
                 .net
                 .lock()
                 .source(Family::Inet, &from_v4(faddr), 0)?;
-            v4_of(&src)
+            v4_of(&jail_source(&cred.jail, Af::Inet, src)?)
         } else {
             me.laddr4()
         };
@@ -1336,10 +1437,15 @@ impl Table {
         } else {
             0
         };
+        let mut faddr = faddr;
+        if let Some(j) = &cred.jail {
+            j.remote(Af::Inet6, &mut faddr)?;
+        }
         let target = Sockaddr::v6(faddr, dst.port, zone);
         let me = self.pcbs.get(&id).ok_or(Errno::EINVAL)?;
         let (laddr, lzone) = if is_unspecified(&me.laddr) {
-            selectsrc6(me, &faddr, zone)?
+            let (a, z) = selectsrc6(me, &faddr, zone)?;
+            (jail_source(&cred.jail, Af::Inet6, a)?, z)
         } else {
             (me.laddr, me.zone)
         };
@@ -1395,7 +1501,8 @@ impl Table {
         match dst.family {
             Family::Inet => {
                 let a = if p.laddr4() == [0; 4] {
-                    v4_of(&p.vnet.net.lock().source(Family::Inet, &dst.addr, 0)?.0)
+                    let (src, _) = p.vnet.net.lock().source(Family::Inet, &dst.addr, 0)?;
+                    v4_of(&jail_source(&p.jail, Af::Inet, src)?)
                 } else {
                     // A send from a bound address still needs a route.
                     let _ = p.vnet.net.lock().lookup(Family::Inet, &dst.addr)?;
@@ -1405,7 +1512,8 @@ impl Table {
             }
             Family::Inet6 => {
                 let (a, z) = if is_unspecified(&p.laddr) {
-                    selectsrc6(p, &dst.addr, dst.scope)?
+                    let (a, z) = selectsrc6(p, &dst.addr, dst.scope)?;
+                    (jail_source(&p.jail, Af::Inet6, a)?, z)
                 } else {
                     let n = p.vnet.net.lock();
                     if !crate::addr::is_linklocal6(&dst.addr) {
