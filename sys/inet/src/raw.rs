@@ -317,6 +317,23 @@ impl Socket {
             if !options_ok(&data[HDR_LEN..hlen]) {
                 return Err(Errno::EINVAL);
             }
+            // A jailed sender's own header names one of its addresses (`rip_send`).
+            let mut data = data.to_vec();
+            if let Some(j) = &cred.jail {
+                let mut src = from_v4(h.src);
+                if h.src == [0; 4] {
+                    if let Some(p) = j.primary(crate::jailnet::Af::Inet)? {
+                        src = p;
+                    }
+                } else {
+                    j.local(crate::jailnet::Af::Inet, &mut src, false)?;
+                }
+                if v4_of(&src) != h.src {
+                    h.src = v4_of(&src);
+                    data[12..16].copy_from_slice(&h.src);
+                }
+            }
+            let data = &data[..];
             if hashed {
                 o.flowid = ip::flow_hash(h.dst, h.src, 0, 0, h.p);
             }

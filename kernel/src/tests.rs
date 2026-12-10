@@ -8509,7 +8509,7 @@ ktest! {
         let r = inet::netlink::handle(&root, &links, &create, 0);
         assert_eq!(error(&r), abi::errno::Errno::EEXIST.get());
         // An unknown type says so.
-        let ext = inet::netlink::Ctx { ext_ack: true, ..root };
+        let ext = inet::netlink::Ctx { ext_ack: true, ..root.clone() };
         let r = inet::netlink::handle(&ext, &links, &msg(255, 0, 0, &[]), 0);
         assert_eq!(error(&r), abi::errno::Errno::EOPNOTSUPP.get());
         assert!(r.windows(25).any(|w| w == b"unknown message type: 255"));

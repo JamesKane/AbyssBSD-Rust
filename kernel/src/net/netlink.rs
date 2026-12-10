@@ -367,6 +367,8 @@ impl Nl {
                 may_ifflags: crate::fs::priv_check(Priv::NetSetifflags).is_ok(),
                 may_ifmtu: crate::fs::priv_check(Priv::NetSetifmtu).is_ok(),
                 fib: self.fib.load(Ordering::Relaxed),
+                only4: jail_view(Af::Inet),
+                only6: jail_view(Af::Inet6),
             }
         };
         let replies = if self.proto == NETLINK_ROUTE {
@@ -821,4 +823,12 @@ impl net::announce::Listener for Nl {
         }
         self.queue(msg);
     }
+}
+
+use inet::jailnet::Af;
+
+/// The addresses of one family the calling process's jail may see (`None`: all of them).
+fn jail_view(af: Af) -> Option<alloc::sync::Arc<[net::addr::In6]>> {
+    let j = crate::fs::inet::cred().jail?;
+    j.restricted(af).then(|| j.addrs(af).into())
 }

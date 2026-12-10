@@ -819,7 +819,7 @@ impl Socket {
         if let Proto::Raw(_) = self.proto {
             return match self.family {
                 Family::Inet => self.raw_bind(raw, cred),
-                Family::Inet6 => self.raw6_bind(raw),
+                Family::Inet6 => self.raw6_bind(raw, cred),
             };
         }
         let sa = match self.family {

@@ -760,9 +760,10 @@ fn in_control(req: u32, arg: &mut [u8]) -> Result<usize, Errno> {
 }
 
 fn find6<'a>(i: &'a Ifnet, a: Option<&In6>) -> Option<&'a Ifaddr> {
+    let jail = crate::fs::inet::cred().jail;
     i.addrs
         .iter()
-        .find(|x| x.family == Family::Inet6 && a.is_none_or(|a| x.addr == *a))
+        .find(|x| x.family == Family::Inet6 && a.is_none_or(|a| x.addr == *a) && visible(&jail, x))
 }
 
 /// `in6_control` (and `nd6_ioctl`) for an `AF_INET6` socket.

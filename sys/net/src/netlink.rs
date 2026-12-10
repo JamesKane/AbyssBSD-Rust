@@ -255,7 +255,7 @@ fn find<'a>(a: &[(u16, &'a [u8])], t: u16) -> Option<&'a [u8]> {
 
 /// A socket's settings that shape replies, and what its creator may
 /// change (`nlp_has_priv`).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Ctx {
     /// The socket's port id (`nl_port`), stamped on its messages.
     pub port: u32,
@@ -277,6 +277,9 @@ pub struct Ctx {
     /// The socket's routing table (`nlp_get_fib`), for requests that name
     /// none.
     pub fib: u16,
+    /// A jail's addresses, by family (`prison_if`): `None` shows every address of the family.
+    pub only4: Option<alloc::sync::Arc<[In6]>>,
+    pub only6: Option<alloc::sync::Arc<[In6]>>,
 }
 
 /// What a request's handler leaves: an error, and its message for the
@@ -809,6 +812,14 @@ fn getaddr(
             }
             for a in &i.addrs {
                 if family != 0 && family != a.family.af() {
+                    continue;
+                }
+                let only = if a.family == Family::Inet {
+                    &ctx.only4
+                } else {
+                    &ctx.only6
+                };
+                if only.as_ref().is_some_and(|l| !l.contains(&a.addr)) {
                     continue;
                 }
                 out.extend(addr_msg(ctx, h, i, a, i.epoch.cast_unsigned()));

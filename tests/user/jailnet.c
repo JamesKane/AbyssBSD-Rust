@@ -15,6 +15,9 @@
 #include <sys/param.h>
 #include <sys/jail.h>
 #include <sys/socket.h>
+#include <sys/sockio.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 
@@ -184,6 +187,51 @@ inside(int jid, int addressed)
 	if (got.sin_addr.s_addr != a4("127.0.0.1").s_addr) {
 		printf("jailnet: connect source %s\n", inet_ntoa(got.sin_addr));
 		bad = 1;
+	}
+	/* The interface list holds only the jail's address. */
+	{
+		struct ifconf ifc;
+		char buf[8192], *p;
+		int n4 = 0, other = 0;
+
+		ifc.ifc_len = sizeof(buf);
+		ifc.ifc_buf = buf;
+		if (ioctl(c, SIOCGIFCONF, &ifc) != 0) {
+			printf("jailnet: SIOCGIFCONF: %s\n", strerror(errno));
+			bad = 1;
+		}
+		for (p = buf; p < buf + ifc.ifc_len;) {
+			struct ifreq *r = (struct ifreq *)p;
+			struct sockaddr *sa = &r->ifr_addr;
+
+			if (sa->sa_family == AF_INET) {
+				if (((struct sockaddr_in *)sa)->sin_addr.s_addr ==
+				    a4("127.0.0.1").s_addr)
+					n4++;
+				else
+					other++;
+			} else if (sa->sa_family == AF_INET6)
+				other++;
+			p += sizeof(r->ifr_name) + MAX(sa->sa_len, sizeof(*sa));
+		}
+		if (n4 < 1 || other != 0) {
+			printf("jailnet: interface list: %d of its own, %d others\n", n4, other);
+			bad = 1;
+		}
+	}
+	/* A raw socket binds only the jail's addresses. */
+	{
+		int rs = socket(AF_INET, SOCK_RAW, IPPROTO_UDP);
+
+		if (rs >= 0) {
+			sin.sin_addr = a4("10.1.2.3");
+			sin.sin_port = 0;
+			if (bind(rs, (struct sockaddr *)&sin, sizeof(sin)) != -1 ||
+			    errno != EADDRNOTAVAIL) {
+				printf("jailnet: raw bind outside: %s\n", strerror(errno));
+				bad = 1;
+			}
+		}
 	}
 	/* No IPv6 either. */
 	if (socket(AF_INET6, SOCK_DGRAM, 0) != -1 || errno != EPROTONOSUPPORT) {
@@ -372,8 +420,9 @@ main(void)
 	    "path", "/", sizeof("/"), "persist", NULL, 0, "ip4.addr", &bro, sizeof(bro));
 	CHECK(r == -1 && errno == EINVAL, "a broadcast address: %d %s", r, strerror(errno));
 	s1 = a4("127.0.0.1");
-	jid = set(JAIL_CREATE, err, sizeof(err), 4, "name", "jn12", sizeof("jn12"),
-	    "persist", NULL, 0, "ip4.addr", &s1, sizeof(s1), "path", "/", 2);
+	jid = set(JAIL_CREATE, err, sizeof(err), 5, "name", "jn12", sizeof("jn12"),
+	    "persist", NULL, 0, "ip4.addr", &s1, sizeof(s1), "path", "/", 2,
+	    "allow.raw_sockets", &one, sizeof(one));
 	CHECK(jid > 0, "a loopback jail: %s: %s", strerror(errno), err);
 	if (jid > 0) {
 		child(jid, 1);

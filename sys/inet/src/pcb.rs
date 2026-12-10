@@ -78,7 +78,7 @@ pub struct Pcb {
 
 /// A jailed socket's source: the jail's primary address when it may not choose, or when the
 /// route's choice is not one of its addresses (`in_pcbladdr`, `in6_selectsrc`).
-fn jail_source(jail: &Option<Arc<JailNet>>, af: Af, chosen: In6) -> Result<In6, Errno> {
+pub(crate) fn jail_source(jail: &Option<Arc<JailNet>>, af: Af, chosen: In6) -> Result<In6, Errno> {
     let Some(j) = jail else {
         return Ok(chosen);
     };

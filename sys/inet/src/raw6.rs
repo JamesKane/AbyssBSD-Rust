@@ -51,6 +51,12 @@ fn matching(vnet: &Vnet, ip6: &Ip6, p: u8, exact_proto: bool) -> Vec<(Arc<Socket
                 }
                 && (is_unspecified(&x.laddr) || x.laddr == ip6.dst)
                 && (is_unspecified(&x.faddr) || x.faddr == ip6.src)
+                // A jailed socket takes only what is addressed to its jail (multicast aside).
+                && x.jail.as_ref().is_none_or(|j| {
+                    j.owns_vnet()
+                        || is_multicast6(&ip6.dst)
+                        || j.allows(crate::jailnet::Af::Inet6, &ip6.dst)
+                })
         })
         .filter_map(|x| x.socket().map(|s| (s, x.flags)))
         .collect()
@@ -220,8 +226,13 @@ fn parse(raw: &[u8]) -> Result<Sockaddr, Errno> {
 impl Socket {
     /// `rip6_bind`: to an address of this host's that is ready, or the
     /// wildcard.
-    pub(crate) fn raw6_bind(&self, raw: &[u8]) -> Result<(), Errno> {
+    pub(crate) fn raw6_bind(&self, raw: &[u8], cred: &crate::Cred) -> Result<(), Errno> {
         let sa = parse(raw)?;
+        if let Some(j) = &cred.jail
+            && !is_unspecified(&sa.addr)
+        {
+            j.check(crate::jailnet::Af::Inet6, &sa.addr)?;
+        }
         let n = self.vnet.net.lock();
         if n.ifaces.is_empty() {
             return Err(Errno::EADDRNOTAVAIL);
@@ -385,6 +396,7 @@ impl Socket {
         data: &[u8],
         to: Option<&[u8]>,
         ctl: &SendCtl,
+        cred: &crate::Cred,
     ) -> Result<usize, Errno> {
         let Proto::Raw(p) = self.proto else {
             return Err(Errno::EOPNOTSUPP);
@@ -436,6 +448,7 @@ impl Socket {
         }
         let req = self.srcreq(&dst, Some(ctl));
         let (src, ifp) = in6::selectsrc(&n, st, &req)?;
+        let src = crate::pcb::jail_source(&cred.jail, crate::jailnet::Af::Inet6, src)?;
         if dst.scope == 0 && is_zoned(&dst.addr) {
             dst.scope = u32::from(ifp);
         }

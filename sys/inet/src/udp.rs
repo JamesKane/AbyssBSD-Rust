@@ -281,7 +281,7 @@ impl Socket {
         if let crate::Proto::Raw(_) = self.proto {
             let bytes = data.bytes();
             if self.family == Family::Inet6 {
-                return self.raw6_send(&bytes, to, &ctl);
+                return self.raw6_send(&bytes, to, &ctl, cred);
             }
             return self.raw_send(&bytes, to, cred);
         }
