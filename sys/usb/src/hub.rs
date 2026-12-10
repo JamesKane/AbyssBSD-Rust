@@ -467,30 +467,27 @@ impl Hub {
         let mut ifaces: Vec<_> = dev.config.defaults().cloned().collect();
         ifaces.sort_by_key(|i| i.number);
         let m = ::bus::manager();
-        let children: Vec<DeviceId> = ifaces
-            .into_iter()
-            .map(|desc| {
-                let i = UsbInterface {
-                    device: Arc::clone(dev),
-                    desc,
-                };
-                m.add_child(
-                    s,
-                    self.node,
-                    Ident::Usb(i.ident(), i.place()),
-                    Some(Arc::new(i)),
-                    Vec::new(),
-                    &[],
-                )
-            })
-            .collect();
-        {
-            let mut v = dev.ifaces.lock();
-            for (slot, &c) in v.iter_mut().zip(&children) {
+        // One interface at a time, each attached before the next is added, as FreeBSD's
+        // `usb_probe_and_attach` goes through them: the drivers' control requests to the device
+        // then come in order (set idle, report descriptor, per interface) and not all at once.
+        // A Corsair mouse never answers the second interface's report descriptor request when it
+        // arrives right behind the first one's.
+        for (n, desc) in ifaces.into_iter().enumerate() {
+            let i = UsbInterface {
+                device: Arc::clone(dev),
+                desc,
+            };
+            let c = m.add_child(
+                s,
+                self.node,
+                Ident::Usb(i.ident(), i.place()),
+                Some(Arc::new(i)),
+                Vec::new(),
+                &[],
+            );
+            if let Some(slot) = dev.ifaces.lock().get_mut(n) {
                 *slot = Some(c);
             }
-        }
-        for c in children {
             m.wait_settled(c, s);
         }
     }

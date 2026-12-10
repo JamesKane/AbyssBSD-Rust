@@ -716,6 +716,53 @@ impl Hc {
         self.ticks.load(Ordering::Relaxed)
     }
 
+    /// Bring-up diagnostics: the state of every endpoint of a slot in its device context.
+    fn log_endpoint_states(&self, slot: u8, when: &str) {
+        let Some(cell) = self.slots.get(usize::from(slot)) else {
+            return;
+        };
+        let g = cell.lock();
+        let Some(sl) = g.as_ref() else { return };
+        let mut text = alloc::string::String::new();
+        for d in 1..=31u8 {
+            let Some(dci) = Dci::new(d) else { continue };
+            let ep =
+                EndpointContext::decode(&Self::read_ctx(&sl.out, self.csz.device_endpoint(dci)));
+            if ep.state != 0 || sl.eps.get(usize::from(d)).is_some_and(Option::is_some) {
+                use core::fmt::Write;
+                let _ = write!(text, " dci{d}:state{}", ep.state);
+                if let Some(Rings::One(r)) = sl
+                    .eps
+                    .get(usize::from(d))
+                    .and_then(Option::as_ref)
+                    .map(|e| &e.rings)
+                {
+                    let m = r.memory();
+                    let at = usize::try_from(ep.dequeue.wrapping_sub(m.bus_addr()) / 16)
+                        .unwrap_or(usize::MAX);
+                    let (soft, _) = r.dequeue();
+                    let t = if at < m.slots() { m.read(at).0 } else { [0; 4] };
+                    let _ = write!(
+                        text,
+                        "(hw dequeue {:#x} soft dequeue {soft:#x} idle {} trb {:08x} {:08x} {:08x} {:08x})",
+                        ep.dequeue,
+                        r.is_idle(),
+                        t[0],
+                        t[1],
+                        t[2],
+                        t[3]
+                    );
+                }
+            }
+        }
+        let slot_ctx = Self::read_ctx(&sl.out, 0);
+        bus::manager().log(format_args!(
+            "{}: slot {slot} {when}: slot state {}, endpoints{text}",
+            self.name,
+            slot_ctx[3] >> 27
+        ));
+    }
+
     /// Bring-up diagnostics: what the controller says of a stuck
     /// endpoint in its device context.
     fn log_endpoint(&self, slot: u8, dci: Dci) {
@@ -738,6 +785,38 @@ impl Hc {
             })
         {
             let m = r.memory();
+            // Every setup packet the ring holds up to the dequeue pointer, in order.
+            let mut seq = alloc::string::String::new();
+            for i in 0..m.slots().min(64) {
+                let t = m.read(i);
+                if (t.0[3] >> 10) & 0x3f == 2 {
+                    use core::fmt::Write;
+                    let _ = write!(
+                        seq,
+                        " [{i}] {:02x}/{:02x}/{:04x}/{:04x}/{:04x}",
+                        t.0[0] & 0xff,
+                        t.0[0] >> 8 & 0xff,
+                        t.0[0] >> 16,
+                        t.0[1] & 0xffff,
+                        t.0[1] >> 16
+                    );
+                }
+            }
+            bus::manager().log(format_args!(
+                "{}: slot {slot} setup packets (type/request/value/index/length):{seq}",
+                self.name
+            ));
+            // The transfer the controller is on: the three TRBs from its dequeue pointer.
+            let at = usize::try_from(ep.dequeue.wrapping_sub(m.bus_addr()) / 16).unwrap_or(0);
+            if at < m.slots() {
+                for i in at.saturating_sub(1)..(at + 3).min(m.slots()) {
+                    let t = m.read(i);
+                    bus::manager().log(format_args!(
+                        "{}: slot {slot} ring TRB {i} (at the dequeue pointer): {:08x} {:08x} {:08x} {:08x}",
+                        self.name, t.0[0], t.0[1], t.0[2], t.0[3]
+                    ));
+                }
+            }
             for i in 0..4.min(m.slots()) {
                 let t = m.read(i);
                 bus::manager().log(format_args!(
@@ -893,7 +972,9 @@ impl Hc {
                 dci.get()
             ));
             self.log_endpoint(slot, dci);
+            self.log_endpoint_states(slot, "before the cancel");
             self.cancel(s, slot, dci, UsbError::Cancelled, true, Some(n));
+            self.log_endpoint_states(slot, "after the cancel");
         }
     }
 
