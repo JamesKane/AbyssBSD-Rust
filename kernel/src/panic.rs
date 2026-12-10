@@ -141,8 +141,20 @@ fn dump(why: core::fmt::Arguments<'_>) {
     let mut messages = crate::console::PanicMessages::new();
     let started = crate::time::now_ns();
     let deadline = if started == 0 { 0 } else { started + DUMP_NS };
+    // A dump allocates nothing: the test kernel's allocator panics if it is asked to.
+    #[cfg(feature = "ktest")]
+    crate::mm::NO_ALLOC.store(true, Ordering::Relaxed);
     let result = storage::dump::try_with(|d| {
         out!("dumping to {}\n", d.name());
+        if crate::boot::value("abyss.test.dump_fault") == Some("panic") {
+            panic!("deliberate panic inside the dump");
+        }
+        // The test kernel's allocator turns this into a panic (and so a reset): the proof that
+        // it would catch an allocation in the dump.
+        #[cfg(feature = "ktest")]
+        if crate::boot::value("abyss.test.dump_fault") == Some("alloc") {
+            core::hint::black_box(alloc::boxed::Box::new(0u64));
+        }
         d.write(
             textdump::Dump {
                 media_size: 0,
@@ -159,8 +171,10 @@ fn dump(why: core::fmt::Arguments<'_>) {
             deadline,
         )
     });
+    #[cfg(feature = "ktest")]
+    crate::mm::NO_ALLOC.store(false, Ordering::Relaxed);
     match result {
-        None => {}
+        None => out!("dump: no dump device, or its lock is held\n"),
         Some(Ok(s)) => out!("dump complete: {} bytes\n", s.length),
         Some(Err(e)) => out!("dump failed: {e:?}\n"),
     }

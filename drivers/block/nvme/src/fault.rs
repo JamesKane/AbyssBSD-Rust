@@ -28,6 +28,32 @@ pub fn target(unit: Option<u32>) {
     UNIT.store(unit.unwrap_or(u32::MAX), Ordering::Relaxed);
 }
 
+/// What the dump queue is made to do (docs/DUMP.md §8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DumpFault {
+    /// Nothing.
+    None,
+    /// The controller never answers a dump command, so the deadline ends it.
+    NoAnswer,
+    /// The controller counts as failed.
+    Failed,
+}
+
+static DUMP_FAULT: AtomicU32 = AtomicU32::new(0);
+
+/// Makes the dump queue fail as `f` says.
+pub fn dump(f: DumpFault) {
+    DUMP_FAULT.store(f as u32, Ordering::Relaxed);
+}
+
+pub(crate) fn dump_fault() -> DumpFault {
+    match DUMP_FAULT.load(Ordering::Relaxed) {
+        1 => DumpFault::NoAnswer,
+        2 => DumpFault::Failed,
+        _ => DumpFault::None,
+    }
+}
+
 /// Whether the next attach of a controller fails once the controller is
 /// enabled, as one whose identify command fails does.
 static FAIL_ATTACH: AtomicBool = AtomicBool::new(false);

@@ -612,6 +612,226 @@ const BOOT_CASES: &[BootCase] = &[
         devices: &[],
     },
     BootCase {
+        name: "aarch64-dump-lock",
+        vmm: Vmm::Qemu,
+        arch: Arch::Aarch64,
+        el2: false,
+        iommu: false,
+        warm_reset: true,
+        // First boot: a CPU panics holding the dump device's lock: the dump is skipped. The machine reboots all the same,
+        // and the second boot finds no dump on nda0 (docs/DUMP.md §8).
+        cmdline: "abyss.test.panic_reset=1 abyss.test.dump=1 abyss.test.dump_fault=lock \
+                  kern.panic_reboot_wait_time=1 abyss.test.skip=kernel::tests::user_memory",
+        pass_status: 0,
+        expect: &[],
+        expect_saved: Some("dump: no dump device, or its lock is held"),
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    BootCase {
+        name: "aarch64-dump-panic",
+        vmm: Vmm::Qemu,
+        arch: Arch::Aarch64,
+        el2: false,
+        iommu: false,
+        warm_reset: true,
+        // First boot: the dump itself panics: the machine resets at once. The machine reboots all the same,
+        // and the second boot finds no dump on nda0 (docs/DUMP.md §8).
+        cmdline: "abyss.test.panic_reset=1 abyss.test.dump=1 abyss.test.dump_fault=panic \
+                  kern.panic_reboot_wait_time=1 abyss.test.skip=kernel::tests::user_memory",
+        pass_status: 0,
+        expect: &[],
+        expect_saved: Some("panic while writing the dump: resetting"),
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    BootCase {
+        name: "aarch64-dump-timeout",
+        vmm: Vmm::Qemu,
+        arch: Arch::Aarch64,
+        el2: false,
+        iommu: false,
+        warm_reset: true,
+        // First boot: the controller never answers a dump command: the deadline ends it. The machine reboots all the same,
+        // and the second boot finds no dump on nda0 (docs/DUMP.md §8).
+        cmdline: "abyss.test.panic_reset=1 abyss.test.dump=1 abyss.test.dump_fault=timeout \
+                  kern.panic_reboot_wait_time=1 abyss.test.skip=kernel::tests::user_memory",
+        pass_status: 0,
+        expect: &[],
+        expect_saved: Some("dump failed: Sink"),
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    BootCase {
+        name: "aarch64-dump-failed",
+        vmm: Vmm::Qemu,
+        arch: Arch::Aarch64,
+        el2: false,
+        iommu: false,
+        warm_reset: true,
+        // First boot: the controller counts as failed: no command is sent. The machine reboots all the same,
+        // and the second boot finds no dump on nda0 (docs/DUMP.md §8).
+        cmdline: "abyss.test.panic_reset=1 abyss.test.dump=1 abyss.test.dump_fault=failed \
+                  kern.panic_reboot_wait_time=1 abyss.test.skip=kernel::tests::user_memory",
+        pass_status: 0,
+        expect: &[],
+        expect_saved: Some("dump failed: Sink"),
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    BootCase {
+        name: "x86_64-dump-lock",
+        vmm: Vmm::Qemu,
+        arch: Arch::X86_64,
+        el2: false,
+        iommu: false,
+        warm_reset: true,
+        // First boot: a CPU panics holding the dump device's lock: the dump is skipped. The machine reboots all the same,
+        // and the second boot finds no dump on nda0 (docs/DUMP.md §8).
+        cmdline: "abyss.test.panic_reset=1 abyss.test.dump=1 abyss.test.dump_fault=lock \
+                  kern.panic_reboot_wait_time=1 abyss.test.skip=kernel::tests::user_memory",
+        pass_status: 33,
+        expect: &[],
+        expect_saved: Some("dump: no dump device, or its lock is held"),
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    BootCase {
+        name: "x86_64-dump-panic",
+        vmm: Vmm::Qemu,
+        arch: Arch::X86_64,
+        el2: false,
+        iommu: false,
+        warm_reset: true,
+        // First boot: the dump itself panics: the machine resets at once. The machine reboots all the same,
+        // and the second boot finds no dump on nda0 (docs/DUMP.md §8).
+        cmdline: "abyss.test.panic_reset=1 abyss.test.dump=1 abyss.test.dump_fault=panic \
+                  kern.panic_reboot_wait_time=1 abyss.test.skip=kernel::tests::user_memory",
+        pass_status: 33,
+        expect: &[],
+        expect_saved: Some("panic while writing the dump: resetting"),
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    BootCase {
+        name: "x86_64-dump-timeout",
+        vmm: Vmm::Qemu,
+        arch: Arch::X86_64,
+        el2: false,
+        iommu: false,
+        warm_reset: true,
+        // First boot: the controller never answers a dump command: the deadline ends it. The machine reboots all the same,
+        // and the second boot finds no dump on nda0 (docs/DUMP.md §8).
+        cmdline: "abyss.test.panic_reset=1 abyss.test.dump=1 abyss.test.dump_fault=timeout \
+                  kern.panic_reboot_wait_time=1 abyss.test.skip=kernel::tests::user_memory",
+        pass_status: 33,
+        expect: &[],
+        expect_saved: Some("dump failed: Sink"),
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    BootCase {
+        name: "x86_64-dump-failed",
+        vmm: Vmm::Qemu,
+        arch: Arch::X86_64,
+        el2: false,
+        iommu: false,
+        warm_reset: true,
+        // First boot: the controller counts as failed: no command is sent. The machine reboots all the same,
+        // and the second boot finds no dump on nda0 (docs/DUMP.md §8).
+        cmdline: "abyss.test.panic_reset=1 abyss.test.dump=1 abyss.test.dump_fault=failed \
+                  kern.panic_reboot_wait_time=1 abyss.test.skip=kernel::tests::user_memory",
+        pass_status: 33,
+        expect: &[],
+        expect_saved: Some("dump failed: Sink"),
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    BootCase {
+        name: "aarch64-dump-alloc",
+        vmm: Vmm::Qemu,
+        arch: Arch::Aarch64,
+        el2: false,
+        iommu: false,
+        warm_reset: true,
+        // First boot: the dump allocates, which the test kernel's allocator turns into a panic:
+        // the machine resets at once, and the second boot finds no dump (docs/DUMP.md §8).
+        cmdline: "abyss.test.panic_reset=1 abyss.test.dump=1 abyss.test.dump_fault=alloc \
+                  kern.panic_reboot_wait_time=1 abyss.test.skip=kernel::tests::user_memory",
+        pass_status: 0,
+        expect: &[],
+        expect_saved: Some("panic while writing the dump: resetting"),
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    BootCase {
+        name: "x86_64-dump-alloc",
+        vmm: Vmm::Qemu,
+        arch: Arch::X86_64,
+        el2: false,
+        iommu: false,
+        warm_reset: true,
+        // First boot: the dump allocates, which the test kernel's allocator turns into a panic:
+        // the machine resets at once, and the second boot finds no dump (docs/DUMP.md §8).
+        cmdline: "abyss.test.panic_reset=1 abyss.test.dump=1 abyss.test.dump_fault=alloc \
+                  kern.panic_reboot_wait_time=1 abyss.test.skip=kernel::tests::user_memory",
+        pass_status: 33,
+        expect: &[],
+        expect_saved: Some("panic while writing the dump: resetting"),
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    BootCase {
+        name: "x86_64-dump-savecore",
+        vmm: Vmm::Qemu,
+        arch: Arch::X86_64,
+        el2: false,
+        iommu: false,
+        warm_reset: true,
+        // As x86_64-panic-reset, but the second boot leaves the disk alone, and on a FreeBSD
+        // host the real `savecore` extracts the dump from it (docs/DUMP.md §8).
+        cmdline: "abyss.test.panic_reset=1 abyss.test.dump=1 abyss.test.dump_keep=1 \
+                  kern.panic_reboot_wait_time=1 abyss.test.skip=kernel::tests::user_memory",
+        pass_status: 33,
+        expect: &[],
+        expect_saved: Some("dump complete"),
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    BootCase {
         name: "x86_64-watchdog",
         vmm: Vmm::Qemu,
         arch: Arch::X86_64,
@@ -1528,6 +1748,7 @@ fn boot(
     let verdict = match run.outcome {
         Outcome::Passed => check_log(&text, case)
             .and_then(|()| check_saved_log(&vm, case))
+            .and_then(|()| check_savecore(&vm, case))
             .and_then(|()| match run.exit_code {
                 Some(code) if code == case.pass_status => Ok(()),
                 other => Err(format!(
@@ -1585,6 +1806,63 @@ fn slide_of(log: &str) -> std::result::Result<u64, String> {
             u64::from_str_radix(&hex[..end], 16).ok()
         })
         .ok_or_else(|| "the log has no kernel banner with a slide".to_string())
+}
+
+/// For the case that keeps its dump: FreeBSD's own `savecore` extracts it from the NVMe image
+/// the guest wrote (on a FreeBSD host only; elsewhere the guest's own check stands).
+fn check_savecore(vm: &Vm, case: &BootCase) -> std::result::Result<(), String> {
+    if case.name != "x86_64-dump-savecore" || !cfg!(target_os = "freebsd") {
+        return Ok(());
+    }
+    let img = vm.disk.with_file_name(format!("nvme-{}.img", case.name));
+    let dir = vm.disk.with_file_name(format!("savecore-{}", case.name));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let run = |args: &[&str]| -> std::result::Result<String, String> {
+        let o = std::process::Command::new("doas")
+            .args(args)
+            .output()
+            .map_err(|e| format!("doas {args:?}: {e}"))?;
+        let text =
+            String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        if o.status.success() {
+            Ok(text)
+        } else {
+            Err(format!("doas {args:?}: {text}"))
+        }
+    };
+    let unit = run(&[
+        "mdconfig",
+        "-a",
+        "-t",
+        "vnode",
+        "-f",
+        &img.to_string_lossy(),
+    ])?
+    .trim()
+    .to_owned();
+    let dev = format!("/dev/{unit}");
+    let result = (|| {
+        let out = run(&["savecore", "-v", &dir.to_string_lossy(), &dev])?;
+        if !out.contains("Dump Status: good") && !out.contains("cores saved") {
+            return Err(format!("savecore found no dump: {out}"));
+        }
+        let tar = dir.join("textdump.tar.0");
+        let msgbuf = run(&["tar", "xOf", &tar.to_string_lossy(), "msgbuf.txt"])?;
+        for want in ["logring: first boot marker", "deliberate panic"] {
+            if !msgbuf.contains(want) {
+                return Err(format!("savecore's msgbuf.txt lacks {want:?}"));
+            }
+        }
+        let panic = run(&["tar", "xOf", &tar.to_string_lossy(), "panic.txt"])?;
+        if !panic.contains("deliberate panic") {
+            return Err(format!("savecore's panic.txt: {panic:?}"));
+        }
+        Ok(())
+    })();
+    let _ = run(&["mdconfig", "-d", "-u", &unit]);
+    let _ = run(&["rm", "-rf", &dir.to_string_lossy()]);
+    result
 }
 
 /// For a warm-reset case: the ESP holds the first boot's log.

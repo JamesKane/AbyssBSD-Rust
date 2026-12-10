@@ -74,8 +74,46 @@ const ZONES: [vm::slab::ZoneSpec; 3] = [
     vm::slab::ZoneSpec::of_arc::<event::Knote>("KNOTE"),
 ];
 
+#[cfg(not(feature = "ktest"))]
 #[global_allocator]
 static HEAP: Heap<KernelPages, { hal::MAX_CPUS }> = Heap::with_zones(KernelPages, &ZONES);
+
+#[cfg(feature = "ktest")]
+static HEAP: Heap<KernelPages, { hal::MAX_CPUS }> = Heap::with_zones(KernelPages, &ZONES);
+
+/// While set, an allocation panics: a kernel dump may not allocate (docs/DUMP.md §5), since a
+/// stopped CPU may hold the heap's lock. Only the test kernel carries the check.
+#[cfg(feature = "ktest")]
+pub(crate) static NO_ALLOC: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "ktest")]
+struct Trapped;
+
+#[cfg(feature = "ktest")]
+// SAFETY: every call goes to `HEAP`, whose contract it is; the trap only panics first.
+unsafe impl core::alloc::GlobalAlloc for Trapped {
+    unsafe fn alloc(&self, layout: core::alloc::Layout) -> *mut u8 {
+        if NO_ALLOC.load(core::sync::atomic::Ordering::Relaxed) {
+            NO_ALLOC.store(false, core::sync::atomic::Ordering::Relaxed);
+            panic!(
+                "allocation of {} bytes while a dump is written",
+                layout.size()
+            );
+        }
+        // SAFETY: GlobalAlloc's contract is the caller's, passed on.
+        unsafe { core::alloc::GlobalAlloc::alloc(&HEAP, layout) }
+    }
+
+    unsafe fn dealloc(&self, p: *mut u8, layout: core::alloc::Layout) {
+        // SAFETY: GlobalAlloc's contract is the caller's, passed on.
+        unsafe { core::alloc::GlobalAlloc::dealloc(&HEAP, p, layout) }
+    }
+}
+
+#[cfg(feature = "ktest")]
+#[global_allocator]
+static GLOBAL: Trapped = Trapped;
 
 /// Each zone's name, object size, and objects out of its slabs
 /// (`vm.zone_stats`).

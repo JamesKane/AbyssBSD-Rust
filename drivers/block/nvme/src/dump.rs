@@ -189,7 +189,11 @@ impl Target {
     /// or waits for a lock.
     fn run(&self, opcode: u8, lba: u64, len: usize, data: Option<&[u8]>) -> Result<(), DumpError> {
         let (ctrl, q) = (&self.ctrl, &self.queue);
-        if !q.usable.load(Ordering::Acquire) || ctrl.failed.load(Ordering::Acquire) {
+        let fault = crate::fault::dump_fault();
+        if !q.usable.load(Ordering::Acquire)
+            || ctrl.failed.load(Ordering::Acquire)
+            || fault == crate::fault::DumpFault::Failed
+        {
             return Err(DumpError::NotReady);
         }
         let csts = ctrl.regs.csts();
@@ -221,7 +225,10 @@ impl Target {
         let start = sched::now_ns();
         let mut spins = 0u64;
         loop {
-            if let Some(cpl) = rings.pop() {
+            // An injected controller that never answers: the completion is never taken.
+            if fault != crate::fault::DumpFault::NoAnswer
+                && let Some(cpl) = rings.pop()
+            {
                 ctrl.regs.cq_doorbell(q.id, rings.head);
                 return if cpl.status == 0 {
                     Ok(())

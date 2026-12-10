@@ -88,6 +88,20 @@ pub(crate) fn run(_s: &sched::Sleepable) -> ! {
                 let nda = storage::find("nda0").expect("nda0");
                 storage::dump::configure(_s, &nda).expect("a dump device on nda0");
             }
+            // The faults the dump must survive (docs/DUMP.md §8): each ends in a reboot with no
+            // dump on the disk.
+            match crate::boot::value("abyss.test.dump_fault") {
+                Some("timeout") => nvme::fault::dump(nvme::fault::DumpFault::NoAnswer),
+                Some("failed") => nvme::fault::dump(nvme::fault::DumpFault::Failed),
+                Some("lock") => {
+                    crate::panic::EXPECT_PANIC_RESET.store(true, Ordering::Relaxed);
+                    // A CPU that panics holding the dumper's lock: the dump is skipped.
+                    let _ = storage::dump::try_with(|_| {
+                        panic!("deliberate panic (the dump device's lock held)")
+                    });
+                }
+                _ => {}
+            }
             if crate::boot::flag("abyss.test.panic_reset") {
                 crate::panic::EXPECT_PANIC_RESET.store(true, Ordering::Relaxed);
                 panic!("deliberate panic (abyss.test.panic_reset)");
@@ -111,8 +125,16 @@ pub(crate) fn run(_s: &sched::Sleepable) -> ! {
     // Tests count pages and read events: buses still finding devices
     // (USB) would be counted with them.
     bus::root_mount_wait(&cx());
-    if crate::boot::flag("abyss.test.dump") {
+    if crate::boot::value("abyss.test.dump_fault").is_some() {
+        check_no_dump(&cx());
+    } else if crate::boot::flag("abyss.test.dump") {
         check_panic_dump(&cx());
+        // The host reads the disk with FreeBSD's `savecore` next: no test writes to it first.
+        if crate::boot::flag("abyss.test.dump_keep") {
+            crate::panic::EXPECT_FATAL_TRAP.store(true, Ordering::Relaxed);
+            kprintln!("dump: leaving nda0 as it is for the host's savecore");
+            deliberate_fault();
+        }
     }
     let clock = || crate::time::now_ns() / 1_000_000;
     // `abyss.test.skip=a::b,c::d` leaves out the tests under those paths
@@ -131,6 +153,20 @@ pub(crate) fn run(_s: &sched::Sleepable) -> ! {
     crate::panic::EXPECT_FATAL_TRAP.store(true, Ordering::Relaxed);
     kprintln!("ktest: taking a deliberate fatal page fault on the stack guard page");
     deliberate_fault();
+}
+
+/// The second boot of a case whose first boot's dump was made to fail: the panic still rebooted
+/// the machine, and nothing on the disk reads as a dump.
+fn check_no_dump(s: &sched::Sleepable) {
+    let nda = storage::find("nda0").expect("nda0");
+    let last = nda
+        .read(s, nda.bytes() - 512, 512)
+        .expect("read the last sector");
+    assert!(
+        textdump::parse_header(&last).is_err(),
+        "a failed dump left a valid header at the end of nda0"
+    );
+    kprintln!("dump: no dump on nda0, as the first boot's fault intended");
 }
 
 /// The second boot of a panic-with-a-dump case: the first boot's panic left a textdump at the

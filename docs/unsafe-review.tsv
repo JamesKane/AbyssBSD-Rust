@@ -62,7 +62,7 @@ kernel/src/beep.rs	d204decf53f83a6f	3	46646038+	review agents (Claude Fable 5.2)
 kernel/src/bench.rs	45dbb99eeedf24d6	6	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/boot.rs	f31fcb9550239dbc	4	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/capsicum.rs	4d4db245f11738b9	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-kernel/src/console.rs	3205cfbfc98793ec	15	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+kernel/src/console.rs	547239d2e020e2d3	16	c74b0ef7	self-review by Claude Sonnet 5.5 (solo, not independent); see UNSAFE-REVIEW.md
 kernel/src/coretemp.rs	6e52be765cfb3fe0	4	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/devctl.rs	7341f8cfa54b979f	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/devices.rs	2b898c05825124d0	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
@@ -91,7 +91,7 @@ kernel/src/main.rs	8a3682f047fae2d8	1	46646038+	review agents (Claude Fable 5.2)
 kernel/src/md.rs	e850ed985553c039	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/memdev.rs	63f958ecb1848239	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 kernel/src/mm/dma.rs	1fbfa8598687ea16	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-kernel/src/mm/heap.rs	f0113c5a05ed3902	1	171f7120+	ninth review agent (Claude Sonnet 5.5); its fixes by the lead, tested
+kernel/src/mm/heap.rs	25779dd838659215	2	c74b0ef7	self-review by Claude Sonnet 5.5 (solo, not independent); see UNSAFE-REVIEW.md
 kernel/src/mm/kmem.rs	71a58d1bfda5a6fa	4	171f7120+	ninth review agent (Claude Sonnet 5.5); its fixes by the lead, tested
 kernel/src/mm/mod.rs	2b5511ef8b85b9ed	10	8519707f+	two review agents (Claude Sonnet 5.5); since then the whole-block change by the lead, tested, not reviewed
 kernel/src/mm/pageout.rs	8ea0f5e0c1442d5c	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead

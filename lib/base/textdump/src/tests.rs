@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BSD-2-Clause
 #![allow(
     clippy::cast_possible_truncation,
     reason = "small images, 64-bit hosts"

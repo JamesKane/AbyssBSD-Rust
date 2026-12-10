@@ -216,3 +216,13 @@ Each ends with its tests passing on both architectures.
    [compat-deviations.md](compat-deviations.md), and [MULTIUSER.md](MULTIUSER.md)'s line saying
    `dumpon` and `savecore` find no dump device changes.
 6. The Orange Pi: the partition (§1), then the board test.
+
+### Status, 2026-12-10
+
+Stages 1 to 5 are built and tested on both architectures. Boot cases: `*-panic-reset` (a panic
+writes the dump, the second boot reads it back), `*-dump-lock`, `*-dump-panic`, `*-dump-timeout`,
+`*-dump-failed` and `*-dump-alloc` (each fault ends in a reboot with no dump on the disk; the
+test kernel's allocator panics on an allocation in the dump), and `x86_64-dump-savecore`, where on
+a FreeBSD host the real `savecore` extracts the guest's dump. The multiuser case runs FreeBSD's
+`dumpon`. The order of §6 is tested on the dependency graph only (a panic in the middle of device
+shutdown has no boot case). `abi-check` covers both structures. Stage 6 waits for the partition.

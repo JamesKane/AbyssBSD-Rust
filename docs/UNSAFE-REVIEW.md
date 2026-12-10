@@ -1163,6 +1163,14 @@ FILES: 48 reviewed of 48
 - Invariants: the serial port's registers and the framebuffer are mapped by the loader for
   good; the early console's pixel slice is dropped before `vt` is given one; the log ring is
   RAM in the DMAP with the console its only user; the lock is broken only on the panic path.
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo; not an independent review): `PanicMessages::read`
+  forces the console lock when `try_lock` fails, as `print_panic` does, to copy log text into the
+  dump. Its one caller is the panic path's `dump`, on the CPU that won `PANICKING`, after
+  `stop_others` and with interrupts off; the NMI report path never calls it. It holds `&mut Sinks`
+  only for one `read_from` copy, and `print_panic` is not running on another CPU then (only the
+  panicking CPU prints once the others have stopped, or the wait for them ended: the BUG recorded
+  below for the NMI path applies to a late CPU, not to this call). The text may be torn if a CPU
+  that did not stop is still logging, which the dump documents as best effort.
 - Findings:
   - BUG kernel/src/console.rs:842: `print_panic` calls `CONSOLE.force()` whenever `try_lock`
     fails, and its comment ("one CPU in Phase 1 ... the holder ... will not run again") is no
@@ -1384,6 +1392,12 @@ FILES: 48 reviewed of 48
 - Invariants: `PageSource`: buddy blocks through the DMAP, size-aligned physically and so
   virtually; mapped blocks come from and go back to `kmem` with the size they were allocated with.
 - Findings: none
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo; not an independent review): the test kernel
+  (`ktest`) has a second `GlobalAlloc`, `Trapped`, that panics once when `NO_ALLOC` is set (a
+  kernel dump may not allocate) and otherwise passes every call to `HEAP` unchanged, with the same
+  layout, so `HEAP`'s contract is the caller's as before. It is compiled only with the feature;
+  the normal kernel's `#[global_allocator]` is `HEAP` itself. The flag is cleared before the panic,
+  so the panic report may allocate. No new invariant for `HEAP`.
 
 ### kernel/src/mm/kmem.rs
 - Sites: 3
