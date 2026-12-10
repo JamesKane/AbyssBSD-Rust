@@ -227,11 +227,11 @@ of the first stage (§11 A0).
 1. **Reported delay.** FreeBSD's delay request leaves out the mixing parent's buffer. With G4
    the engine knows the true figure. Proposal: report the true delay, and list it as a
    deviation. Clients use this number to synchronize sound with picture, and the request's
-   definition is the true delay. To settle in the ADR (§12 question 1).
+   definition is the true delay. Settled in [ADR-0035](adr/0035-sound-engine.md) decision 4 (proposed).
 2. **Following the default device, and surviving a detach.** On FreeBSD a channel stays on the
    unit it opened and fails when that device goes. Proposal: `hw.snd.follow_default` (new), off
    by default so behavior matches FreeBSD exactly, and turned on by the desktop's profile, where
-   it is then a listed deviation (§12 question 2).
+   it is then a listed deviation. Settled in ADR-0035 decision 5 (proposed).
 
 ---
 
@@ -410,9 +410,8 @@ though the games runtime can start on the `sound(4)` face after A2.
 
 ## 12. Open questions (to settle in the ADR)
 
-1. **Reported delay** (§5.3): the true figure, as a listed deviation, or FreeBSD's.
-2. **Following the default device** for `sound(4)` clients (§5.3): the sysctl's default, and
-   whether the desktop's profile turns it on.
+1. **Reported delay** (§5.3): the true figure, as a listed deviation. *Settled in ADR-0035 (proposed).*
+2. **Following the default device** for `sound(4)` clients (§5.3): off by default, on in the desktop's profile. *Settled in ADR-0035 (proposed).*
 3. **`virtual_oss` and `cuse`.** FreeBSD 15.1 ships both. Unmodified `virtual_oss` would need
    `cuse` in the kernel. Is it wanted for compatibility once the engine does natively what it
    was used for?
