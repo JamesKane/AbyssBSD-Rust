@@ -100,6 +100,26 @@ pub(crate) fn sysctl_init(s: &Sleepable) {
             }),
         )
         .expect("debug.bootverbose");
+        // `debug.kdb.panic` (`kdb_sysctl_panic`): writing a nonzero value panics, which is how a
+        // dump is tried on a machine. FreeBSD marks it secure: not at an elevated securelevel.
+        let kdb = t
+            .add_node(debug, Number::Auto, "kdb", "KDB settings")
+            .expect("debug.kdb");
+        t.add_writable(
+            kdb,
+            Number::Auto,
+            "panic",
+            "Set to panic the kernel",
+            abi::sysctl::ctlflag::SECURE,
+            Value::Int(Box::new(|| 0)),
+            sysctl::int_writer(|n| {
+                if n != 0 {
+                    panic!("kdb_sysctl_panic");
+                }
+                Ok(())
+            }),
+        )
+        .expect("debug.kdb.panic");
         // `debug.minidump`: FreeBSD's default is 1, and `dumpon`'s `check_size` refuses a device
         // smaller than RAM unless it is. The only dump is a text dump, whose size does not depend
         // on it (docs/DUMP.md §3).

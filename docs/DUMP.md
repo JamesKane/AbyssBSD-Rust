@@ -225,4 +225,11 @@ writes the dump, the second boot reads it back), `*-dump-lock`, `*-dump-panic`, 
 test kernel's allocator panics on an allocation in the dump), and `x86_64-dump-savecore`, where on
 a FreeBSD host the real `savecore` extracts the guest's dump. The multiuser case runs FreeBSD's
 `dumpon`. The order of §6 is tested on the dependency graph only (a panic in the middle of device
-shutdown has no boot case). `abi-check` covers both structures. Stage 6 waits for the partition.
+shutdown has no boot case). `abi-check` covers both structures. Stage 6 is done (2026-12-10): on the Orange Pi 6 Plus a 1 GiB `abyssdump` partition (`nda1p9`,
+freebsd-swap, in the Samsung's free space) took a dump from `sysctl debug.kdb.panic=1`, and stock
+FreeBSD's `savecore` read it back (`Dump Status: good`, 25,088 bytes: msgbuf.txt, panic.txt,
+version.txt). Two bugs showed only on the board. The whole-dump deadline was taken from the
+kernel's time since boot but compared with the raw platform counter, which on hardware counts from
+power-on, so the dump was late before its first write (QEMU's counter starts at zero, so no case
+saw it). And a failed write said only `Sink`; the panic report now names the operation, the
+controller's status and the sector.

@@ -13,6 +13,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use abi::errno::Errno;
 use sync::SpinLock;
@@ -25,8 +26,8 @@ use crate::disk::{Disk, MountClaim};
 pub enum DumpError {
     /// The controller is not in a state to take it (failed, resetting, no queue).
     NotReady,
-    /// The controller reported an error.
-    Io,
+    /// The controller reported an error: its status field.
+    Io(u16),
     /// A command did not complete in time.
     Timeout,
     /// The range is outside what was configured.
@@ -136,16 +137,71 @@ impl Out<'_> {
     }
 }
 
+/// The last error a dump write met, for the panic report: operation (1 write, 2 flush), kind
+/// (1 not ready, 2 I/O, 3 timeout, 4 bounds, 5 deadline), the controller's status, the sector.
+static LAST_ERROR: AtomicU64 = AtomicU64::new(0);
+
+fn record(op: u64, e: DumpError, lba: u64) {
+    let (kind, status) = match e {
+        DumpError::NotReady => (1, 0),
+        DumpError::Io(s) => (2, u64::from(s)),
+        DumpError::Timeout => (3, 0),
+        DumpError::Bounds => (4, 0),
+    };
+    LAST_ERROR.store(
+        op | kind << 4 | status << 8 | (lba & 0xffff_ffff) << 24,
+        Ordering::Relaxed,
+    );
+}
+
+/// What the last failed dump write was, as text for the panic report, without allocating
+/// beyond `out`'s own.
+pub fn last_error(out: &mut dyn core::fmt::Write) {
+    let v = LAST_ERROR.load(Ordering::Relaxed);
+    let op = match v & 0xf {
+        1 => "write",
+        2 => "flush",
+        _ => "no operation",
+    };
+    let kind = match v >> 4 & 0xf {
+        1 => "controller not ready",
+        2 => "controller error",
+        3 => "timeout",
+        4 => "outside the window",
+        5 => "whole-dump deadline",
+        _ => "no error",
+    };
+    let _ = write!(
+        out,
+        "{op}: {kind}, status {:#x}, sector {:#x}",
+        v >> 8 & 0xffff,
+        v >> 24
+    );
+}
+
 impl Sink for Out<'_> {
     fn write(&mut self, offset: u64, data: &[u8]) -> Result<(), SinkError> {
         if self.late() {
+            LAST_ERROR.store(1 | 5 << 4, Ordering::Relaxed);
             return Err(SinkError);
         }
-        let lba = self.window.lba(offset, data.len()).map_err(|_| SinkError)?;
-        self.target.write(lba, data).map_err(|_| SinkError)
+        let lba = match self.window.lba(offset, data.len()) {
+            Ok(l) => l,
+            Err(e) => {
+                record(1, e, offset);
+                return Err(SinkError);
+            }
+        };
+        self.target.write(lba, data).map_err(|e| {
+            record(1, e, lba);
+            SinkError
+        })
     }
     fn flush(&mut self) -> Result<(), SinkError> {
-        self.target.flush().map_err(|_| SinkError)
+        self.target.flush().map_err(|e| {
+            record(2, e, 0);
+            SinkError
+        })
     }
 }
 

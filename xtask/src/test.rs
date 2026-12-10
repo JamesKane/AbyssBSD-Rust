@@ -832,6 +832,26 @@ const BOOT_CASES: &[BootCase] = &[
         devices: &[],
     },
     BootCase {
+        name: "aarch64-smmu-panic-dump",
+        vmm: Vmm::Qemu,
+        arch: Arch::Aarch64,
+        el2: false,
+        iommu: true,
+        warm_reset: true,
+        // A panic's dump with the NVMe controller behind the SMMU, as on the Orange Pi: the
+        // dump queue's memory is translated, and the dump still reads back.
+        cmdline: "abyss.test.panic_reset=1 abyss.test.dump=1 kern.panic_reboot_wait_time=1 \
+                  abyss.test.skip=kernel::tests::user_memory",
+        pass_status: 0,
+        expect: &["smmu0: <ARM System Memory Management Unit> on acpi0"],
+        expect_saved: Some("dump complete"),
+        lowmem: false,
+        audio: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    BootCase {
         name: "x86_64-watchdog",
         vmm: Vmm::Qemu,
         arch: Arch::X86_64,

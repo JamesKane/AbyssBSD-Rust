@@ -233,7 +233,7 @@ impl Target {
                 return if cpl.status == 0 {
                     Ok(())
                 } else {
-                    Err(DumpError::Io)
+                    Err(DumpError::Io(cpl.status))
                 };
             }
             if ctrl.regs.csts() == GONE {

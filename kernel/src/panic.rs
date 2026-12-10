@@ -139,7 +139,9 @@ fn dump(why: core::fmt::Arguments<'_>) {
     );
     let version = core::str::from_utf8(&version.buf[..version.len]).unwrap_or("");
     let mut messages = crate::console::PanicMessages::new();
-    let started = crate::time::now_ns();
+    // The storage layer's clock is the platform counter itself (`sched::now_ns`), which counts from
+    // power-on and so reads far above the kernel's own time since boot: take the start from it.
+    let started = sched::now_ns();
     let deadline = if started == 0 { 0 } else { started + DUMP_NS };
     // A dump allocates nothing: the test kernel's allocator panics if it is asked to.
     #[cfg(feature = "ktest")]
@@ -176,7 +178,19 @@ fn dump(why: core::fmt::Arguments<'_>) {
     match result {
         None => out!("dump: no dump device, or its lock is held\n"),
         Some(Ok(s)) => out!("dump complete: {} bytes\n", s.length),
-        Some(Err(e)) => out!("dump failed: {e:?}\n"),
+        Some(Err(e)) => {
+            out!("dump failed: {e:?}\n");
+            struct Panic;
+            impl core::fmt::Write for Panic {
+                fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                    out!("{s}");
+                    Ok(())
+                }
+            }
+            out!("dump: the last error was a ");
+            storage::dump::last_error(&mut Panic);
+            out!("\n");
+        }
     }
     DUMPING.store(false, Ordering::Relaxed);
 }
