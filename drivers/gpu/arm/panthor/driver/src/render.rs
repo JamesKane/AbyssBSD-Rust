@@ -319,7 +319,7 @@ impl Render {
         if prio > 3 {
             return Err(Errno::EINVAL);
         }
-        if prio >= 2 {
+        if prio >= 2 && !cx.may_prioritize() {
             return Err(Errno::EACCES);
         }
         if u::u32_at(arg, 20) != 0 {
@@ -359,6 +359,7 @@ impl Render {
             &queues,
             (cm, fm, tm),
             [maxc, maxf, maxt],
+            prio,
         )?;
         u::put_u32(arg, 52, h);
         Ok(0)
@@ -481,6 +482,11 @@ impl Dev {
         let mut out = alloc::vec![0u8; len.max(size)];
         match ty {
             u::QUERY_GPU_INFO => self.gpu_info(&mut out),
+            // The allowed priorities (10 §10.4): low and medium for anyone, high and realtime for a
+            // privileged caller (07 §7.5).
+            u::QUERY_GROUP_PRIORITIES_INFO => {
+                out[0] = 0b0011 | if cx.may_prioritize() { 0b1100 } else { 0 };
+            }
             u::QUERY_CSIF_INFO => {
                 let core = self.live(cx.sleepable())?;
                 let i = core.fw.as_ref().ok_or(Errno::ENODEV)?.iface;

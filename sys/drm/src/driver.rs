@@ -72,6 +72,13 @@ impl IoctlCx<'_> {
         self.file.id()
     }
 
+    /// Whether the caller may ask for the GPU's higher priorities: it is the display master, or
+    /// holds the driver privilege (what Linux's panthor asks of `CAP_SYS_NICE`).
+    #[must_use]
+    pub fn may_prioritize(&self) -> bool {
+        self.file.is_master() || crate::env().is_some_and(|e| (e.caller)().superuser)
+    }
+
     /// The requesting thread, which may sleep on a fence.
     #[must_use]
     pub fn sleepable(&self) -> &Sleepable {

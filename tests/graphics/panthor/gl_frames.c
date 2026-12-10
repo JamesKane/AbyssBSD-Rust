@@ -8,6 +8,7 @@
  *
  * cc -O2 -o gl_frames gl_frames.c -I/usr/local/include -L/usr/local/lib -lgbm -lEGL -lGLESv2
  * usage: gl_frames [node [frames [upload]]]   (default /dev/dri/renderD128, 1000)
+ * GL_PRIO=high|medium|low in the environment sets the context's GPU priority.
  */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -58,7 +59,14 @@ main(int argc, char **argv)
 	if (!eglInitialize(dpy, &major, &minor))
 		return (printf("gl_frames: FAIL: eglInitialize %#x\n", eglGetError()), 1);
 	eglBindAPI(EGL_OPENGL_ES_API);
-	static const EGLint ca[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+	/* GL_PRIO=high|low asks for that GPU priority (EGL_IMG_context_priority). */
+	const char *prio = getenv("GL_PRIO");
+	EGLint ca[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE, EGL_NONE, EGL_NONE };
+	if (prio != NULL) {
+		ca[2] = EGL_CONTEXT_PRIORITY_LEVEL_IMG;
+		ca[3] = strcmp(prio, "high") == 0 ? EGL_CONTEXT_PRIORITY_HIGH_IMG :
+		    strcmp(prio, "low") == 0 ? EGL_CONTEXT_PRIORITY_LOW_IMG : EGL_CONTEXT_PRIORITY_MEDIUM_IMG;
+	}
 	EGLContext ctx = eglCreateContext(dpy, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, ca);
 	if (ctx == EGL_NO_CONTEXT ||
 	    !eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx))

@@ -156,8 +156,12 @@ pub(crate) struct Group {
     vm: u32,
     queues: Vec<Queue>,
     slot: Option<u32>,
+    /// The userspace priority: 0 low, 1 medium, 2 high, 3 realtime (07 §7.5).
+    priority: u8,
     /// `Core::clock` at its last submission.
     used: u64,
+    /// The CSG priority it holds while resident (07 §7.5).
+    csg_priority: u8,
     /// It left its slot suspended: the firmware holds its registers in the suspend buffer, and the
     /// next start is a RESUME.
     suspended: bool,
@@ -453,6 +457,7 @@ impl Dev {
         queues: &[(u8, u32)],
         masks: (u64, u64, u64),
         max: [u8; 3],
+        priority: u8,
     ) -> Result<u32, Errno> {
         if !core
             .files
@@ -569,8 +574,10 @@ impl Dev {
                 vm: vm_id,
                 queues: qs,
                 slot: None,
+                priority,
                 used: 0,
                 suspended: false,
+                csg_priority: 0,
                 state: GState::Created,
                 compute: masks.0,
                 fragment: masks.1,
@@ -927,6 +934,13 @@ impl Dev {
                 }
             }
         };
+        // The CSG priorities the resident groups hold, so this one's differs from all.
+        let taken = core
+            .csg
+            .iter()
+            .filter_map(|x| *x)
+            .filter_map(|(f, h)| core.files.get(&f).and_then(|x| x.groups.get(&h)))
+            .fold(0u16, |m, g| m | 1 << g.csg_priority);
         let fw = core.fw.as_ref().ok_or(Errno::ENODEV)?;
         let sh = shared(fw);
         let g = core
@@ -935,6 +949,7 @@ impl Dev {
             .and_then(|f| f.groups.get(&handle))
             .ok_or(Errno::EINVAL)?;
         let b = csf::csg(&sh, &fw.iface, csg_slot).map_err(|_| Errno::EIO)?;
+        let csg_priority = pick_csg_priority(taken, g.priority);
         let mut streams = 0u32;
         for (j, q) in g.queues.iter().enumerate() {
             let c = csf::cs(&sh, &fw.iface, csg_slot, j as u32).map_err(|_| Errno::EIO)?;
@@ -962,7 +977,7 @@ impl Dev {
             max_compute: g.max[0],
             max_fragment: g.max[1],
             max_tiler: g.max[2],
-            priority: (15 - csg_slot.min(15)) as u8,
+            priority: csg_priority,
             as_slot: as_slot as u32,
             suspend: g.suspend.va,
             protm_suspend: g.protm.va,
@@ -984,6 +999,7 @@ impl Dev {
             .and_then(|f| f.groups.get_mut(&handle))
         {
             g.slot = Some(csg_slot);
+            g.csg_priority = csg_priority;
             g.suspended = false;
             g.state = GState::Active;
         }
@@ -1499,4 +1515,54 @@ fn group_idle(g: &Group) -> bool {
     g.queues.iter().enumerate().all(|(k, q)| {
         q.io.mem.read_at::<u64>(0x1000) == q.insert && g.syncs.mem.read_at::<u64>(16 * k) >= q.seq
     })
+}
+
+/// The CSG priority (0 to 15, 15 highest) for a group of userspace priority `user` (0 low to 3
+/// realtime), when `taken` has a bit for each priority a resident group holds. The firmware
+/// arbitrates by it, and two resident groups must not share one (07 §7.5): the group takes the
+/// highest free value in its band of four (`4 * user` to `4 * user + 3`), else the highest free
+/// one below the band, else the lowest free one above it.
+fn pick_csg_priority(taken: u16, user: u8) -> u8 {
+    let top = 4 * user.min(3) + 3;
+    (0..=top)
+        .rev()
+        .chain(top + 1..16)
+        .find(|&p| taken & 1 << p == 0)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_csg_priority;
+
+    #[test]
+    fn a_group_takes_the_top_of_its_band() {
+        assert_eq!(pick_csg_priority(0, 0), 3);
+        assert_eq!(pick_csg_priority(0, 1), 7);
+        assert_eq!(pick_csg_priority(0, 3), 15);
+    }
+
+    #[test]
+    fn groups_of_one_priority_get_distinct_values_in_arrival_order() {
+        let mut taken = 0u16;
+        let mut got = alloc::vec::Vec::new();
+        for _ in 0..8 {
+            let p = pick_csg_priority(taken, 1);
+            taken |= 1 << p;
+            got.push(p);
+        }
+        // The band's four, then below it, then (below exhausted) above it.
+        assert_eq!(got, [7, 6, 5, 4, 3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn a_higher_priority_stays_above_the_lower_ones() {
+        let low = pick_csg_priority(0, 0);
+        let taken = 1u16 << low;
+        let realtime = pick_csg_priority(taken, 3);
+        assert!(realtime > low);
+        // A full band overflows to the lowest free value above it, never below its own.
+        let all_low = 0b1111u16;
+        assert_eq!(pick_csg_priority(all_low, 0), 4);
+    }
 }
