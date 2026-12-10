@@ -1539,7 +1539,7 @@ fn write_dbregs(t: &UserThread, r: &Dbreg) -> Result<(), Errno> {
     let mut state = machdep::set_dbregs(r)?;
     if is_current(t) {
         // SAFETY: a user thread's own, validated just now.
-        unsafe { sched::set_current_debug(state) };
+        drop(unsafe { sched::set_current_debug(state) });
         return Ok(());
     }
     let st = t.sched().ok_or(Errno::EBUSY)?;
@@ -1559,7 +1559,7 @@ pub(crate) fn debug_hit(dr6: u64) {
     };
     state[4] = state[4] & !0xf | dr6 & 0xf;
     // SAFETY: the running user thread's own state with only `DR6` changed.
-    unsafe { sched::set_current_debug(Some(alloc::boxed::Box::new(state))) };
+    drop(unsafe { sched::set_current_debug(Some(alloc::boxed::Box::new(state))) });
 }
 
 /// `x86_clear_dbregs`, `dbg_register_sync`'s clear: `exec` leaves the new image none of the old
@@ -1567,7 +1567,7 @@ pub(crate) fn debug_hit(dr6: u64) {
 pub(crate) fn clear_dbregs() {
     if sched::current_debug().is_some() {
         // SAFETY: a user thread clearing its own.
-        unsafe { sched::set_current_debug(None) };
+        drop(unsafe { sched::set_current_debug(None) });
     }
 }
 

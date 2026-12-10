@@ -658,6 +658,7 @@ FILES: 15 reviewed of 15 with unsafe
     touches it while the critical section holds off switches).
     - Resolution: comment corrected.
 - Self-review, 2026-12-10 (Claude Sonnet 5.5, solo; not an independent review), hardware breakpoints and watchpoints: `load_space` reads the thread's `debug` as it is switched in (the thread is about to run here, interrupts masked, so only a writer that waits for it to be off CPU could race, and none runs), loads it, or clears the CPU if the CPU's last thread's was loaded and this thread has none (`debug_loaded`, per CPU, written only here and in `set_current_debug` with interrupts masked). `set_current_debug` and `current_debug` touch the running thread's own cell with interrupts masked. A kernel thread keeps what the CPU has, as for `tls`: the next user thread loads or clears.
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo), after Fable 5.2's review: `set_current_debug` returns the old state instead of dropping it, so the free happens with interrupts enabled (as `set_address_space` does). Also, the data-race argument for `debug` is the `on_cpu` handoff: `while_asleep` needs `!on_cpu` under the thread's lock and the switch-in takes that lock before `load_space` runs.
 
 ### sys/sched/src/list.rs
 - Sites: 9

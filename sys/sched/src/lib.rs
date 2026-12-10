@@ -1512,7 +1512,13 @@ fn load_space(c: &PerCpu) {
 /// # Safety
 ///
 /// The caller is a user thread; `state` holds only what the arch validated.
-pub unsafe fn set_current_debug(state: Option<Box<[u64; hal::user::DEBUG_WORDS]>>) {
+///
+/// Returns the previous state, for the caller to drop with interrupts enabled (freeing needs
+/// them).
+#[must_use]
+pub unsafe fn set_current_debug(
+    state: Option<Box<[u64; hal::user::DEBUG_WORDS]>>,
+) -> Option<Box<[u64; hal::user::DEBUG_WORDS]>> {
     let irq = hal::irq::disable();
     let c = this_cpu();
     // SAFETY: the current thread writes its own `debug`, with interrupts masked so no switch
@@ -1530,9 +1536,10 @@ pub unsafe fn set_current_debug(state: Option<Box<[u64; hal::user::DEBUG_WORDS]>
             }
             None => {}
         }
-        *t.debug.get() = state;
+        let old = core::mem::replace(&mut *t.debug.get(), state);
+        hal::irq::restore(irq);
+        old
     }
-    hal::irq::restore(irq);
 }
 
 /// The running thread's hardware debug state, if it has any.
