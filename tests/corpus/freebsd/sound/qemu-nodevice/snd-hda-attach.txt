@@ -14,7 +14,7 @@ Installed devices:
 pcm0: <Dummy Audio Device> (play/rec) default
 No devices installed from userspace.
 ---
-lrwxr-xr-x  1 root wheel       4 Dec 10 23:11 dsp.dummy -> dsp0
-crw-rw-rw-  1 root wheel    0x3d Dec 10 23:11 dsp0
-crw-rw-rw-  1 root wheel    0x3e Dec 10 23:11 mixer0
-crw-r--r--  1 root wheel     0x6 Dec 10 23:10 sndstat
+lrwxr-xr-x  1 root wheel       4 Dec 10 23:37 dsp.dummy -> dsp0
+crw-rw-rw-  1 root wheel    0x3d Dec 10 23:37 dsp0
+crw-rw-rw-  1 root wheel    0x3e Dec 10 23:37 mixer0
+crw-r--r--  1 root wheel     0x6 Dec 10 23:37 sndstat

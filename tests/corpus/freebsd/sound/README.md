@@ -20,8 +20,10 @@ Nothing plays a sound.
 | `snd-dummy-tools.txt` | The device nodes (`dsp.dummy` link, `dspN`, `mixerN`), `sndctl` (text, verbose, JSON) and `mixer` including errors and status codes |
 | `snd-hda-attach.txt`, `snd-hda-sysctl.txt`, `snd-hda-hdaa-tree.txt`, `snd-hda-tools.txt` | The HD Audio attach lines, `dev.pcm`, `dev.hdac*`, the full `dev.hdaa` widget tree, tools |
 | `both-sndstat.txt` | Both drivers at once: unit numbers and the default |
+| `soundreq-default.txt`, `soundreq-dummy.txt` | Request results, from `soundreq.c` (built on the server, run from the script disk): for `/dev/dsp` and `/dev/mixer`, and for `snd_dummy` (`/dev/dsp.dummy`). Each line is a call, what was sent, what came back, `rc` and `errno`. The file operations: open modes and their `EBADF`s, a unit that does not exist, writes of 0, 1, 3 and 4096 bytes, a format change after a write, `poll`, a nonblocking read; the `SNDCTL_DSP_*` requests with in-range and out-of-range arguments (`SPEED`, `CHANNELS`, `SETFMT`, `SETFRAGMENT`, `POLICY`, the triggers, volumes, channel order); `SNDCTL_SYSINFO`, `AUDIOINFO`, `ENGINEINFO`, `CARDINFO`, `MIXERINFO`; every `SOUND_MIXER_*` read and the writes with their read-backs. Positions and delays print only their status. After them, `## kernel messages`: `dmesg`'s lines from the run (FreeBSD complains once on a rate it cannot set) |
 | `snd-dummy-sysctl.txt` | Run last: it sets `hw.snd.verbose` and `default_unit`, which would show in every file after it |
 
 The real machine's equivalent is `tests/corpus/x870e/freebsd/sound-probe.txt` (stock `snd_hda` on the X870E's
-three controllers). Not yet recorded: request results (`SNDCTL_*`, `SOUND_MIXER_*` return values and `errno`s),
-which need a program; FreeBSD's own `sys/sound` kyua results; `SND` events for `devd` on a hot unplug.
+three controllers). Not yet recorded: `sndstat`'s nvlist requests (`SNDSTIOC_*`; `sndctl -j` shows what they return); `mmap` of a
+channel buffer, triggers with data flowing, and sync groups; FreeBSD's own `sys/sound` kyua results; `SND`
+events for `devd` on a hot unplug.

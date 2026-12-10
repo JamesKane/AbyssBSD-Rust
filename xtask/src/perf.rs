@@ -1254,6 +1254,16 @@ const SOUND_RECORDINGS: &[(&str, &str)] = &[
         "kldload snd_dummy snd_hda; sleep 3; cat /dev/sndstat; sysctl hw.snd.default_unit; sndctl 2>&1; mixer 2>&1 | head -4",
         "both-sndstat.txt",
     ),
+    // The requests and file operations (tests/corpus/freebsd/sound/soundreq.c), on the default
+    // unit and on `snd_dummy` (which is that unit when it is the only device).
+    (
+        "kldload snd_dummy 2>/dev/null; sleep 2; dmesg -c >/dev/null; /mnt/soundreq > /tmp/req.txt 2>&1; cat /tmp/req.txt; echo '## kernel messages'; dmesg",
+        "soundreq-default.txt",
+    ),
+    (
+        "kldload snd_dummy 2>/dev/null; sleep 2; dmesg -c >/dev/null; /mnt/soundreq /dev/dsp.dummy $(ls /dev/mixer[0-9]* | tail -1) > /tmp/req.txt 2>&1; cat /tmp/req.txt; echo '## kernel messages'; dmesg",
+        "soundreq-dummy.txt",
+    ),
     // Last: it sets sysctls (`verbose`, `default_unit`), which every command after it would see.
     (
         "kldload snd_dummy; sysctl hw.snd; echo ---; sysctl dev.pcm; echo ---; sysctl -d dev.pcm.0; echo ---; sysctl hw.snd.default_unit=0; sysctl hw.snd.default_unit=99; echo \"status $?\"; sysctl hw.snd.vchans_enable; sysctl hw.snd.verbose=2; dmesg | tail -20",
@@ -1377,7 +1387,16 @@ fn record_sound(out: &Path) -> Result<()> {
     let freebsd = prepare_image(&dirs)?;
     let work = dirs.perf.join("record-sound");
     fs::create_dir_all(&work)?;
-    let script = script_disk(&work, SOUND_RECORDINGS)?;
+    // The request recorder, built here (the server is FreeBSD 15.1 on amd64, as the guest is) and
+    // run from the script disk, which the guest mounts at `/mnt`.
+    let req = work.join("soundreq");
+    util::run(
+        Command::new("cc")
+            .args(["-O1", "-Wall", "-o"])
+            .arg(&req)
+            .arg(util::root().join("tests/corpus/freebsd/sound/soundreq.c")),
+    )?;
+    let script = script_disk_with(&work, SOUND_RECORDINGS, &[(req, "soundreq")])?;
     let qemu = |devices: Vec<String>| Vm {
         smp: 2,
         mem: "2G".into(),
@@ -1481,9 +1500,22 @@ fn record_shell_vm(out: &Path) -> Result<()> {
 /// (by its index, as a command may hold quotes) for [`split_recordings`];
 /// the guest's `rc.local` runs it.
 fn script_disk(work: &Path, commands: &[(&str, &str)]) -> Result<PathBuf> {
+    script_disk_with(work, commands, &[])
+}
+
+/// [`script_disk`], with `files` (a path, and the name it has on the disk, which the guest sees
+/// under `/mnt`) copied in beside `run.sh`.
+fn script_disk_with(
+    work: &Path,
+    commands: &[(&str, &str)],
+    files: &[(PathBuf, &str)],
+) -> Result<PathBuf> {
     let script_dir = work.join("disk");
     let _ = fs::remove_dir_all(&script_dir);
     fs::create_dir_all(&script_dir)?;
+    for (from, name) in files {
+        fs::copy(from, script_dir.join(name))?;
+    }
     let mut script = String::from("#!/bin/sh\n");
     for (i, (cmd, _)) in commands.iter().enumerate() {
         let _ = writeln!(

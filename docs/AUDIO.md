@@ -220,7 +220,7 @@ list) are confirmed against 15.1 at A0. The reference is
 for `snd_hda` under bhyve, kept in `tests/corpus/freebsd/sound/`. Recording it is the first work
 of the first stage (§11 A0).
 
-**Recorded so far (2026-12-10):** `tests/corpus/freebsd/sound/` (README there), from `cargo xtask --remote freebsd-record --sound`: the no-device text, `snd_dummy` and `snd_hda` attach, the tools, the sysctl and widget trees, and the list of 15.1's own `sys/sound` tests. Still to record: request results, the kyua results, hot-unplug events. bhyve needs a host back end before its HD Audio device has a codec.
+**Recorded so far (2026-12-10):** `tests/corpus/freebsd/sound/` (README there), from `cargo xtask --remote freebsd-record --sound`: the no-device text, `snd_dummy` and `snd_hda` attach, the tools, the sysctl and widget trees, and the list of 15.1's own `sys/sound` tests. Request results are in (`soundreq-*.txt`: file operations, the `SNDCTL_DSP_*`, `SNDCTL_*INFO` and `SOUND_MIXER_*` requests with their return values and `errno`s, from `tests/corpus/freebsd/sound/soundreq.c`). Still to record: `sndstat`'s nvlist requests, `mmap` and triggers with data flowing, the kyua results, hot-unplug events. bhyve needs a host back end before its HD Audio device has a codec.
 
 ### 5.3 Where exact behavior is in question
 
