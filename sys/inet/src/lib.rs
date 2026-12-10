@@ -144,6 +144,8 @@ pub struct Cred {
     pub raw: bool,
     /// The caller's jail's address policy (`cr_prison`), if it is in a jail.
     pub jail: Option<Arc<jailnet::JailNet>>,
+    /// What the caller's user's socket buffers add up to (`so_cred->cr_uidinfo`'s `ui_sbsize`).
+    pub sbmeter: Option<Arc<dyn sync::meter::Meter>>,
 }
 
 impl Cred {
@@ -157,6 +159,7 @@ impl Cred {
             bindany: true,
             raw: true,
             jail: None,
+            sbmeter: None,
         }
     }
 }
@@ -466,8 +469,39 @@ impl IpOpts {
     }
 }
 
+impl Inner {
+    /// `sbreserve_locked` for one buffer, with its size added to the user's total (`chgsbsize`):
+    /// `limited` holds a rise to the caller's `RLIMIT_SBSIZE`.
+    pub(crate) fn reserve_sb(&mut self, send: bool, cc: u32, limited: bool) -> bool {
+        let sb = if send { &mut self.snd } else { &mut self.rcv };
+        if cc > SB_MAX_ADJ {
+            return false;
+        }
+        if let Some(m) = &self.sbmeter {
+            let diff = i64::from(cc) - i64::from(sb.hiwat);
+            if diff != 0 && !m.change(diff, limited && diff > 0) {
+                return false;
+            }
+        }
+        sb.reserve(cc)
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if let Some(m) = self.sbmeter.take() {
+            m.change(
+                -(i64::from(self.snd.hiwat) + i64::from(self.rcv.hiwat)),
+                false,
+            );
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Inner {
+    /// Where the buffers' sizes are added up: their creator's user's total.
+    pub(crate) sbmeter: Option<Arc<dyn sync::meter::Meter>>,
     /// `so_state` (`SS_*`).
     pub(crate) state: i16,
     pub(crate) error: Option<Errno>,
@@ -557,6 +591,49 @@ impl Socket {
     /// reserved, its PCB in the table, unbound.
     #[must_use]
     pub fn new_in(vnet: &Arc<Vnet>, family: Family, proto: Proto, cred: &Cred) -> Arc<Self> {
+        let so = Self::build(vnet, family, proto, cred);
+        so.attach_meter(cred.sbmeter.clone(), false);
+        so
+    }
+
+    /// `socreate`: [`Socket::new_in`], holding the buffers to the caller's `RLIMIT_SBSIZE`.
+    ///
+    /// # Errors
+    ///
+    /// `ENOBUFS` if the user's socket buffers would pass the limit.
+    pub fn try_new_in(
+        vnet: &Arc<Vnet>,
+        family: Family,
+        proto: Proto,
+        cred: &Cred,
+    ) -> Result<Arc<Self>, Errno> {
+        let so = Self::build(vnet, family, proto, cred);
+        if so.attach_meter(cred.sbmeter.clone(), true) {
+            Ok(so)
+        } else {
+            Err(Errno::ENOBUFS)
+        }
+    }
+
+    /// Adds the buffers' sizes to `meter`'s total (`soreserve`'s `chgsbsize`), which then
+    /// follows them: false, with nothing charged, if `limited` and the total would pass the limit.
+    pub(crate) fn attach_meter(
+        &self,
+        meter: Option<Arc<dyn sync::meter::Meter>>,
+        limited: bool,
+    ) -> bool {
+        let Some(m) = meter else {
+            return true;
+        };
+        let mut i = self.inner.lock();
+        if !m.change(i64::from(i.rcv.hiwat) + i64::from(i.snd.hiwat), limited) {
+            return false;
+        }
+        i.sbmeter = Some(m);
+        true
+    }
+
+    fn build(vnet: &Arc<Vnet>, family: Family, proto: Proto, cred: &Cred) -> Arc<Self> {
         let (send, recv) = match proto {
             Proto::Raw(_) => (
                 raw::SENDSPACE.load(Ordering::Relaxed),
@@ -628,6 +705,7 @@ impl Socket {
             id,
             options: AtomicI32::new(0),
             inner: PreemptLock::new(Inner {
+                sbmeter: None,
                 state: 0,
                 error: None,
                 linger: 0,

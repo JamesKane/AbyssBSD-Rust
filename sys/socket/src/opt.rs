@@ -104,21 +104,21 @@ impl Socket {
                 }
                 let cc = v.cast_unsigned();
                 if name == SO_SNDBUF {
-                    if !self.reserve_snd(&mut i, cc) {
+                    if !self.reserve_snd(&mut i, cc, true) {
                         return Err(Errno::ENOBUFS);
                     }
                     return Ok(());
                 }
-                let sb = if name == SO_SNDLOWAT {
-                    &mut i.snd
-                } else {
-                    &mut i.rcv
-                };
                 if name == SO_RCVBUF {
-                    if !sb.reserve(cc) {
+                    if !i.reserve_sb(false, cc, true) {
                         return Err(Errno::ENOBUFS);
                     }
                 } else {
+                    let sb = if name == SO_SNDLOWAT {
+                        &mut i.snd
+                    } else {
+                        &mut i.rcv
+                    };
                     sb.lowat = cc.min(sb.hiwat);
                 }
             }

@@ -115,7 +115,7 @@ pub(super) fn socket(s: &Sleepable, domain: u64, ty: u64, protocol: u64) -> SysR
     if int(protocol) != 0 {
         return Err(Errno::EPROTONOSUPPORT);
     }
-    let fd = install(s, Socket::new(t), flags)?;
+    let fd = install(s, Socket::try_new(t)?, flags)?;
     Ok(u64::from(fd.cast_unsigned()))
 }
 
@@ -142,7 +142,7 @@ pub(super) fn socketpair(
     if int(protocol) != 0 {
         return Err(Errno::EPROTONOSUPPORT);
     }
-    let (a, b) = (Socket::new(t), Socket::new(t));
+    let (a, b) = (Socket::try_new(t)?, Socket::try_new(t)?);
     Socket::pair(&a, &b, &crate::fs::socket::cred(s))?;
     let fa = install(s, a, flags)?;
     let fb = match install(s, b, flags) {

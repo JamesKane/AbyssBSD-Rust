@@ -68,6 +68,11 @@ const PIPE_DEV: u64 = 0xffff_fffe;
 
 /// A circular buffer.
 struct Ring {
+    /// Whose user's pipe buffer total the data is charged to (`pp_owner->cr_ruidinfo`).
+    owner: Option<Arc<crate::uidinfo::UserInfo>>,
+    /// What is charged to the owner: the size the buffer has, or will have once it is written
+    /// (`pipespace_new` makes it at creation; here the memory waits for the first write).
+    charged: usize,
     data: Vec<u8>,
     head: usize,
     len: usize,
@@ -75,9 +80,19 @@ struct Ring {
     atime: Timespec,
 }
 
+impl Drop for Ring {
+    fn drop(&mut self) {
+        if let Some(o) = &self.owner {
+            o.change_pipebuf(-i64::try_from(self.charged).unwrap_or(0), 0);
+        }
+    }
+}
+
 impl Ring {
-    const fn new() -> Self {
+    const fn new(owner: Option<Arc<crate::uidinfo::UserInfo>>, charged: usize) -> Self {
         Self {
+            owner,
+            charged,
             data: Vec::new(),
             head: 0,
             len: 0,
@@ -94,16 +109,36 @@ impl Ring {
 
     /// Makes the buffer `size` bytes (at least its contents), keeping
     /// what is in it.
-    fn resize(&mut self, size: usize) -> Result<(), Errno> {
+    fn resize(&mut self, size: usize) -> Result<usize, Errno> {
+        // `pipespace_new`: the size is charged to the pipe's user, held to `RLIMIT_PIPEBUF`; a
+        // first buffer that does not fit falls back to a page.
+        let had = i64::try_from(self.charged).unwrap_or(i64::MAX);
+        if let Some(o) = &self.owner {
+            let diff = i64::try_from(size).unwrap_or(i64::MAX) - had;
+            let max = if diff > 0 {
+                crate::uidinfo::lim_cur(abi::resource::rlimit::PIPEBUF)
+            } else {
+                0
+            };
+            if !o.change_pipebuf(diff, max) {
+                return Err(Errno::ENOMEM);
+            }
+        }
         let mut v = Vec::new();
-        v.try_reserve_exact(size).map_err(|_| Errno::ENOMEM)?;
+        if v.try_reserve_exact(size).is_err() {
+            if let Some(o) = &self.owner {
+                o.change_pipebuf(had - i64::try_from(size).unwrap_or(i64::MAX), 0);
+            }
+            return Err(Errno::ENOMEM);
+        }
         let first = self.len.min(self.data.len() - self.head);
         v.extend_from_slice(&self.data[self.head..self.head + first]);
         v.extend_from_slice(&self.data[..self.len - first]);
         v.resize(size, 0);
         self.data = v;
         self.head = 0;
-        Ok(())
+        self.charged = size;
+        Ok(size)
     }
 
     /// Moves up to `uio.resid()` bytes out.
@@ -197,9 +232,32 @@ impl core::ops::Deref for ChannelNotify {
 }
 
 impl Channel {
-    fn new(initial: usize, notify: ChannelNotify) -> Self {
-        Self {
-            ring: Mutex::new(&PIPE_LOCK, Ring::new()),
+    /// A channel whose buffer, of `initial` bytes (a page if the user may not have that many
+    /// and `fallback`), is charged to `owner` now (`pipespace_new`).
+    fn new(
+        initial: usize,
+        notify: ChannelNotify,
+        owner: Option<Arc<crate::uidinfo::UserInfo>>,
+        fallback: bool,
+    ) -> Result<Self, Errno> {
+        let mut initial = initial;
+        if let Some(o) = &owner {
+            let max = crate::uidinfo::lim_cur(abi::resource::rlimit::PIPEBUF);
+            let want = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+            if !o.change_pipebuf(want(initial), max) {
+                if !(fallback && initial > SMALL_PIPE_SIZE)
+                    || !o.change_pipebuf(want(SMALL_PIPE_SIZE), max)
+                {
+                    return Err(Errno::ENOMEM);
+                }
+                initial = SMALL_PIPE_SIZE;
+            }
+        }
+        Ok(Self {
+            ring: Mutex::new(
+                &PIPE_LOCK,
+                Ring::new(owner.clone(), if owner.is_some() { initial } else { 0 }),
+            ),
             initial,
             len: AtomicUsize::new(0),
             cap: AtomicUsize::new(initial),
@@ -212,7 +270,7 @@ impl Channel {
             readable: WaitQueue::new(),
             writable: WaitQueue::new(),
             notify,
-        }
+        })
     }
 
     fn room(&self) -> usize {
@@ -240,16 +298,24 @@ pub(crate) struct End {
 }
 
 /// A new pipe's two ends.
-pub(crate) fn pair() -> (End, End) {
-    pair_with(None)
+pub(crate) fn pair() -> Result<(End, End), Errno> {
+    let owner = crate::proc::Process::with_current(|p| p.vm_account());
+    pair_with(None, owner)
 }
 
 /// A FIFO's pipe, notifying the FIFO's `notify`.
 pub(crate) fn named(notify: &Arc<Notify>) -> (End, End) {
-    pair_with(Some(notify))
+    // A FIFO's pipe is no user's: it is charged to no one, so it cannot be refused.
+    match pair_with(Some(notify), None) {
+        Ok(ends) => ends,
+        Err(_) => unreachable!("a pipe charged to no one"),
+    }
 }
 
-fn pair_with(notify: Option<&Arc<Notify>>) -> (End, End) {
+fn pair_with(
+    notify: Option<&Arc<Notify>>,
+    owner: Option<Arc<crate::uidinfo::UserInfo>>,
+) -> Result<(End, End), Errno> {
     let ino = NEXT_INO.fetch_add(2, Ordering::Relaxed);
     let n = || {
         notify.map_or_else(
@@ -259,20 +325,20 @@ fn pair_with(notify: Option<&Arc<Notify>>) -> (End, End) {
     };
     let pipe = Arc::new(Pipe {
         channels: [
-            Channel::new(PIPE_SIZE, n()),
-            Channel::new(SMALL_PIPE_SIZE, n()),
+            Channel::new(PIPE_SIZE, n(), owner.clone(), true)?,
+            Channel::new(SMALL_PIPE_SIZE, n(), owner, false)?,
         ],
         ino: [ino, ino + 1],
         ctime: super::now_coarse(),
         named: notify.is_some(),
     });
-    (
+    Ok((
         End {
             pipe: Arc::clone(&pipe),
             side: 0,
         },
         End { pipe, side: 1 },
-    )
+    ))
 }
 
 impl End {
@@ -384,8 +450,21 @@ impl End {
                     size *= 2;
                 }
                 if size != r.data.len() {
-                    r.resize(size)?;
-                    ch.cap.store(size, Ordering::Release);
+                    // A buffer that cannot grow (the user's limit) stays as it is
+                    // (`pipe_write` ignores `pipespace`'s failure).
+                    match r.resize(size) {
+                        Ok(n) => ch.cap.store(n, Ordering::Release),
+                        // The first write makes the buffer already charged.
+                        Err(e) if r.data.is_empty() => {
+                            let charged = r.charged;
+                            if charged == 0 {
+                                return Err(e);
+                            }
+                            let n = r.resize(charged)?;
+                            ch.cap.store(n, Ordering::Release);
+                        }
+                        Err(_) => {}
+                    }
                 }
                 if r.data.len() - r.len >= need {
                     let max = uio.resid();

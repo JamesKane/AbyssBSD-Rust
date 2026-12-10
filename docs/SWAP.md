@@ -305,3 +305,7 @@ What this says to build, in order:
 - **Out-of-memory ranking (2026-12-10).** `oom_kill` adds the pages a process has on swap (`vmspace_swap_count`: each
   entry's object chain, windowed by the entry) to its resident pages, under the map's `try_lock`. Unit test:
   `swapped_pages_are_counted_through_the_chain`.
+- **The other per-user limits (2026-12-10).** `kernel/src/uidinfo.rs` keeps `ui_sbsize`, `ui_pipecnt`, `ui_umtxcnt` and
+  `ui_vmsize` per real user; socket buffers charge through `sync::meter::Meter` (the `inet` and `socket` crates
+  stay free of the kernel), pipes charge at `pipe()`, and `UMTX_SHM_CREAT` holds a `UmtxCharge` as long as the
+  registration lasts. Socket creation can now fail with `ENOBUFS` (`Socket::try_new_in`, `Socket::try_new`).

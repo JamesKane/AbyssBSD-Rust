@@ -101,25 +101,33 @@ pub(crate) static SWAP_RESERVED: AtomicU64 = AtomicU64::new(0);
 
 /// What a real user has reserved (`ui_vmsize`, in pages).
 #[derive(Debug)]
-pub(crate) struct UserVm {
+pub(crate) struct UserInfo {
     ruid: u32,
     vmsize: AtomicU64,
+    /// Bytes of socket buffers (`ui_sbsize`), of pipe buffers (`ui_pipecnt`), and umtx shared
+    /// regions (`ui_umtxcnt`).
+    sbsize: AtomicU64,
+    pipebuf: AtomicU64,
+    umtxcnt: AtomicU64,
 }
 
-static USERS: SpinLock<BTreeMap<u32, Arc<UserVm>>> = SpinLock::new(BTreeMap::new());
+static USERS: SpinLock<BTreeMap<u32, Arc<UserInfo>>> = SpinLock::new(BTreeMap::new());
 
 /// The reservations of real user `ruid`.
-pub(crate) fn user_vm(ruid: u32) -> Arc<UserVm> {
+pub(crate) fn user_info(ruid: u32) -> Arc<UserInfo> {
     let mut u = USERS.lock();
     Arc::clone(u.entry(ruid).or_insert_with(|| {
-        Arc::new(UserVm {
+        Arc::new(UserInfo {
             ruid,
             vmsize: AtomicU64::new(0),
+            sbsize: AtomicU64::new(0),
+            pipebuf: AtomicU64::new(0),
+            umtxcnt: AtomicU64::new(0),
         })
     }))
 }
 
-impl UserVm {
+impl UserInfo {
     pub(crate) const fn ruid(&self) -> u32 {
         self.ruid
     }
@@ -136,7 +144,7 @@ pub(crate) fn vmsize(ruid: u32) -> u64 {
     USERS.lock().get(&ruid).map_or(0, |u| u.pages())
 }
 
-impl vm::map::Account for UserVm {
+impl vm::map::Account for UserInfo {
     /// `swap_reserve_by_cred`.
     fn reserve(&self, pages: u64) -> bool {
         use crate::cred::Priv;
@@ -191,3 +199,116 @@ impl vm::map::Charger for VmCharger {
 }
 
 pub(crate) static CHARGER: VmCharger = VmCharger;
+
+/// `chglimit`: changes `counter` by `diff`; a rise that would pass `max` is refused (and
+/// undone). A `max` of 0 asks for no limit on a rise.
+fn chglimit(counter: &AtomicU64, diff: i64, max: u64) -> bool {
+    if diff >= 0 {
+        let add = diff.unsigned_abs();
+        let new = counter
+            .fetch_add(add, Ordering::Relaxed)
+            .saturating_add(add);
+        if diff > 0 && max != 0 && new > max {
+            counter.fetch_sub(add, Ordering::Relaxed);
+            return false;
+        }
+    } else {
+        counter.fetch_sub(diff.unsigned_abs(), Ordering::Relaxed);
+    }
+    true
+}
+
+/// The calling process's current limit `which` (`lim_cur`).
+fn limit_cur(which: u32) -> u64 {
+    crate::proc::Process::with_current(|p| p.limits.lock()[which as usize].rlim_cur)
+        .unwrap_or(RLIM_INFINITY)
+}
+
+/// A user's socket buffer total (`ui_sbsize`).
+#[derive(Debug)]
+struct SbMeter(Arc<UserInfo>);
+
+impl sync::meter::Meter for SbMeter {
+    /// `chgsbsize`: with a limit of 0 no buffer may grow.
+    fn change(&self, diff: i64, limited: bool) -> bool {
+        let max = if limited {
+            limit_cur(rlimit::SBSIZE)
+        } else {
+            RLIM_INFINITY
+        };
+        if diff > 0 && max == 0 {
+            return false;
+        }
+        chglimit(&self.0.sbsize, diff, max)
+    }
+}
+
+/// The meter for a socket buffer the calling process makes.
+pub(crate) fn sockbuf_meter() -> Option<Arc<dyn sync::meter::Meter>> {
+    crate::proc::Process::with_current(|p| {
+        Arc::new(SbMeter(p.vm_account())) as Arc<dyn sync::meter::Meter>
+    })
+}
+
+pub(crate) struct SbSource;
+
+impl sync::meter::Source for SbSource {
+    fn sockbuf(&self) -> Option<Arc<dyn sync::meter::Meter>> {
+        sockbuf_meter()
+    }
+}
+
+pub(crate) static SOURCE: SbSource = SbSource;
+
+/// `ui_sbsize`, `ui_pipecnt` and `ui_umtxcnt` of `ruid`, for `getrlimitusage`.
+pub(crate) fn usage(ruid: u32, which: u32) -> u64 {
+    let Some(u) = USERS.lock().get(&ruid).cloned() else {
+        return 0;
+    };
+    match which {
+        rlimit::SBSIZE => u.sbsize.load(Ordering::Relaxed),
+        rlimit::PIPEBUF => u.pipebuf.load(Ordering::Relaxed),
+        rlimit::UMTXP => u.umtxcnt.load(Ordering::Relaxed),
+        _ => 0,
+    }
+}
+
+impl UserInfo {
+    /// `chgpipecnt`: bytes of pipe buffer, held to `max` on a rise.
+    pub(crate) fn change_pipebuf(&self, diff: i64, max: u64) -> bool {
+        chglimit(&self.pipebuf, diff, max)
+    }
+
+    /// `chgumtxcnt`: shared umtx regions, held to `max` on a rise.
+    pub(crate) fn change_umtx(&self, diff: i64, max: u64) -> bool {
+        chglimit(&self.umtxcnt, diff, max)
+    }
+}
+
+/// The calling process's current limit `which`, for the callers that hold a user's count to it.
+pub(crate) fn lim_cur(which: u32) -> u64 {
+    limit_cur(which)
+}
+
+/// One shared umtx region counted against its creator's user (`ui_umtxcnt`) until it goes.
+#[derive(Debug)]
+pub(crate) struct UmtxCharge(Arc<UserInfo>);
+
+impl UmtxCharge {
+    /// `chgumtxcnt(+1, lim_cur(RLIMIT_UMTXP))`: `ENOMEM` past the limit.
+    pub(crate) fn take() -> Result<Self, Errno> {
+        let u =
+            crate::proc::Process::with_current(|p| p.vm_account()).unwrap_or_else(|| user_info(0));
+        if u.change_umtx(1, limit_cur(rlimit::UMTXP)) {
+            Ok(Self(u))
+        } else {
+            Err(Errno::ENOMEM)
+        }
+    }
+}
+
+impl Drop for UmtxCharge {
+    fn drop(&mut self) {
+        self.0.change_umtx(-1, 0);
+    }
+}

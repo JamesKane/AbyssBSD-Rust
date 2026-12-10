@@ -95,7 +95,8 @@ pub(super) fn socket(
     protocol: i32,
 ) -> SysResult {
     let p = proto(family, ty, protocol)?;
-    let cred = crate::fs::inet::cred();
+    let mut cred = crate::fs::inet::cred();
+    cred.sbmeter = crate::uidinfo::sockbuf_meter();
     // `socreate`'s `prison_check_af`: a jail without the family's addresses has no sockets of it.
     if let Some(j) = &cred.jail {
         j.check_af(match family {
@@ -104,7 +105,7 @@ pub(super) fn socket(
         })
         .map_err(|_| Errno::EPROTONOSUPPORT)?;
     }
-    let so = Socket::new_in(&crate::net::curvnet(), family, p, &cred);
+    let so = Socket::try_new_in(&crate::net::curvnet(), family, p, &cred)?;
     let fd = install(s, so, flags, None)?;
     Ok(u64::from(fd.cast_unsigned()))
 }

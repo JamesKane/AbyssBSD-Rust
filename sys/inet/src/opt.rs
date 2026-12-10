@@ -177,18 +177,15 @@ impl Socket {
                     return Err(Errno::EINVAL);
                 }
                 let cc = v.cast_unsigned();
-                let sb = if name == SO_SNDBUF || name == SO_SNDLOWAT {
-                    &mut i.snd
-                } else {
-                    &mut i.rcv
-                };
+                let send = name == SO_SNDBUF || name == SO_SNDLOWAT;
                 if name == SO_SNDBUF || name == SO_RCVBUF {
-                    if !sb.reserve(cc) {
+                    if !i.reserve_sb(send, cc, true) {
                         return Err(Errno::ENOBUFS);
                     }
                     // `sbsetopt`: a size set by hand is kept.
-                    sb.auto = false;
+                    (if send { &mut i.snd } else { &mut i.rcv }).auto = false;
                 } else {
+                    let sb = if send { &mut i.snd } else { &mut i.rcv };
                     sb.lowat = cc.min(sb.hiwat);
                     sb.autolowat = false;
                 }

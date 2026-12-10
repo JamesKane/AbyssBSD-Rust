@@ -225,6 +225,7 @@ fn kmain(boot_info: PhysAddr) -> ! {
     shutdown::sysctl_init(&s);
     fido::sysctl_init(&s);
     vmmeter::init(&s);
+    sync::meter::set_source(&uidinfo::SOURCE);
     ntp::sysctl_init(&s);
     rtc::sysctl_init(&s);
     mitigations::init(&s);

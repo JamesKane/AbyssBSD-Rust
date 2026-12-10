@@ -109,6 +109,7 @@ pub(crate) fn cred() -> inet::Cred {
         bindany: super::priv_check(Priv::NetinetBindany).is_ok(),
         raw: super::priv_check(Priv::NetinetRaw).is_ok(),
         jail: crate::prison::ipnet_of(&super::cred_arc()),
+        sbmeter: None,
     }
 }
 
@@ -125,6 +126,7 @@ pub(crate) fn cred_of(s: &Sleepable) -> inet::Cred {
         bindany: c.priv_check(Priv::NetinetBindany).is_ok(),
         raw: c.priv_check(Priv::NetinetRaw).is_ok(),
         jail: crate::prison::ipnet_of(c),
+        sbmeter: None,
     }
 }
 

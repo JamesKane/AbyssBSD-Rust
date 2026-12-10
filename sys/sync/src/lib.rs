@@ -19,6 +19,7 @@
 
 extern crate alloc;
 
+pub mod meter;
 mod percpu;
 
 pub use percpu::{PerCpuCounter, PerCpuStats, PerCpuU64, set_possible};

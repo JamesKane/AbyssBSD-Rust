@@ -292,6 +292,8 @@ struct Reg {
     object: Weak<Object>,
     id: Id,
     shm: Arc<Shm>,
+    /// Counted against its creator's user until the registration goes.
+    _charge: crate::uidinfo::UmtxCharge,
 }
 
 static REGS: Mutex<Vec<Reg>> = Mutex::new(&REGS_LOCK, Vec::new());
@@ -353,12 +355,15 @@ pub(super) fn umtx_shm(s: &Sleepable, t: &UserThread, addr: u64, flags: u32) -> 
                 Some(i) => Arc::clone(&regs[i].shm),
                 None if which == UMTX_SHM_CREAT => {
                     let p = t.process();
+                    // `chgumtxcnt`: a user holds only so many shared regions (`RLIMIT_UMTXP`).
+                    let charge = crate::uidinfo::UmtxCharge::take()?;
                     let shm = shm::open(s, None, FREAD | FWRITE, 0, 0, 0, &p.cred())?;
                     shm.truncate(s, vm::PAGE_SIZE)?;
                     regs.push(Reg {
                         object: Arc::downgrade(&object),
                         id: key.id,
                         shm: Arc::clone(&shm),
+                        _charge: charge,
                     });
                     shm
                 }

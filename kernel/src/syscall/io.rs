@@ -814,7 +814,7 @@ pub(super) fn pipe2(s: &Sleepable, fildes: u64, flags: u64) -> SysResult {
         return Err(Errno::EINVAL);
     }
     let p = process()?;
-    let (a, b) = pipe::pair();
+    let (a, b) = pipe::pair()?;
     let status = FREAD | FWRITE | (flags & O_NONBLOCK);
     let fdf = FdFlags {
         cloexec: flags & O_CLOEXEC != 0,

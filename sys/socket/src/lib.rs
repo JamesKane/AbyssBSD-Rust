@@ -111,8 +111,46 @@ struct Listen {
     qlimit: u32,
 }
 
+impl Inner {
+    /// `sbreserve_locked` for one buffer, its size added to the user's total (`chgsbsize`):
+    /// `limited` holds a rise to the caller's `RLIMIT_SBSIZE`.
+    fn reserve_sb(&mut self, send: bool, cc: u32, limited: bool) -> bool {
+        let sb = if send { &mut self.snd } else { &mut self.rcv };
+        if cc > buf::SB_MAX_ADJ {
+            return false;
+        }
+        if let Some(m) = &self.sbmeter {
+            let diff = i64::from(cc) - i64::from(sb.hiwat);
+            if diff != 0 && !m.change(diff, limited && diff > 0) {
+                return false;
+            }
+        }
+        sb.reserve(cc)
+    }
+
+    /// Moves what the buffers hold from the user's total they are charged to onto `to`'s.
+    fn set_meter(&mut self, to: Option<Arc<dyn sync::meter::Meter>>) {
+        let held = i64::from(self.snd.hiwat) + i64::from(self.rcv.hiwat);
+        if let Some(m) = self.sbmeter.take() {
+            m.change(-held, false);
+        }
+        if let Some(m) = &to {
+            m.change(held, false);
+        }
+        self.sbmeter = to;
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.set_meter(None);
+    }
+}
+
 #[derive(Debug)]
 struct Inner {
+    /// Where the buffers' sizes are added up: their creator's user's total.
+    sbmeter: Option<Arc<dyn sync::meter::Meter>>,
     state: u16,
     flags: u16,
     options: i32,
@@ -237,6 +275,40 @@ impl Socket {
     /// A new socket (`socreate` and `uipc_attach`).
     #[must_use]
     pub fn new(ty: Type) -> Arc<Self> {
+        let so = Self::build(ty);
+        so.attach_meter(sync::meter::sockbuf(), false);
+        so
+    }
+
+    /// [`Socket::new`], holding the buffers to the caller's `RLIMIT_SBSIZE`.
+    ///
+    /// # Errors
+    ///
+    /// `ENOBUFS` if the user's socket buffers would pass the limit.
+    pub fn try_new(ty: Type) -> Result<Arc<Self>, Errno> {
+        let so = Self::build(ty);
+        if so.attach_meter(sync::meter::sockbuf(), true) {
+            Ok(so)
+        } else {
+            Err(Errno::ENOBUFS)
+        }
+    }
+
+    /// Adds the buffers' sizes to `meter`'s total, which then follows them: false, with
+    /// nothing charged, if `limited` and the total would pass the limit.
+    fn attach_meter(&self, meter: Option<Arc<dyn sync::meter::Meter>>, limited: bool) -> bool {
+        let Some(m) = meter else {
+            return true;
+        };
+        let mut i = self.inner.lock();
+        if !m.change(i64::from(i.rcv.hiwat) + i64::from(i.snd.hiwat), limited) {
+            return false;
+        }
+        i.sbmeter = Some(m);
+        true
+    }
+
+    fn build(ty: Type) -> Arc<Self> {
         let (send, recv) = match ty {
             Type::Dgram => {
                 let r = space::DGRAM_RECV.load(Ordering::Relaxed);
@@ -263,6 +335,7 @@ impl Socket {
             ty,
             ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
             inner: DelayLock::new(Inner {
+                sbmeter: None,
                 state: 0,
                 flags: 0,
                 options: 0,
@@ -319,8 +392,8 @@ impl Socket {
 
     /// Sets the send buffer's size (`sbreserve_locked`), keeping the
     /// unlocked copy with it.
-    fn reserve_snd(&self, i: &mut Inner, cc: u32) -> bool {
-        let ok = i.snd.reserve(cc);
+    fn reserve_snd(&self, i: &mut Inner, cc: u32, limited: bool) -> bool {
+        let ok = i.reserve_sb(true, cc, limited);
         self.snd_hiwat.store(i.snd.hiwat, Ordering::Relaxed);
         ok
     }
@@ -552,8 +625,10 @@ impl Socket {
                 return Err(Errno::ECONNREFUSED);
             }
             let mut s = server.inner.lock();
-            s.rcv.reserve(l.rcv.hiwat);
-            server.reserve_snd(&mut s, l.snd.hiwat);
+            // The new socket is the listener's user's (`sonewconn` takes the listener's credential).
+            s.set_meter(l.sbmeter.clone());
+            s.reserve_sb(false, l.rcv.hiwat, false);
+            server.reserve_snd(&mut s, l.snd.hiwat, false);
             s.rcv.lowat = l.rcv.lowat;
             s.snd.lowat = l.snd.lowat;
             let (snd, rcv) = to.timeouts();

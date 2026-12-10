@@ -263,7 +263,7 @@ impl Sock for View<'_> {
         self.i.snd.auto
     }
     fn snd_reserve(&mut self, hiwat: u32) -> bool {
-        self.i.snd.reserve(hiwat)
+        self.i.reserve_sb(true, hiwat, false)
     }
     fn snd_autosize_off(&mut self) {
         self.i.snd.auto = false;
@@ -306,7 +306,7 @@ impl Sock for View<'_> {
         self.i.rcv.auto
     }
     fn rcv_reserve(&mut self, hiwat: u32) -> bool {
-        self.i.rcv.reserve(hiwat)
+        self.i.reserve_sb(false, hiwat, false)
     }
     fn rcv_autosize_off(&mut self) {
         self.i.rcv.auto = false;
@@ -2348,6 +2348,9 @@ fn accept_new(
     });
     s.options
         .store(lso.so_options() & !SO_ACCEPTCONN, Ordering::Relaxed);
+    // The new socket is the listener's user's (`sonewconn` takes the listener's credential).
+    let meter = lso.inner.lock().sbmeter.clone();
+    s.attach_meter(meter, false);
     {
         let mut i = s.inner.lock();
         i.linger = linger;

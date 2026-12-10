@@ -157,7 +157,7 @@ pub(crate) fn usage_of(s: &Sleepable, p: &Process, which: u32, uid: u32) -> Opti
         rlimit::NPTS => crate::uidinfo::count(uid, crate::uidinfo::Kind::Ptys),
         rlimit::KQUEUES => crate::uidinfo::count(uid, crate::uidinfo::Kind::Kqueues),
         rlimit::SWAP => crate::uidinfo::vmsize(uid),
-        rlimit::SBSIZE | rlimit::UMTXP | rlimit::PIPEBUF => 0,
+        rlimit::SBSIZE | rlimit::UMTXP | rlimit::PIPEBUF => crate::uidinfo::usage(uid, which),
         _ => return None,
     })
 }
