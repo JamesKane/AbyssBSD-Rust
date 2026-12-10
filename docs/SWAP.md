@@ -320,3 +320,9 @@ What this says to build, in order:
   helped (`Shm::write` lets the object go and waits for the daemon between tries); and a slow disk made a pass last
   seconds, so waiters now count each swap run as progress. Not checked on aarch64 or under a jail; `SHM_LARGEPAGE`
   still does not exist.
+- **Out of swap kills sooner (2026-12-10).** In an 800 MiB guest with a 700 MiB swap disk, `swaptest 1600 1 anon`
+  panicked the kernel (an allocation with no page, the kernel's reserve gone) before any kill: with swap full, each
+  pass freed a few pages but aged 16,000 that had nowhere to go, which the stuck count took for work. A pass that
+  frees under an eighth of what it needs, short of memory with no swap room, now counts, and two of them kill
+  (`OOM_PASSES` 2). The same run now ends with `out of swap space; killed (265492 pages)` (resident plus swapped
+  pages: the ranking), swap given back, no panic.

@@ -219,7 +219,10 @@ fn daemon(s: &Sleepable) {
         // Nothing freed or aged, no swap left, and still short: the
         // machine is out of memory (`vm_pageout_oom`'s test), after a few
         // such passes in a row.
-        if freed == 0 && aged == 0 && t.severe(free_count()) && !swap_has_room() {
+        // No swap left and short: aging memory that has nowhere to go is no work, and a pass that
+        // frees little of what it needs is as stuck as one that frees none (`vm_pageout_oom`'s
+        // caller counts passes that make no headway).
+        if (freed as u64) * 8 < shortage && t.severe(free_count()) && !swap_has_room() {
             stuck += 1;
             if stuck >= OOM_PASSES {
                 stuck = 0;
@@ -499,7 +502,7 @@ fn reclaim_anon(s: &Sleepable, want: usize, bytes: &mut [u8]) -> (usize, usize) 
 
 /// Passes in a row that find no memory and no swap before a process is
 /// killed.
-const OOM_PASSES: u32 = 4;
+const OOM_PASSES: u32 = 2;
 
 /// Whether some swap device has a free slot.
 fn swap_has_room() -> bool {
