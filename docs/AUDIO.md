@@ -231,7 +231,7 @@ of the first stage (§11 A0).
 2. **Following the default device, and surviving a detach.** On FreeBSD a channel stays on the
    unit it opened and fails when that device goes. Proposal: `hw.snd.follow_default` (new), off
    by default so behavior matches FreeBSD exactly, and turned on by the desktop's profile, where
-   it is then a listed deviation. Settled in ADR-0035 decision 5 (proposed).
+   it is then a listed deviation. Settled in ADR-0035 decision 5.
 
 ---
 
@@ -410,8 +410,8 @@ though the games runtime can start on the `sound(4)` face after A2.
 
 ## 12. Open questions (to settle in the ADR)
 
-1. **Reported delay** (§5.3): the true figure, as a listed deviation. *Settled in ADR-0035 (proposed).*
-2. **Following the default device** for `sound(4)` clients (§5.3): off by default, on in the desktop's profile. *Settled in ADR-0035 (proposed).*
+1. **Reported delay** (§5.3): the true figure, as a listed deviation. *Settled in ADR-0035.*
+2. **Following the default device** for `sound(4)` clients (§5.3): off by default, on in the desktop's profile. *Settled in ADR-0035.*
 3. **`virtual_oss` and `cuse`.** FreeBSD 15.1 ships both. Unmodified `virtual_oss` would need
    `cuse` in the kernel. Is it wanted for compatibility once the engine does natively what it
    was used for?

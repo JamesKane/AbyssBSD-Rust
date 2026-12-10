@@ -284,7 +284,7 @@ stays here with what was tried, so that a second sighting starts from it.
 | The Orange Pi 6 Plus does not come back from a reboot: the system shuts down and no loader starts | Four times in about a hundred and forty reboots: after the first kyua run, once from FreeBSD, once from AbyssBSD on 2026-11-12, and on 2026-11-25 from AbyssBSD booting itself again through `BootNext`. The last lines logged are `shutdown: reboot by root` and `syslogd` exiting; a power cycle recovers, and `BootNext` is still set then | The reset path was read from both kernels (AbyssBSD's PSCI `SYSTEM_RESET`, FreeBSD's); both fail alike. The loader's `PREVLOG.TXT` was empty or absent each time (the kernel had already shut down). No serial capture was running on any of the four | Seen from two kernels with different reset code, after the OS has done its part and handed over to the firmware (PSCI `SYSTEM_RESET`), so the firmware's reset path is the suspect, and there is no OS state to read. A next sighting needs the FTDI adapter on `/dev/ttyUSB0` capturing from the start of the batch of reboots, to see whether the firmware prints anything |
 | The X870E stayed dark after one reboot | The X870E, at the end of a benchmark run, once (by 2026-12-02) | No log; not seen in the reboots since | Cause unknown and nothing to read. A next sighting needs the persistent log |
 
-## Sound (proposed, ADR-0035)
+## Sound (ADR-0035)
 
 | What | FreeBSD | AbyssBSD | Why |
 |---|---|---|---|

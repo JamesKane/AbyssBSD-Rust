@@ -1,6 +1,6 @@
 # ADR-0035: Sound: one engine with two faces, FreeBSD 15.1 as recorded, true reported delay, rerouting only on request
 
-- Status: Proposed (awaiting the owner; A0's exit asks that it be accepted)
+- Status: Accepted (the owner, 2026-12-10)
 - Date: 2026-12-10
 
 ## Context
