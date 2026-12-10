@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: BSD-2-Clause
+//! The kernel dump device (docs/DUMP.md): one partition (or disk) a panic's textdump is written
+//! to, `dumpon(8)`'s `DIOCSKERNELDUMP`.
+//!
+//! A disk driver gives [`DiskQueues::dump_target`] a way to write that takes no sleeping lock and
+//! allocates nothing. Everything the dump needs is made when the device is configured, in a thread
+//! that may sleep: the target, the scratch buffer, and the claim that keeps the disk from being
+//! mounted. A panic only takes the configuration with `try_lock`.
+//!
+//! Every offset becomes a disk address in one place, [`Window::lba`].
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec;
+
+use abi::errno::Errno;
+use sync::SpinLock;
+use textdump::{BLOCK, METADATA, Sink, SinkError};
+
+use crate::disk::{Disk, MountClaim};
+
+/// Why a dump write did not happen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DumpError {
+    /// The controller is not in a state to take it (failed, resetting, no queue).
+    NotReady,
+    /// The controller reported an error.
+    Io,
+    /// A command did not complete in time.
+    Timeout,
+    /// The range is outside what was configured.
+    Bounds,
+}
+
+/// A disk's way to be written in a panic. No method takes `&Sleepable`, so none can take a
+/// sleeping lock; none may allocate or wait for a lock.
+pub trait DumpTarget: Send + Sync {
+    /// Writes whole sectors from `data` (at most the bounce buffer) at sector `lba`.
+    ///
+    /// # Errors
+    ///
+    /// [`DumpError`] if the disk did not take them.
+    fn write(&self, lba: u64, data: &[u8]) -> Result<(), DumpError>;
+    /// Makes what was written durable.
+    ///
+    /// # Errors
+    ///
+    /// [`DumpError`] if it could not be.
+    fn flush(&self) -> Result<(), DumpError>;
+}
+
+/// The part of a disk a dump may write: fixed when the device is configured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    /// Where it starts on the disk the driver serves, in bytes.
+    first: u64,
+    /// Its length in bytes.
+    len: u64,
+    /// The disk's sector size.
+    sector: u32,
+}
+
+impl Window {
+    /// A window of `len` bytes at byte `first` of a disk with `sector`-byte sectors; `None` unless
+    /// the sectors are textdump's 512 bytes and the window lies on sector boundaries.
+    #[must_use]
+    pub fn new(first: u64, len: u64, sector: u32) -> Option<Self> {
+        let b = BLOCK as u64;
+        (sector as usize == BLOCK && first.is_multiple_of(b) && len.is_multiple_of(b) && len > 0)
+            .then_some(Self { first, len, sector })
+    }
+
+    /// `dump_check_bounds`, the one place a window offset becomes a disk address: the sector of
+    /// byte `offset` for `len` bytes, if they are whole sectors, past the first 64 KiB, and inside
+    /// the window.
+    ///
+    /// # Errors
+    ///
+    /// [`DumpError::Bounds`] otherwise.
+    pub fn lba(&self, offset: u64, len: usize) -> Result<u64, DumpError> {
+        textdump::check_bounds(self.len, offset, len).map_err(|_| DumpError::Bounds)?;
+        debug_assert!(offset >= METADATA);
+        let at = self.first.checked_add(offset).ok_or(DumpError::Bounds)?;
+        Ok(at / u64::from(self.sector))
+    }
+
+    /// Its length in bytes.
+    #[must_use]
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Whether it is empty (it never is).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+/// A dump device: what a panic needs, all made ahead.
+pub struct Dumper {
+    disk: Arc<Disk>,
+    name: String,
+    window: Window,
+    target: Box<dyn DumpTarget>,
+    scratch: Box<[u8]>,
+    _claim: MountClaim,
+}
+
+impl core::fmt::Debug for Dumper {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Dumper").field("name", &self.name).finish()
+    }
+}
+
+/// The size of the scratch buffer: whole blocks that go out as one write.
+const SCRATCH: usize = 64 * 1024;
+
+/// Writes through a [`Window`] to a [`DumpTarget`]: the only user of [`Window::lba`].
+struct Out<'a> {
+    window: Window,
+    target: &'a dyn DumpTarget,
+}
+
+impl Sink for Out<'_> {
+    fn write(&mut self, offset: u64, data: &[u8]) -> Result<(), SinkError> {
+        let lba = self.window.lba(offset, data.len()).map_err(|_| SinkError)?;
+        self.target.write(lba, data).map_err(|_| SinkError)
+    }
+    fn flush(&mut self) -> Result<(), SinkError> {
+        self.target.flush().map_err(|_| SinkError)
+    }
+}
+
+impl Dumper {
+    /// Its device's name (`nda1p5`), `kern.shutdown.dumpdevname`.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Writes the textdump `d` describes. Allocates nothing and sleeps never.
+    ///
+    /// # Errors
+    ///
+    /// [`textdump::Error`]; nothing that reads as a dump is left on a failure.
+    pub fn write(&mut self, d: textdump::Dump<'_>) -> Result<textdump::Summary, textdump::Error> {
+        let mut out = Out {
+            window: self.window,
+            target: &*self.target,
+        };
+        let d = textdump::Dump {
+            media_size: self.window.len(),
+            ..d
+        };
+        textdump::write_dump(&mut out, &mut self.scratch, d)
+    }
+}
+
+/// The configured dump device, if any (one at a time).
+static DUMPER: SpinLock<Option<Dumper>> = SpinLock::new(None);
+
+/// Configures `disk` (a disk or a partition) as the dump device, replacing any other
+/// (`dumper_insert`, `g_dev_setdumpdev`).
+///
+/// # Errors
+///
+/// `EINVAL` for a sector size other than 512; `ENODEV` if the disk's driver has no way to dump;
+/// `EBUSY` if the disk is mounted; `ENXIO` if it is gone.
+pub fn configure(s: &sched::Sleepable, disk: &Arc<Disk>) -> Result<(), Errno> {
+    let Some(window) = disk
+        .dump_first()
+        .and_then(|first| Window::new(first, disk.bytes(), disk.sector_size()))
+    else {
+        bus::manager().log(format_args!(
+            "{}: not a dump device (a textdump needs 512-byte sectors)",
+            disk.name()
+        ));
+        return Err(Errno::EINVAL);
+    };
+    if disk.is_gone() {
+        return Err(Errno::ENXIO);
+    }
+    let target = disk.dump_target(s).ok_or(Errno::ENODEV)?;
+    let claim = disk.claim_for_mount().ok_or(Errno::EBUSY)?;
+    let new = Dumper {
+        disk: Arc::clone(disk),
+        name: String::from(disk.name()),
+        window,
+        target,
+        scratch: vec![0u8; SCRATCH].into_boxed_slice(),
+        _claim: claim,
+    };
+    // The old one is dropped (releasing its claim) after the lock is.
+    let old = DUMPER.lock().replace(new);
+    drop(old);
+    bus::manager().log(format_args!("{}: kernel dumps go here", disk.name()));
+    Ok(())
+}
+
+/// Removes the dump device, if `name` is it or `name` is `None` (`dumper_remove`).
+pub fn remove(name: Option<&str>) {
+    let old = {
+        let mut g = DUMPER.lock();
+        if g.as_ref().is_some_and(|d| name.is_none_or(|n| d.name == n)) {
+            g.take()
+        } else {
+            None
+        }
+    };
+    drop(old);
+}
+
+/// Drops the dump device if it is `disk`: the disk was withdrawn or its size changed.
+pub(crate) fn forget(disk: &Arc<Disk>, why: &str) {
+    let old = {
+        let mut g = DUMPER.lock();
+        if g.as_ref().is_some_and(|d| Arc::ptr_eq(&d.disk, disk)) {
+            g.take()
+        } else {
+            None
+        }
+    };
+    if let Some(d) = old {
+        bus::manager().log(format_args!(
+            "{}: no longer the dump device ({why})",
+            d.name
+        ));
+    }
+}
+
+/// `kern.shutdown.dumpdevname`: the configured device's name, empty if none.
+#[must_use]
+pub fn device_name() -> String {
+    DUMPER
+        .lock()
+        .as_ref()
+        .map(|d| d.name.clone())
+        .unwrap_or_default()
+}
+
+/// Runs `f` on the dump device if there is one and nothing holds its lock (a panic's way in: it
+/// never waits).
+pub fn try_with<R>(f: impl FnOnce(&mut Dumper) -> R) -> Option<R> {
+    let mut g = DUMPER.try_lock()?;
+    g.as_mut().map(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_turns_offsets_into_sectors_in_one_place() {
+        let w = Window::new(1 << 20, 1 << 20, 512).unwrap();
+        assert_eq!(w.lba(METADATA, 512), Ok(((1 << 20) + METADATA) / 512));
+        assert_eq!(w.lba((1 << 20) - 512, 512), Ok(((2 << 20) - 512) / 512));
+        assert_eq!(w.lba(METADATA - 512, 512), Err(DumpError::Bounds));
+        assert_eq!(w.lba(1 << 20, 512), Err(DumpError::Bounds));
+        assert_eq!(w.lba((1 << 20) - 512, 1024), Err(DumpError::Bounds));
+        assert_eq!(w.lba(METADATA + 1, 512), Err(DumpError::Bounds));
+        assert_eq!(w.lba(METADATA, 100), Err(DumpError::Bounds));
+        assert_eq!(w.lba(u64::MAX - 511, 512), Err(DumpError::Bounds));
+        // A window at the very top of the address space cannot overflow into a bad address.
+        let top = Window::new(u64::MAX - 1023, 1 << 20, 512).unwrap();
+        assert_eq!(top.lba(METADATA, 512), Err(DumpError::Bounds));
+    }
+
+    #[test]
+    fn only_512_byte_sectors_make_a_window() {
+        assert!(Window::new(0, 1 << 20, 512).is_some());
+        assert!(Window::new(0, 1 << 20, 4096).is_none());
+        assert!(Window::new(100, 1 << 20, 512).is_none());
+        assert!(Window::new(0, 0, 512).is_none());
+    }
+}

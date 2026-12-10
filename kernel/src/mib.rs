@@ -111,6 +111,21 @@ pub(crate) fn sysctl_init(s: &Sleepable) {
         )
         .expect("vfs.root_mount_hold");
 
+        // `dumpon -l` reads the dump device's name here (kern_shutdown.c).
+        let sd = t
+            .add_node(kern, Number::Auto, "shutdown", "Shutdown environment")
+            .expect("kern.shutdown");
+        t.add_value(
+            sd,
+            Number::Auto,
+            "dumpdevname",
+            "Device(s) for kernel dumps",
+            Value::Str(Box::new(|out: &mut alloc::string::String| {
+                out.push_str(&storage::dump::device_name());
+            })),
+        )
+        .expect("kern.shutdown.dumpdevname");
+
         let bt = t
             .add_node(kern, Number::Auto, "boottrace", "boottrace statistics")
             .expect("kern.boottrace");

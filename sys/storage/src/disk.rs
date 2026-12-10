@@ -60,6 +60,13 @@ pub trait DiskQueues: Send + Sync {
         let _ = (s, req, arg);
         None
     }
+
+    /// A way to write the disk in a panic (docs/DUMP.md §5), made now, in a thread that may
+    /// sleep: `None` if the driver has none (`ENODEV` for `dumpon`).
+    fn dump_target(&self, s: &Sleepable) -> Option<Box<dyn crate::dump::DumpTarget>> {
+        let _ = s;
+        None
+    }
 }
 
 /// A disk as its driver describes it.
@@ -583,6 +590,27 @@ impl Disk {
         // Cloned in its own statement: no spinlock across the call.
         let queues = queues.lock().clone();
         queues?.ioctl(s, req, arg)
+    }
+
+    /// Where a dump to this disk starts on the disk its driver serves: its partitions' offsets
+    /// added, 0 for a whole disk; `None` if it is not served by a driver.
+    pub(crate) fn dump_first(&self) -> Option<u64> {
+        match &self.target {
+            Target::Device { .. } => Some(0),
+            Target::Partition { parent, first, .. } => Some(parent.dump_first()? + first),
+        }
+    }
+
+    /// The driver's way to write this disk in a panic (see [`DiskQueues::dump_target`]).
+    pub(crate) fn dump_target(&self, s: &Sleepable) -> Option<Box<dyn crate::dump::DumpTarget>> {
+        match &self.target {
+            Target::Partition { parent, .. } => parent.dump_target(s),
+            Target::Device { queues, gate, .. } => {
+                let _inside = gate.enter().ok()?;
+                let queues = queues.lock().clone();
+                queues?.dump_target(s)
+            }
+        }
     }
 
     /// Resubmits what waits on queue `q`. The driver calls it when a
@@ -1152,6 +1180,11 @@ fn take_descendants(disk: &Arc<Disk>) -> Vec<Arc<Disk>> {
 pub fn resize(disk: &Arc<Disk>, sectors: u64) {
     // Only its value matters, as for `sectors()`.
     disk.sectors.store(sectors, Ordering::Relaxed);
+    // A dump window was fixed at configuration.
+    crate::dump::forget(disk, "resized");
+    for p in partitions(disk) {
+        crate::dump::forget(&p, "its disk was resized");
+    }
 }
 
 /// Gives `disk` table `t` (a control request's work on it), or none
@@ -1195,7 +1228,9 @@ fn sync(s: &Sleepable, disk: &Arc<Disk>) {
             Some(e) if e.start * ss == *first => {
                 state.lock().entry = PartitionEntry::of(e);
                 // Only its value matters, as for `sectors()`.
-                p.sectors.store(e.end - e.start + 1, Ordering::Relaxed);
+                if p.sectors.swap(e.end - e.start + 1, Ordering::Relaxed) != e.end - e.start + 1 {
+                    crate::dump::forget(&p, "resized");
+                }
                 kept.push(index);
             }
             _ => gone.push(p),
@@ -1293,6 +1328,10 @@ pub fn set_listener(f: fn(&Sleepable, Event<'_>)) {
 }
 
 fn tell(s: &Sleepable, e: Event<'_>) {
+    // A dumper goes with its disk, before the driver lets go of the hardware.
+    if let Event::Withdrawn(d) = &e {
+        crate::dump::forget(d, "withdrawn");
+    }
     if let Some(f) = LISTENER.get() {
         f(s, e);
     }

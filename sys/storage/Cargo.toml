@@ -12,6 +12,7 @@ geom = { path = "../../lib/fs/geom" }
 gpt = { path = "../../lib/data/gpt" }
 sched = { path = "../sched" }
 sync = { path = "../sync" }
+textdump = { path = "../../lib/base/textdump" }
 vm = { path = "../vm" }
 
 [lints]

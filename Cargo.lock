@@ -1333,6 +1333,7 @@ dependencies = [
  "gpt",
  "sched",
  "sync",
+ "textdump",
  "vm",
 ]
 
@@ -1361,6 +1362,13 @@ dependencies = [
  "abi",
  "mbuf",
  "sync",
+]
+
+[[package]]
+name = "textdump"
+version = "0.0.0"
+dependencies = [
+ "abi",
 ]
 
 [[package]]

@@ -422,3 +422,24 @@ fn write_an_image_for_savecore() {
     std::fs::write(&path, &disk.image).unwrap();
     std::fs::write(std::format!("{path}.msgbuf"), &msg).unwrap();
 }
+
+#[test]
+fn the_offsets_are_those_of_the_abi_crates_header_struct() {
+    use abi::kerneldump::KernelDumpHeader as K;
+    use core::mem::offset_of;
+    assert_eq!(size_of::<K>(), BLOCK);
+    assert_eq!(offset_of!(K, magic), OFF_MAGIC);
+    assert_eq!(offset_of!(K, architecture), OFF_ARCH);
+    assert_eq!(offset_of!(K, version), OFF_VERSION);
+    assert_eq!(offset_of!(K, architectureversion), OFF_ARCH_VERSION);
+    assert_eq!(offset_of!(K, dumplength), OFF_LENGTH);
+    assert_eq!(offset_of!(K, dumptime), OFF_TIME);
+    assert_eq!(offset_of!(K, dumpkeysize), OFF_KEY_SIZE);
+    assert_eq!(offset_of!(K, blocksize), OFF_BLOCK_SIZE);
+    assert_eq!(offset_of!(K, hostname), OFF_HOSTNAME);
+    assert_eq!(offset_of!(K, versionstring), OFF_VERSION_STRING);
+    assert_eq!(offset_of!(K, panicstring), OFF_PANIC);
+    assert_eq!(offset_of!(K, compression), OFF_COMPRESSION);
+    assert_eq!(offset_of!(K, dumpextent), OFF_EXTENT);
+    assert_eq!(offset_of!(K, parity), OFF_PARITY);
+}

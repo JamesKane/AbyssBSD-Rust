@@ -42,6 +42,7 @@ pub mod ioctl;
 pub mod ipc;
 pub mod jail;
 pub mod kbio;
+pub mod kerneldump;
 pub mod kinfo;
 pub mod ktls;
 pub mod ktrace;

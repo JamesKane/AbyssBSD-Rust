@@ -58,12 +58,13 @@ impl CharDevice for Null {
         Ok(uio.resid())
     }
 
-    /// `null_ioctl`: `DIOCSKERNELDUMP` removes every dump device (there
-    /// are none to remove; `dumpon off` asks), and `zero_ioctl`'s.
+    /// `null_ioctl`: `DIOCSKERNELDUMP` removes every dump device (`dumpon off` asks), and `zero_ioctl`'s.
     fn ioctl(&self, s: &Sleepable, req: u32, arg: &mut [u8]) -> Result<(), Errno> {
         if req == abi::ioctl::DIOCSKERNELDUMP {
             let p = crate::proc::Process::current().ok_or(Errno::EPERM)?;
-            return p.priv_check(security::Priv::Setdumper);
+            p.priv_check(security::Priv::Setdumper)?;
+            storage::dump::remove(None);
+            return Ok(());
         }
         Zero.ioctl(s, req, arg)
     }
@@ -338,6 +339,7 @@ impl CharDevice for DiskDev {
             DIOCGFWHEADS => put(arg, &crate::geom_kern::fw_geometry(&self.0).0.to_ne_bytes()),
             DIOCGSTRIPESIZE | DIOCGSTRIPEOFFSET => put(arg, &0i64.to_ne_bytes()),
             DIOCGFLUSH => self.0.flush(s).map_err(bio_errno)?,
+            DIOCSKERNELDUMP => return self.set_dumper(s, arg),
             // No serial number is known.
             DIOCGIDENT => arg.fill(0),
             DIOCGPROVIDERNAME => {
@@ -351,6 +353,39 @@ impl CharDevice for DiskDev {
                     .0
                     .driver_ioctl(s, req, arg)
                     .unwrap_or(Err(Errno::ENOTTY));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl DiskDev {
+    /// `DIOCSKERNELDUMP` (`g_dev_ioctl`): remove the dump device, or make this one it
+    /// (`dumper_insert`). One device at a time, so every index means the same. Encryption and
+    /// compression answer as a kernel built without them (`dumper_create`); the encrypted key's
+    /// user pointer is never followed.
+    fn set_dumper(&self, s: &Sleepable, arg: &mut [u8]) -> Result<(), Errno> {
+        use abi::kerneldump::{
+            DiocsKernelDumpArg, KDA_REMOVE, KDA_REMOVE_ALL, KDA_REMOVE_DEV, KERNELDUMP_COMP_NONE,
+            KERNELDUMP_ENC_NONE,
+        };
+        let parsed = DiocsKernelDumpArg::parse(arg);
+        // The argument holds key material: gone whatever happens (`explicit_bzero`).
+        arg.fill(0);
+        let kda = parsed.ok_or(Errno::EINVAL)?;
+        let p = crate::proc::Process::current().ok_or(Errno::EPERM)?;
+        p.priv_check(security::Priv::Setdumper)?;
+        match kda.kda_index {
+            KDA_REMOVE_ALL => storage::dump::remove(None),
+            KDA_REMOVE_DEV | KDA_REMOVE => storage::dump::remove(Some(self.0.name())),
+            _ => {
+                if kda.kda_encryption != KERNELDUMP_ENC_NONE {
+                    return Err(Errno::EOPNOTSUPP);
+                }
+                if kda.kda_compression != KERNELDUMP_COMP_NONE {
+                    return Err(Errno::EINVAL);
+                }
+                storage::dump::configure(s, &self.0)?;
             }
         }
         Ok(())

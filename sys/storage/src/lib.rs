@@ -20,6 +20,7 @@ extern crate alloc;
 pub mod bio;
 pub mod devstat;
 pub mod disk;
+pub mod dump;
 
 pub use bio::{Bio, BioError, BioOp};
 pub use disk::{
