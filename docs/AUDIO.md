@@ -433,8 +433,19 @@ though the games runtime can start on the `sound(4)` face after A2.
 
 The Orange Pi 6 Plus is lent to VectraOS, so A6 cannot start. What the rest of the stages need, and
 where each can be developed and checked, from what the tree and the captured corpus
-(`tests/corpus/x870e/`) show. Nothing here was probed on the machines: reaching the X870E is the
-user's call (CLAUDE.md), and each item below that needs it says so.
+(`tests/corpus/x870e/`) show. The X870E's audio was listed live on 2026-12-10, read-only, over `ssh` to `root@192.168.0.15`,
+which was booted into stock FreeBSD 15.1 (`fbsd-bench`; identity checked by CPU and the two NVMe
+models): `tests/corpus/x870e/freebsd/sound-probe.txt` holds the `dmesg` lines, `/dev/sndstat`, `mixer`,
+`hw.snd.*`, the `dev.hdaa.N` widget trees, and `usbconfig list`. Reaching the box stays the user's call
+(CLAUDE.md).
+
+**Verified on the box, under stock `snd_hda`** (the same-machine baseline A4's exit asks for, so no reboot
+is needed for it): `hdac0` NVIDIA `10de:22bc` with four `pcm` (HDMI/DP 8ch, `pcm0` to `pcm3`); `hdac1`
+Radeon `1002:1640` with four (`pcm4` to `pcm7`, "ATI R6xx (HDMI)"); `hdac2` Ryzen `1022:15e3` ("AMD Raven
+HDA Controller") with the Realtek ALC1220 as `pcm8` Analog (play and record, the default unit), `pcm9`
+Front Analog Headphones (play), `pcm10` Rear Digital (play, SPDIF optical, pin `0x1e`). The mixer on
+`pcm8` shows vol, pcm, speaker, mic, mix, rec, igain, ogain and monitor. The USB side has only a keyboard, a
+mouse, a Wi-Fi/Bluetooth dongle and an ITE device: **no USB audio or MIDI device is attached now.**
 
 **What the X870E has** (corpus `linux/lspci.txt`, `linux/dmesg.txt`, `abyssbsd/devinfo.txt`): three
 High Definition Audio controllers, all of which attach today (`hdac0` to `hdac2`, each with `hdacc`
@@ -463,9 +474,10 @@ The box also has AMD xHCI controllers with real USB 3 ports, which A5 needs.
 **So** A0 to A3 and most of A5 need no hardware, and the X870E is the vehicle for A4, for real
 isochronous timing in A5, and for A6's MIDI half. Only `sky1-audio`'s running and its exit wait for the board.
 
-**What would need the user** (none done): booting stock FreeBSD 15.1 once on the box for the A0 baseline; what is
-plugged into the ALC1220's jacks, and whether a line-out to line-in cable can join two of them; a USB
-audio device and a USB MIDI keyboard for the A5 and A6 checks.
+**What would need the user:** booting AbyssBSD on the box (BootNext, then back) whenever A4 work needs it; what
+is plugged into the ALC1220's jacks, and whether a line-out to line-in cable can join two of them; a USB audio
+device and a USB MIDI keyboard for the A5 and A6 checks (none are attached). The A0 same-machine baseline no
+longer needs a boot: it is in the corpus.
 
 **The next piece of work that moves things**, in order: A0's corpus and ADR (host and build server); then A1,
 which every later stage stands on.
