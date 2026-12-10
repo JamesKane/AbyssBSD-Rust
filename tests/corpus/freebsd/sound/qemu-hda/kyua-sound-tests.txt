@@ -1,0 +1,16 @@
+total 72
+-r--r--r--  1 root wheel   222 Jun 12 11:49 Kyuafile
+-r-xr-xr-x  1 root wheel  8984 Jun 12 11:49 mmap
+-r-xr-xr-x  1 root wheel 18544 Jun 12 11:49 pcm_read_write
+-r-xr-xr-x  1 root wheel 10880 Jun 12 11:49 polling
+-r-xr-xr-x  1 root wheel 21800 Jun 12 11:49 sndstat
+mmap:mmap_buffer_lifetime
+mmap:mmap_offset_overflow
+pcm_read_write:pcm_format_bits
+pcm_read_write:pcm_read
+pcm_read_write:pcm_write
+polling:poll_kqueue
+polling:poll_poll
+polling:poll_select
+sndstat:sndstat_nv
+sndstat:sndstat_udev

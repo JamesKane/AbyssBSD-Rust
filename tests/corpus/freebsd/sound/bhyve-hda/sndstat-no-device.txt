@@ -1,0 +1,5 @@
+crw-r--r--  1 root wheel     0x6 Dec 10 23:12 sndstat
+---
+No devices installed.
+No devices installed from userspace.
+status 0

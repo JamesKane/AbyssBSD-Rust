@@ -1,0 +1,47 @@
+kldload status 0
+		252 pci/snd_hda
+		199 nvd
+		108 pci/fxp
+		 96 efidev
+--
+		254 sound
+		253 hdac/snd_hda
+		251 hdaa/snd_hda_pcm
+		250 hdacc/snd_hda
+		249 pci/snd_via8233
+		248 pci/snd_ich
+		247 pci/snd_es137x
+		246 emu10kx/snd_emu10kx_midi
+		245 emu10kx/snd_emu10kx_pcm
+		244 pci/snd_emu10kx
+		243 csa/snd_csapcm
+		242 pci/snd_csa
+		241 pci/snd_cmi
+		240 nexus/smbios
+		239 sk/miibus
+		238 skc/sk
+--
+ 3    1 0xffffffff83114000     21d0 snd_dummy.ko (/boot/kernel/snd_dummy.ko)
+	Contains modules:
+		 Id Name
+		505 nexus/snd_dummy
+Installed devices:
+pcm0: <Dummy Audio Device> (play/rec) default
+No devices installed from userspace.
+kldunload status 0
+--- devctl
+!system=DEVFS subsystem=CDEV type=CREATE cdev=dsp0
+!system=DEVFS subsystem=CDEV type=CREATE cdev=mixer0
+!system=DEVFS subsystem=CDEV type=CREATE cdev=dsp.dummy
+!system=DEVFS subsystem=CDEV type=CREATE cdev=midi0.0
++pcm0 at   on nexus0
+!system=DEVFS subsystem=CDEV type=DESTROY cdev=mixer0
+!system=DEVFS subsystem=CDEV type=DESTROY cdev=dsp.dummy
+!system=DEVFS subsystem=CDEV type=DESTROY cdev=dsp0
+!system=SND subsystem=CONN type=NODEV
+!system=DEVFS subsystem=CDEV type=DESTROY cdev=midi0.0
+-pcm0 at   on nexus0
+? at   on nexus0
+--- dmesg
+pcm0: <Dummy Audio Device>
+pcm0: detached

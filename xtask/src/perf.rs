@@ -1194,6 +1194,73 @@ const USB_RECORDINGS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The commands `freebsd-record --sound` captures: how FreeBSD 15.1's `sound(4)` names, describes,
+/// and answers (docs/AUDIO.md section 5.2, stage A0). Each runs in its own subshell, so what one
+/// loads the next sees. Nothing here plays a sound.
+const SOUND_RECORDINGS: &[(&str, &str)] = &[
+    // Before any sound module: what a machine with no device prints, and what exists.
+    (
+        "kldstat; ls /boot/kernel | grep -i 'snd\\|sound\\|hda\\|uaudio\\|pcm\\|midi'",
+        "modules-available.txt",
+    ),
+    (
+        "ls -l /dev | grep -E ' (dsp|mixer|sndstat|dsp[0-9.]*|mixer[0-9]+|midi[0-9.]*|music[0-9.]*|sequencer[0-9.]*)( |$)'; echo ---; cat /dev/sndstat; echo \"status $?\"",
+        "sndstat-no-device.txt",
+    ),
+    (
+        "mixer 2>&1; echo \"status $?\"; sndctl 2>&1; echo \"status $?\"",
+        "tools-no-device.txt",
+    ),
+    (
+        "man -w sound mixer sndctl snd_dummy snd_hda pcm sndstat 2>&1; ls /usr/share/man/man4 | grep -i 'snd\\|sound\\|pcm\\|hda\\|midi\\|uaudio'",
+        "man-pages.txt",
+    ),
+    (
+        "ls -lR /usr/tests/sys/sound 2>&1; kyua list -k /usr/tests/sys/sound/Kyuafile 2>&1",
+        "kyua-sound-tests.txt",
+    ),
+    (
+        "sysctl hw.snd; sysctl -d hw.snd",
+        "sysctl-hw-snd-before.txt",
+    ),
+    // snd_dummy: loaded and unloaded, with devd's events.
+    (
+        "service devd onestop >/dev/null 2>&1; cat /dev/devctl > /tmp/devctl & cat=$!; sleep 1; kldload snd_dummy; echo \"kldload status $?\"; sleep 2; kldstat -v | grep -i -A3 'snd\\|sound'; cat /dev/sndstat; sleep 1; kldunload snd_dummy; echo \"kldunload status $?\"; sleep 2; kill $cat; echo '--- devctl'; cat /tmp/devctl; echo '--- dmesg'; dmesg | grep -i 'pcm\\|dummy\\|snd'",
+        "snd-dummy-load-unload.txt",
+    ),
+    (
+        "kldload snd_dummy; sleep 1; ls -l /dev | grep -E ' (dsp|mixer|sndstat|dsp[0-9.]*|mixer[0-9]+)( |$)'; echo ---; cat /dev/sndstat; echo ---; sndctl; echo \"status $?\"; sndctl -v 2>&1; echo \"status $?\"; sndctl -j 2>&1 | head -80; echo \"status $?\"; sndctl -h 2>&1; echo ---; mixer; echo \"status $?\"; mixer -s 2>&1; mixer -f /dev/mixer0 2>&1; mixer -o 2>&1; mixer vol=0.5 2>&1; mixer; mixer vol=-0.1 2>&1; mixer; mixer =vol 2>&1; mixer nosuch=0.5 2>&1; echo \"status $?\"; mixer -d 99 2>&1; echo \"status $?\"",
+        "snd-dummy-tools.txt",
+    ),
+    // snd_hda: what attaches, and its trees.
+    (
+        "kldload snd_hda; echo \"kldload status $?\"; sleep 3; kldstat; dmesg | grep -i 'hdac\\|hdaa\\|hdacc\\|pcm\\|snd'; echo ---; cat /dev/sndstat; echo ---; ls -l /dev | grep -E ' (dsp|mixer|sndstat|dsp[0-9.]*|mixer[0-9]+)( |$)'",
+        "snd-hda-attach.txt",
+    ),
+    (
+        "kldload snd_hda; sleep 3; sysctl hw.snd; echo ---; sysctl dev.pcm; echo ---; sysctl dev.hdac dev.hdacc 2>&1",
+        "snd-hda-sysctl.txt",
+    ),
+    (
+        "kldload snd_hda; sleep 3; sysctl dev.hdaa",
+        "snd-hda-hdaa-tree.txt",
+    ),
+    (
+        "kldload snd_hda; sleep 3; sndctl; echo ---; sndctl -v 2>&1; echo ---; sndctl -j 2>&1 | head -120; echo ---; mixer; mixer -s 2>&1",
+        "snd-hda-tools.txt",
+    ),
+    // Both drivers at once: unit numbers and the default.
+    (
+        "kldload snd_dummy snd_hda; sleep 3; cat /dev/sndstat; sysctl hw.snd.default_unit; sndctl 2>&1; mixer 2>&1 | head -4",
+        "both-sndstat.txt",
+    ),
+    // Last: it sets sysctls (`verbose`, `default_unit`), which every command after it would see.
+    (
+        "kldload snd_dummy; sysctl hw.snd; echo ---; sysctl dev.pcm; echo ---; sysctl -d dev.pcm.0; echo ---; sysctl hw.snd.default_unit=0; sysctl hw.snd.default_unit=99; echo \"status $?\"; sysctl hw.snd.vchans_enable; sysctl hw.snd.verbose=2; dmesg | tail -20",
+        "snd-dummy-sysctl.txt",
+    ),
+];
+
 /// `cargo xtask --remote freebsd-record [--out DIR] [--usb]`: boots
 /// FreeBSD 15.1 in bhyve with the P3 reference devices (virtio-blk, NVMe,
 /// AHCI, virtio-rng) and the boot tests' (another of each disk) and
@@ -1207,6 +1274,18 @@ const USB_RECORDINGS: &[(&str, &str)] = &[
 /// `tests/corpus/freebsd/usb`.
 pub(crate) fn cmd_record(mut args: Args) -> Result<()> {
     let usb = args.take_flag("--usb");
+    let sound = args.take_flag("--sound");
+    if sound {
+        let out = PathBuf::from(
+            args.take_value("--out")?
+                .unwrap_or_else(|| "tests/corpus/freebsd/sound".into()),
+        );
+        args.finish()?;
+        if !cfg!(target_os = "freebsd") {
+            return Err("freebsd-record needs bhyve: run it on the build server".into());
+        }
+        return record_sound(&out);
+    }
     if args.take_flag("--shell-vm") {
         let out = PathBuf::from(
             args.take_value("--out")?
@@ -1285,6 +1364,62 @@ pub(crate) fn cmd_record(mut args: Args) -> Result<()> {
         ..Vm::new(Vmm::Bhyve, Arch::X86_64, freebsd)
     };
     record(&vm, RECORDINGS, &work.join("console.log"), &out)
+}
+
+/// `freebsd-record --sound`: FreeBSD 15.1 in three machines, each recorded as [`SOUND_RECORDINGS`]
+/// lists: in QEMU with no sound hardware (`DIR/qemu-nodevice`: what a machine with none prints,
+/// and `snd_dummy` alone), in QEMU with an HD Audio controller and a duplex codec (`DIR/qemu-hda`,
+/// the A2 vehicle: `ich9-intel-hda`, `hda-duplex`, no host sound), and in bhyve with its `hda`
+/// (`DIR/bhyve-hda`). FreeBSD loads `snd_hda` by itself when it finds a controller (`devmatch`).
+fn record_sound(out: &Path) -> Result<()> {
+    let dirs = Dirs::new();
+    fs::create_dir_all(&dirs.perf)?;
+    let freebsd = prepare_image(&dirs)?;
+    let work = dirs.perf.join("record-sound");
+    fs::create_dir_all(&work)?;
+    let script = script_disk(&work, SOUND_RECORDINGS)?;
+    let qemu = |devices: Vec<String>| Vm {
+        smp: 2,
+        mem: "2G".into(),
+        extra_disk: Some(script.clone()),
+        devices,
+        ..Vm::new(Vmm::Qemu, Arch::X86_64, freebsd.clone())
+    };
+    record(
+        &qemu(Vec::new()),
+        SOUND_RECORDINGS,
+        &work.join("qemu-nodevice.log"),
+        &out.join("qemu-nodevice"),
+    )?;
+    let hda = [
+        "-audiodev",
+        "none,id=snd0",
+        "-device",
+        "ich9-intel-hda",
+        "-device",
+        "hda-duplex,audiodev=snd0",
+    ]
+    .map(String::from)
+    .to_vec();
+    record(
+        &qemu(hda),
+        SOUND_RECORDINGS,
+        &work.join("qemu-hda.log"),
+        &out.join("qemu-hda"),
+    )?;
+    let bhyve = Vm {
+        smp: 4,
+        mem: "2G".into(),
+        extra_disk: Some(script),
+        devices: vec!["12,hda".into()],
+        ..Vm::new(Vmm::Bhyve, Arch::X86_64, freebsd)
+    };
+    record(
+        &bhyve,
+        SOUND_RECORDINGS,
+        &work.join("bhyve-hda.log"),
+        &out.join("bhyve-hda"),
+    )
 }
 
 /// What `freebsd-record --shell-vm` captures: the resource managers

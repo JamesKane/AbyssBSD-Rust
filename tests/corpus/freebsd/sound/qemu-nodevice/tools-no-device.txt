@@ -1,0 +1,4 @@
+mixer: (null): no such mixer
+status 1
+sndctl: no soundcards attached
+status 1

@@ -1,0 +1,53 @@
+hw.snd.verbose: 0
+hw.snd.vchans_enable: 1
+hw.snd.default_unit: 0
+hw.snd.default_auto: 1
+hw.snd.vpc_mixer_bypass: 1
+hw.snd.feeder_rate_quality: 1
+hw.snd.feeder_rate_round: 25
+hw.snd.feeder_rate_max: 2016000
+hw.snd.feeder_rate_min: 1
+hw.snd.feeder_rate_polyphase_max: 183040
+hw.snd.feeder_rate_presets: 100:8:0.85 100:36:0.92 100:164:0.97
+hw.snd.feeder_eq_exact_rate: 0
+hw.snd.feeder_eq_presets: PEQ:16000,0.2500,62,0.2500:-9,9,1.0:44100,48000,88200,96000,176400,192000
+hw.snd.feeder_chain_mode: 4
+hw.snd.basename_clone: 1
+hw.snd.compat_linux_mmap: 0
+hw.snd.syncdelay: -1
+hw.snd.usefrags: 0
+hw.snd.vpc_reset: 0
+hw.snd.vpc_0db: 45
+hw.snd.vpc_autoreset: 1
+hw.snd.timeout: 5
+hw.snd.latency_profile: 1
+hw.snd.latency: 2
+hw.snd.report_soft_matrix: 1
+hw.snd.report_soft_formats: 1
+hw.snd: Sound driver
+hw.snd.verbose: verbosity level
+hw.snd.vchans_enable: global virtual channel switch
+hw.snd.default_unit: default sound device
+hw.snd.default_auto: assign default unit to a newly attached device
+hw.snd.vpc_mixer_bypass: control channel pcm/rec volume, bypassing real mixer device
+hw.snd.feeder_rate_quality: sample rate converter quality (0=low .. 4=high)
+hw.snd.feeder_rate_round: sample rate converter rounding threshold
+hw.snd.feeder_rate_max: maximum allowable rate
+hw.snd.feeder_rate_min: minimum allowable rate
+hw.snd.feeder_rate_polyphase_max: maximum allowable polyphase entries
+hw.snd.feeder_rate_presets: compile-time rate presets
+hw.snd.feeder_eq_exact_rate: force exact rate validation
+hw.snd.feeder_eq_presets: compile-time eq presets
+hw.snd.feeder_chain_mode: feeder chain mode (0=lean, 1=16bit, 2=32bit, 3=multiformat, 4=fullmultiformat)
+hw.snd.basename_clone: DSP basename cloning (0: Disable; 1: Enabled)
+hw.snd.compat_linux_mmap: linux mmap compatibility (-1=force disable 0=auto 1=force enable)
+hw.snd.syncdelay: append (0-1000) millisecond trailing buffer delay on each sync
+hw.snd.usefrags: prefer setfragments() over setblocksize()
+hw.snd.vpc_reset: reset volume on all channels
+hw.snd.vpc_0db: 0db relative level
+hw.snd.vpc_autoreset: automatically reset channels volume to 0db
+hw.snd.timeout: interrupt timeout (1 - 10) seconds
+hw.snd.latency_profile: buffering latency profile (0=aggressive 1=safe)
+hw.snd.latency: buffering latency (0=low ... 10=high)
+hw.snd.report_soft_matrix: report software-emulated channel matrixing
+hw.snd.report_soft_formats: report software-emulated formats

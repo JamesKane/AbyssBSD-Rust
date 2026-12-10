@@ -1,0 +1,198 @@
+lrwxr-xr-x  1 root wheel       4 Dec 10 23:11 dsp.dummy -> dsp1
+crw-rw-rw-  1 root wheel    0x5e Dec 10 23:11 dsp0
+crw-rw-rw-  1 root wheel    0x3d Dec 10 23:11 dsp1
+crw-rw-rw-  1 root wheel    0x5d Dec 10 23:11 mixer0
+crw-rw-rw-  1 root wheel    0x3e Dec 10 23:11 mixer1
+crw-r--r--  1 root wheel     0x6 Dec 10 23:11 sndstat
+---
+Installed devices:
+pcm0: <Generic (0x1af40022) (Analog)> (play/rec) default
+pcm1: <Dummy Audio Device> (play/rec)
+No devices installed from userspace.
+---
+    name                =     desc                =     status              =     devnode             =     from_user           =     unit                =     caps                =     bitperfect          =     autoconv            =     realtime            =     play.format         =     play.rate           =     play.vchans         =     play.min_rate       =     play.max_rate       =     play.min_chans      =     play.max_chans      =     play.formats        =     rec.rate            =     rec.format          =     rec.vchans          =     rec.min_rate        =     rec.max_rate        =     rec.min_chans       =     rec.max_chans       =     rec.formats         = pcm0: <Generic (0x1af40022) (Analog)> on hdaa0 (play/rec)
+pcm0
+Generic (0x1af40022) (Analog)
+on hdaa0
+dsp0
+0
+0
+INPUT,MMAP,OUTPUT,REALTIME,TRIGGER
+0
+1
+0
+s16le:2.0
+48000
+1
+1
+2016000
+2
+2
+s16le
+48000
+s16le:2.0
+1
+1
+2016000
+2
+2
+s16le
+status 0
+    name                =     desc                =     status              =     devnode             =     from_user           =     unit                =     caps                =     bitperfect          =     autoconv            =     realtime            =     play.format         =     play.rate           =     play.vchans         =     play.min_rate       =     play.max_rate       =     play.min_chans      =     play.max_chans      =     play.formats        =     rec.rate            =     rec.format          =     rec.vchans          =     rec.min_rate        =     rec.max_rate        =     rec.min_chans       =     rec.max_chans       =     rec.formats         =     dsp0.play.0
+        name                =         parentchan          =         unit                =         caps                =         latency             =         rate                =         format              =         pid                 =         proc                =         interrupts          =         xruns               =         feedcount           =         volume              =         hwbuf.format        =         hwbuf.rate          =         hwbuf.size_bytes    =         hwbuf.size_frames   =         hwbuf.blksz         =         hwbuf.blkcnt        =         hwbuf.free          =         hwbuf.ready         =         swbuf.format        =         swbuf.rate          =         swbuf.size_bytes    =         swbuf.size_frames   =         swbuf.blksz         =         swbuf.blkcnt        =         swbuf.free          =         swbuf.ready         =         feederchain         =     dsp0.record.0
+        name                =         parentchan          =         unit                =         caps                =         latency             =         rate                =         format              =         pid                 =         proc                =         interrupts          =         xruns               =         feedcount           =         volume              =         hwbuf.format        =         hwbuf.rate          =         hwbuf.size_bytes    =         hwbuf.size_frames   =         hwbuf.blksz         =         hwbuf.blkcnt        =         hwbuf.free          =         hwbuf.ready         =         swbuf.format        =         swbuf.rate          =         swbuf.size_bytes    =         swbuf.size_frames   =         swbuf.blksz         =         swbuf.blkcnt        =         swbuf.free          =         swbuf.ready         =         feederchain         = pcm0: <Generic (0x1af40022) (Analog)> on hdaa0 (play/rec)
+pcm0
+Generic (0x1af40022) (Analog)
+on hdaa0
+dsp0
+0
+0
+INPUT,MMAP,OUTPUT,REALTIME,TRIGGER
+0
+1
+0
+s16le:2.0
+48000
+1
+1
+2016000
+2
+2
+s16le
+48000
+s16le:2.0
+1
+1
+2016000
+2
+2
+s16le
+dsp0.play.0
+
+0
+MMAP,OUTPUT,REALTIME,TRIGGER
+2
+48000
+s16le:2.0
+-1
+<UNUSED>
+0
+0
+0
+0.45:0.45
+s16le:2.0
+48000
+2048
+512
+1024
+2
+2048
+0
+s16le:2.0
+48000
+8192
+2048
+1024
+8
+8192
+0
+[vchans -> feeder_root(s16le:2.0) -> feeder_volume(s16le:2.0) -> hardware]
+dsp0.record.0
+
+1
+INPUT,MMAP,REALTIME,TRIGGER
+2
+48000
+s16le:2.0
+-1
+<UNUSED>
+0
+0
+0
+0.45:0.45
+s16le:2.0
+48000
+512
+128
+256
+2
+512
+0
+s16le:2.0
+48000
+32768
+8192
+256
+128
+32768
+0
+[hardware -> feeder_root(s16le:2.0) -> feeder_volume(s16le:2.0) -> vchans]
+status 0
+sndctl: illegal option -- j
+usage: sndctl [--libxo] [-f device] [-hov] [control[=value] ...]
+status 0
+usage: sndctl [--libxo] [-f device] [-hov] [control[=value] ...]
+---
+pcm0:mixer: <Generic (0x1af40022) (Analog)> on hdaa0 (play/rec) (default)
+    vol       = 0.86:0.86     pbk
+    pcm       = 1.00:1.00     pbk
+    line      = 1.00:1.00     rec src
+    rec       = 1.00:1.00     pbk
+status 0
+pcm0:mixer: line
+pcm0:mixer: <Generic (0x1af40022) (Analog)> on hdaa0 (play/rec) (default)
+    vol       = 0.86:0.86     pbk
+    pcm       = 1.00:1.00     pbk
+    line      = 1.00:1.00     rec src
+    rec       = 1.00:1.00     pbk
+vol.volume=0.86:0.86
+vol.mute=off
+pcm.volume=1.00:1.00
+pcm.mute=off
+line.volume=1.00:1.00
+line.mute=off
+line.recsrc=add
+rec.volume=1.00:1.00
+rec.mute=off
+vol.volume: 0.86:0.86 -> 0.50:0.50
+pcm0:mixer: <Generic (0x1af40022) (Analog)> on hdaa0 (play/rec) (default)
+    vol       = 0.50:0.50     pbk
+    pcm       = 1.00:1.00     pbk
+    line      = 1.00:1.00     rec src
+    rec       = 1.00:1.00     pbk
+pcm0:mixer: <Generic (0x1af40022) (Analog)> on hdaa0 (play/rec) (default)
+    vol       = 0.50:0.50     pbk
+    pcm       = 1.00:1.00     pbk
+    line      = 1.00:1.00     rec src
+    rec       = 1.00:1.00     pbk
+vol.volume: 0.50:0.50 -> 0.40:0.40
+pcm0:mixer: <Generic (0x1af40022) (Analog)> on hdaa0 (play/rec) (default)
+    vol       = 0.40:0.40     pbk
+    pcm       = 1.00:1.00     pbk
+    line      = 1.00:1.00     rec src
+    rec       = 1.00:1.00     pbk
+pcm0:mixer: <Generic (0x1af40022) (Analog)> on hdaa0 (play/rec) (default)
+    vol       = 0.40:0.40     pbk
+    pcm       = 1.00:1.00     pbk
+    line      = 1.00:1.00     rec src
+    rec       = 1.00:1.00     pbk
+mixer: : no such device
+pcm0:mixer: <Generic (0x1af40022) (Analog)> on hdaa0 (play/rec) (default)
+    vol       = 0.40:0.40     pbk
+    pcm       = 1.00:1.00     pbk
+    line      = 1.00:1.00     rec src
+    rec       = 1.00:1.00     pbk
+mixer: nosuch: no such device
+pcm0:mixer: <Generic (0x1af40022) (Analog)> on hdaa0 (play/rec) (default)
+    vol       = 0.40:0.40     pbk
+    pcm       = 1.00:1.00     pbk
+    line      = 1.00:1.00     rec src
+    rec       = 1.00:1.00     pbk
+status 0
+mixer: cannot set default unit to 99: Invalid argument
+pcm0:mixer: <Generic (0x1af40022) (Analog)> on hdaa0 (play/rec) (default)
+    vol       = 0.40:0.40     pbk
+    pcm       = 1.00:1.00     pbk
+    line      = 1.00:1.00     rec src
+    rec       = 1.00:1.00     pbk
+status 0

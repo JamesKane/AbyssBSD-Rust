@@ -1,0 +1,54 @@
+kldload: can't load snd_hda: module already loaded or in kernel
+dev.hdaa.0.init_clear: 0
+dev.hdaa.0.reconfig: 0
+dev.hdaa.0.gpo_config: 
+dev.hdaa.0.gpo_state: 
+dev.hdaa.0.gpio_config: 
+dev.hdaa.0.gpio_state: 
+dev.hdaa.0.gpi_state: 
+dev.hdaa.0.config: forcestereo,ivref50,ivref80,ivref100,ivref,vref
+dev.hdaa.0.nid5_original: 0x00805020 as=2 seq=0 device=Line-in conn=Jack ctype=Unknown loc=0x00 color=Red misc=0
+dev.hdaa.0.nid5_config: 0x00805020 as=2 seq=0 device=Line-in conn=Jack ctype=Unknown loc=0x00 color=Red misc=0
+dev.hdaa.0.nid5: pin: Line-in (Red Jack)
+     Widget cap: 0x00400001 STEREO
+    Association: 1 (0x0001)
+            OSS: line (line)
+        Pin cap: 0x00000020 IN
+     Pin config: 0x00805020 as=2 seq=0 device=Line-in conn=Jack ctype=Unknown loc=0x00 color=Red misc=0
+    Pin control: 0x00000020 IN
+
+dev.hdaa.0.nid4: audio input
+     Widget cap: 0x0010011b STEREO
+    Association: 1 (0x0001)
+     Stream cap: 0x00000001 PCM
+        PCM cap: 0x000201fc 16 bits, 16 22 32 44 48 88 96 KHz
+      Input amp: 0x80034a4a mute=1 step=74 size=3 offset=74 (-74/+0dB)
+    Connections: 1
+          + <- nid=5 [pin: Line-in (Red Jack)]
+
+dev.hdaa.0.nid3_original: 0x00004010 as=1 seq=0 device=Line-out conn=Jack ctype=Unknown loc=0x00 color=Green misc=0
+dev.hdaa.0.nid3_config: 0x00004010 as=1 seq=0 device=Line-out conn=Jack ctype=Unknown loc=0x00 color=Green misc=0
+dev.hdaa.0.nid3: pin: Line-out (Green Jack)
+     Widget cap: 0x00400101 STEREO
+    Association: 0 (0x0001)
+        Pin cap: 0x00000010 OUT
+     Pin config: 0x00004010 as=1 seq=0 device=Line-out conn=Jack ctype=Unknown loc=0x00 color=Green misc=0
+    Pin control: 0x00000040 OUT
+    Connections: 1
+          + <- nid=2 [audio output]
+
+dev.hdaa.0.nid2: audio output
+     Widget cap: 0x0000001d STEREO
+    Association: 0 (0x0001)
+            OSS: pcm (pcm)
+     Stream cap: 0x00000001 PCM
+        PCM cap: 0x000201fc 16 bits, 16 22 32 44 48 88 96 KHz
+     Output amp: 0x80034a4a mute=1 step=74 size=3 offset=74 (-74/+0dB)
+
+dev.hdaa.0.%iommu: 
+dev.hdaa.0.%parent: hdacc0
+dev.hdaa.0.%pnpinfo: type=0x01 subsystem=0x1af40022
+dev.hdaa.0.%location: nid=1
+dev.hdaa.0.%driver: hdaa
+dev.hdaa.0.%desc: Generic (0x1af40022) Audio Function Group
+dev.hdaa.%parent: 

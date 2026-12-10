@@ -1,0 +1,94 @@
+kldload: can't load snd_dummy: module already loaded or in kernel
+hw.snd.verbose: 0
+hw.snd.vchans_enable: 1
+hw.snd.default_unit: 0
+hw.snd.default_auto: 1
+hw.snd.vpc_mixer_bypass: 1
+hw.snd.feeder_rate_quality: 1
+hw.snd.feeder_rate_round: 25
+hw.snd.feeder_rate_max: 2016000
+hw.snd.feeder_rate_min: 1
+hw.snd.feeder_rate_polyphase_max: 183040
+hw.snd.feeder_rate_presets: 100:8:0.85 100:36:0.92 100:164:0.97
+hw.snd.feeder_eq_exact_rate: 0
+hw.snd.feeder_eq_presets: PEQ:16000,0.2500,62,0.2500:-9,9,1.0:44100,48000,88200,96000,176400,192000
+hw.snd.feeder_chain_mode: 4
+hw.snd.basename_clone: 1
+hw.snd.compat_linux_mmap: 0
+hw.snd.syncdelay: -1
+hw.snd.usefrags: 0
+hw.snd.vpc_reset: 0
+hw.snd.vpc_0db: 45
+hw.snd.vpc_autoreset: 1
+hw.snd.timeout: 5
+hw.snd.latency_profile: 1
+hw.snd.latency: 2
+hw.snd.report_soft_matrix: 1
+hw.snd.report_soft_formats: 1
+---
+dev.pcm.0.mode: 7
+dev.pcm.0.bitperfect: 0
+dev.pcm.0.buffersize: 2048
+dev.pcm.0.rec.vchanformat: s16le:2.0
+dev.pcm.0.rec.vchanrate: 48000
+dev.pcm.0.rec.vchanmode: fixed
+dev.pcm.0.rec.vchans: 1
+dev.pcm.0.play.vchanformat: s16le:2.0
+dev.pcm.0.play.vchanrate: 48000
+dev.pcm.0.play.vchanmode: fixed
+dev.pcm.0.play.vchans: 1
+dev.pcm.0.%iommu: 
+dev.pcm.0.%parent: nexus0
+dev.pcm.0.%pnpinfo: 
+dev.pcm.0.%location: 
+dev.pcm.0.%driver: pcm
+dev.pcm.0.%desc: Dummy Audio Device
+dev.pcm.%parent: 
+---
+dev.pcm.0: 
+dev.pcm.0.mode: mode (1=mixer, 2=play, 4=rec. The values are OR'ed if more than one mode is supported)
+dev.pcm.0.bitperfect: bit-perfect playback/recording (0=disable, 1=enable)
+dev.pcm.0.buffersize: allocated buffer size
+dev.pcm.0.rec: recording channels node
+dev.pcm.0.rec.vchanformat: virtual channel mixing format
+dev.pcm.0.rec.vchanrate: virtual channel mixing speed/rate
+dev.pcm.0.rec.vchanmode: vchan format/rate selection: 0=fixed, 1=passthrough, 2=adaptive
+dev.pcm.0.rec.vchans: virtual channels enabled
+dev.pcm.0.play: playback channels node
+dev.pcm.0.play.vchanformat: virtual channel mixing format
+dev.pcm.0.play.vchanrate: virtual channel mixing speed/rate
+dev.pcm.0.play.vchanmode: vchan format/rate selection: 0=fixed, 1=passthrough, 2=adaptive
+dev.pcm.0.play.vchans: virtual channels enabled
+dev.pcm.0.%iommu: iommu unit handling the device requests
+dev.pcm.0.%parent: parent device
+dev.pcm.0.%pnpinfo: device identification
+dev.pcm.0.%location: device location relative to parent
+dev.pcm.0.%driver: device driver name
+dev.pcm.0.%desc: device description
+---
+hw.snd.default_unit: 0 -> 0
+hw.snd.default_unit: 0
+sysctl: hw.snd.default_unit=99: Invalid argument
+status 1
+hw.snd.vchans_enable: 1
+hw.snd.verbose: 0 -> 2
+psm0: [GIANT-LOCKED]
+WARNING: Device "psm" is Giant locked and may be deleted before FreeBSD 16.0.
+psm0: model Generic PS/2 mouse, device ID 0
+uart0: <16550 or compatible> port 0x3f8-0x3ff irq 4 flags 0x10 on acpi0
+uart0: console (115200,n,8,1)
+uart1: <16550 or compatible> port 0x2f8-0x2ff irq 3 on acpi0
+uart2: <16550 or compatible> port 0x3e8-0x3ef irq 4 on acpi0
+uart3: <16550 or compatible> port 0x2e8-0x2ef irq 3 on acpi0
+vga0: <Generic ISA VGA> at port 0x3b0-0x3bb iomem 0xb0000-0xb7fff pnpid PNP0900 on isa0
+Timecounter "TSC-low" frequency 1804759191 Hz quality 1000
+Timecounters tick every 10.000 msec
+usb_needs_explore_all: no devclass
+Trying to mount root from ufs:/dev/gpt/rootfs [rw,noatime]...
+Dual Console: Serial Primary, Video Secondary
+vtrnd0: <VirtIO Entropy Adapter> on virtio_pci1
+random: registering fast source VirtIO Entropy Adapter
+lo0: link state changed to UP
+pcm0: <Dummy Audio Device>
+pcm0: detached
+pcm0: <Dummy Audio Device>

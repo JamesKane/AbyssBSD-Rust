@@ -1,0 +1,27 @@
+kldload: can't load snd_hda: module already loaded or in kernel
+kldload status 1
+Id Refs Address                Size Name
+ 1   14 0xffffffff80200000  2351bd0 kernel
+ 2    1 0xffffffff831f8000     4250 ichsmb.ko
+ 3    1 0xffffffff831fd000     2178 smbus.ko
+ 4    1 0xffffffff83200000     2288 virtio_random.ko
+ 5    1 0xffffffff83203000     21d0 snd_dummy.ko
+hdac0: <Intel 82801I HDA Controller> mem 0x81210000-0x81213fff irq 21 at device 5.0 on pci0
+hdacc0: <Generic (0x1af40022) HDA CODEC> at cad 0 on hdac0
+hdaa0: <Generic (0x1af40022) Audio Function Group> at nid 1 on hdacc0
+pcm0: <Generic (0x1af40022) (Analog)> at nid 3 and 5 on hdaa0
+pcm1: <Dummy Audio Device>
+pcm1: detached
+pcm1: <Dummy Audio Device>
+---
+Installed devices:
+pcm0: <Generic (0x1af40022) (Analog)> (play/rec) default
+pcm1: <Dummy Audio Device> (play/rec)
+No devices installed from userspace.
+---
+lrwxr-xr-x  1 root wheel       4 Dec 10 23:11 dsp.dummy -> dsp1
+crw-rw-rw-  1 root wheel    0x5e Dec 10 23:11 dsp0
+crw-rw-rw-  1 root wheel    0x3d Dec 10 23:11 dsp1
+crw-rw-rw-  1 root wheel    0x5d Dec 10 23:11 mixer0
+crw-rw-rw-  1 root wheel    0x3e Dec 10 23:11 mixer1
+crw-r--r--  1 root wheel     0x6 Dec 10 23:11 sndstat

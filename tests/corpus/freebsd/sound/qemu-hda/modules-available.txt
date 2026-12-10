@@ -1,0 +1,32 @@
+Id Refs Address                Size Name
+ 1   11 0xffffffff80200000  2351bd0 kernel
+ 2    1 0xffffffff831f8000     4250 ichsmb.ko
+ 3    1 0xffffffff831fd000     2178 smbus.ko
+ 4    1 0xffffffff83200000     2288 virtio_random.ko
+snd_als4000.ko
+snd_atiixp.ko
+snd_cmi.ko
+snd_cs4281.ko
+snd_csa.ko
+snd_driver.ko
+snd_dummy.ko
+snd_emu10k1.ko
+snd_emu10kx.ko
+snd_envy24.ko
+snd_envy24ht.ko
+snd_es137x.ko
+snd_fm801.ko
+snd_hda.ko
+snd_hdsp.ko
+snd_hdspe.ko
+snd_ich.ko
+snd_maestro3.ko
+snd_neomagic.ko
+snd_solo.ko
+snd_spicds.ko
+snd_t4dwave.ko
+snd_uaudio.ko
+snd_via8233.ko
+snd_via82c686.ko
+snd_vibes.ko
+sound.ko

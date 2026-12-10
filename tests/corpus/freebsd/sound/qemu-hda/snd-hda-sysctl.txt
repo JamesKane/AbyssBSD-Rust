@@ -1,0 +1,80 @@
+kldload: can't load snd_hda: module already loaded or in kernel
+hw.snd.verbose: 0
+hw.snd.vchans_enable: 1
+hw.snd.default_unit: 0
+hw.snd.default_auto: 1
+hw.snd.vpc_mixer_bypass: 1
+hw.snd.feeder_rate_quality: 1
+hw.snd.feeder_rate_round: 25
+hw.snd.feeder_rate_max: 2016000
+hw.snd.feeder_rate_min: 1
+hw.snd.feeder_rate_polyphase_max: 183040
+hw.snd.feeder_rate_presets: 100:8:0.85 100:36:0.92 100:164:0.97
+hw.snd.feeder_eq_exact_rate: 0
+hw.snd.feeder_eq_presets: PEQ:16000,0.2500,62,0.2500:-9,9,1.0:44100,48000,88200,96000,176400,192000
+hw.snd.feeder_chain_mode: 4
+hw.snd.basename_clone: 1
+hw.snd.compat_linux_mmap: 0
+hw.snd.syncdelay: -1
+hw.snd.usefrags: 0
+hw.snd.vpc_reset: 0
+hw.snd.vpc_0db: 45
+hw.snd.vpc_autoreset: 1
+hw.snd.timeout: 5
+hw.snd.latency_profile: 1
+hw.snd.latency: 2
+hw.snd.report_soft_matrix: 1
+hw.snd.report_soft_formats: 1
+---
+dev.pcm.1.mode: 7
+dev.pcm.1.bitperfect: 0
+dev.pcm.1.buffersize: 2048
+dev.pcm.1.rec.vchanformat: s16le:2.0
+dev.pcm.1.rec.vchanrate: 48000
+dev.pcm.1.rec.vchanmode: fixed
+dev.pcm.1.rec.vchans: 1
+dev.pcm.1.play.vchanformat: s16le:2.0
+dev.pcm.1.play.vchanrate: 48000
+dev.pcm.1.play.vchanmode: fixed
+dev.pcm.1.play.vchans: 1
+dev.pcm.1.%iommu: 
+dev.pcm.1.%parent: nexus0
+dev.pcm.1.%pnpinfo: 
+dev.pcm.1.%location: 
+dev.pcm.1.%driver: pcm
+dev.pcm.1.%desc: Dummy Audio Device
+dev.pcm.0.mode: 7
+dev.pcm.0.bitperfect: 0
+dev.pcm.0.buffersize: 65536
+dev.pcm.0.rec.vchanformat: s16le:2.0
+dev.pcm.0.rec.vchanrate: 48000
+dev.pcm.0.rec.vchanmode: fixed
+dev.pcm.0.rec.vchans: 1
+dev.pcm.0.play.vchanformat: s16le:2.0
+dev.pcm.0.play.vchanrate: 48000
+dev.pcm.0.play.vchanmode: fixed
+dev.pcm.0.play.vchans: 1
+dev.pcm.0.%iommu: 
+dev.pcm.0.%parent: hdaa0
+dev.pcm.0.%pnpinfo: 
+dev.pcm.0.%location: nid=3,5
+dev.pcm.0.%driver: pcm
+dev.pcm.0.%desc: Generic (0x1af40022) (Analog)
+dev.pcm.%parent: 
+---
+dev.hdac.0.polling: 0
+dev.hdac.0.pindump: 0
+dev.hdac.0.%iommu: rid=0x28
+dev.hdac.0.%parent: pci0
+dev.hdac.0.%pnpinfo: vendor=0x8086 device=0x293e subvendor=0x1af4 subdevice=0x1100 class=0x040300
+dev.hdac.0.%location: slot=5 function=0 dbsf=pci0:0:5:0 handle=\_SB_.PCI0.S28_
+dev.hdac.0.%driver: hdac
+dev.hdac.0.%desc: Intel 82801I HDA Controller
+dev.hdac.%parent: 
+dev.hdacc.0.%iommu: 
+dev.hdacc.0.%parent: hdac0
+dev.hdacc.0.%pnpinfo: vendor=0x1af4 device=0x0022 revision=0x01 stepping=0x01
+dev.hdacc.0.%location: cad=0
+dev.hdacc.0.%driver: hdacc
+dev.hdacc.0.%desc: Generic (0x1af40022) HDA CODEC
+dev.hdacc.%parent: 

@@ -1,0 +1,2 @@
+kldload: can't load snd_hda: module already loaded or in kernel
+sysctl: unknown oid 'dev.hdaa'
