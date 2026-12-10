@@ -455,6 +455,7 @@ FILES: 15 reviewed of 15 with unsafe
     firmware left. Nothing calls them earlier (`start` loads the GDT first). The comment says
     "from `load` on" but nothing enforces it.
     - Resolution: comment corrected.
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo), after Fable 5.2's independent review of 76269554: a fourth interrupt stack (`IST_DEBUG`) per CPU, set up as the other three are (top word holds the kernel GS base). Found by Fable's independent review of the hardware breakpoint commit: a `mov ss` before a `syscall` delivers a pending debug exception at the entry point in kernel mode on the user's stack pointer, so the exception needs a stack of its own.
 
 ### arch/x86_64/src/lib.rs
 - Sites: 49
@@ -547,6 +548,7 @@ FILES: 15 reviewed of 15 with unsafe
     entry (`exception.S`, `alltraps`: `andq $~(PSL_D | PSL_AC),(%rsp); popfq`). Add `clac`
     (when the CPU has SMAP) next to the `cld` at 114; `syscall` entry is covered by SFMASK.
     - Resolution: fixed (already in the tree with the lead's changes: trap entry runs `clac` after `cld` when the CPU has SMAP; nothing more changed here).
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo), after Fable 5.2's independent review of 76269554: vector 1 now enters through `abyss_trap_debug` on the IST stack: from kernel mode it joins the paranoid path (the live GS base is compared with the kernel's, the swap recorded in the error slot, undone at exit by the vector 1 test before the common `swapgs`); from user mode it swaps GS, copies the seven words the CPU and stub pushed onto the thread's kernel stack (rax parked below the frame while it moves, interrupts masked so nothing else uses the scratch slot) and continues as any user trap. The kernel-mode ignore of a user-address hit also requires `DR7` to have an enabled breakpoint (`debug_armed`).
 
 ### arch/x86_64/src/user.rs
 - Sites: 53
@@ -579,6 +581,7 @@ FILES: 15 reviewed of 15 with unsafe
 
 FILES: 15 reviewed of 15 with unsafe
 - Self-review, 2026-12-10 (Claude Sonnet 5.5, solo; not an independent review), hardware breakpoints and watchpoints: `load_debug` writes `DR7` zero first, then `DR0` to `DR3` and `DR6`, then `DR7`, so no breakpoint is armed while an address changes; it relies on the kernel having rejected what faults or traps the kernel: upper halves of `DR6`/`DR7` set (a `#GP` on write), general detect (bit 13, which traps the next debug register access, this one), I/O breakpoints, and enabled addresses at or above the user space limit (`set_dbregs` in `kernel/src/ptrace.rs`). `take_dr6` reads and zeroes `DR6` in the `#DB` handler. All with interrupts masked, as the scheduler calls them. No memory is touched (`nomem`).
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo), after Fable 5.2's independent review of 76269554: `debug_armed` reads `DR7` (no effect). Also found by Fable's review: the debugger's `DR6` is now masked to the four hit bits in `set_dbregs`, so a stale single-step bit or hit bit cannot misclassify a later trap.
 
 ## The scheduler and locks (`sys/sched`)
 

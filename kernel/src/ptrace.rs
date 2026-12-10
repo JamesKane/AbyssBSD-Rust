@@ -1769,6 +1769,9 @@ mod machdep {
                 return Err(Errno::EINVAL);
             }
         }
+        // Only the hit bits of `DR6` are the debugger's to set; the single-step bit and the
+        // rest come from the processor (a stale one would misclassify a later trap).
+        let dr6 = dr6 & 0xf;
         if r.dr[..4].iter().all(|&a| a == 0) && dr6 == 0 && dr7 == 0 {
             return Ok(None);
         }

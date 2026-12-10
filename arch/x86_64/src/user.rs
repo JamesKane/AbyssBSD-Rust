@@ -169,6 +169,15 @@ pub unsafe fn clear_debug() {
     unsafe { load_debug(&[0; 6]) }
 }
 
+/// Whether any hardware breakpoint is enabled on this CPU (`DR7`'s enable bits): the user thread's,
+/// since the kernel sets none of its own.
+pub fn debug_armed() -> bool {
+    let v: u64;
+    // SAFETY: reading `DR7` has no effect.
+    unsafe { asm!("mov {}, dr7", out(reg) v, options(nomem, nostack)) };
+    v & 0xff != 0
+}
+
 /// Reads `DR6` and clears it: the processor sets its bits and never clears them.
 pub fn take_dr6() -> u64 {
     let v: u64;

@@ -25,12 +25,12 @@ arch/x86_64/src/crypto.rs	c506e13e29a9496f	2	46646038+	review agents (Claude Fab
 arch/x86_64/src/entry.rs	957044997bb5d69c	4	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/x86_64/src/fixup.rs	94b3eaf49d18f6dd	10	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/x86_64/src/fpu.rs	a5e9c96d84ad023b	8	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-arch/x86_64/src/gdt.rs	28c916a4592ef207	16	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+arch/x86_64/src/gdt.rs	ac59f29d1f845f49	16	76269554	self-review by Claude Sonnet 5.5 after Fable 5.2 independent review of 76269554
 arch/x86_64/src/lib.rs	aebe408790a76750	40	d29594a5	self-review by Claude Sonnet 5.5 (solo, not independent); see UNSAFE-REVIEW.md
 arch/x86_64/src/mmu.rs	28eb68610ad3fe8c	4	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 arch/x86_64/src/smp.rs	56db2b641c9cf446	5	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-arch/x86_64/src/trap.rs	a740eae6d55016b2	21	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
-arch/x86_64/src/user.rs	34e2f7a5f8bb581b	40	d29594a5	self-review by Claude Sonnet 5.5 (solo, not independent); see UNSAFE-REVIEW.md
+arch/x86_64/src/trap.rs	2565dd42e26721c0	21	76269554	self-review by Claude Sonnet 5.5 after Fable 5.2 independent review of 76269554
+arch/x86_64/src/user.rs	c803b9d815d2bc90	41	76269554	self-review by Claude Sonnet 5.5 after Fable 5.2 independent review of 76269554
 boot/efi/src/devpath.rs	880ea983897f3073	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 boot/efi/src/file.rs	8f3a65bcda5281be	10	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 boot/efi/src/lib.rs	80d77df2d989ca4a	40	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead

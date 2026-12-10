@@ -23,6 +23,10 @@ const TSS_SEL: u16 = 0x28;
 pub(crate) const IST_DOUBLE_FAULT: u8 = 1;
 pub(crate) const IST_NMI: u8 = 2;
 pub(crate) const IST_MACHINE_CHECK: u8 = 3;
+/// The debug exception: a `mov ss` or `pop ss` before a `syscall` delivers a pending one at the
+/// `syscall` entry point, in kernel mode on the user's stack pointer; it must not use that stack
+/// (CVE-2018-8897; FreeBSD gives `#DB` an IST stack too).
+pub(crate) const IST_DEBUG: u8 = 4;
 
 const IST_STACK_SIZE: usize = 16 * 1024;
 
@@ -86,7 +90,7 @@ pub struct CpuBlock {
     local: CpuLocal,
     gdt: [u64; 7],
     tss: Tss,
-    ist: [Stack; 3],
+    ist: [Stack; 4],
 }
 
 impl core::fmt::Debug for CpuBlock {
@@ -115,7 +119,7 @@ impl CpuBlock {
             },
             gdt: [0; 7],
             tss: TSS_INIT,
-            ist: [const { Stack([0; IST_STACK_SIZE]) }; 3],
+            ist: [const { Stack([0; IST_STACK_SIZE]) }; 4],
         }
     }
 }
@@ -156,7 +160,7 @@ pub(crate) unsafe fn init_boot_cpu() {
 pub(crate) unsafe fn load(block: &'static mut CpuBlock, cpu: u32) {
     // An all-zero block is valid input: everything is (re)built here.
     block.tss = TSS_INIT;
-    for (slot, stack) in [IST_DOUBLE_FAULT, IST_NMI, IST_MACHINE_CHECK]
+    for (slot, stack) in [IST_DOUBLE_FAULT, IST_NMI, IST_MACHINE_CHECK, IST_DEBUG]
         .into_iter()
         .zip(block.ist.iter_mut())
     {

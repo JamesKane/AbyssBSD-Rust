@@ -420,6 +420,54 @@ hw_debug(void)
 	exited_with(child, 0, __LINE__);
 }
 
+#ifdef __amd64__
+/*
+ * A `mov ss` delays a debug exception by one instruction, so with a watchpoint on the operand
+ * and a `syscall` right behind it, the exception arrives at the system call entry point, in
+ * kernel mode with the user's stack pointer. The kernel must survive it (a stack of its own for
+ * the exception); the child then stops with SIGTRAP or runs on, whichever the system does.
+ */
+static void
+hw_debug_movss(void)
+{
+	struct dbreg d;
+	pid_t child;
+	int status;
+
+	child = fork();
+	if (child == 0) {
+		long nr = 20; /* getpid */
+		unsigned short ss;
+
+		if (ptrace(PT_TRACE_ME, 0, NULL, 0) != 0)
+			_exit(CHILD_FAIL);
+		raise(SIGSTOP);
+		__asm__ volatile("mov %%ss, %0" : "=r"(ss));
+		watched = ss;
+		__asm__ volatile("movw %1, %%ss\n\tsyscall" : "+a"(nr) : "m"(watched)
+		    : "rcx", "r11", "memory");
+		_exit(0);
+	}
+	CHECK(child > 0, "fork: %s", strerror(errno));
+	stopped_with(child, SIGSTOP, __LINE__);
+	memset(&d, 0, sizeof(d));
+	/* DR0, local enable, break on read or write (11), four bytes (11). */
+	d.dr[0] = (uintptr_t)&watched;
+	d.dr[7] = 1 | 3UL << 16 | 3UL << 18;
+	CHECK(ptrace(PT_SETDBREGS, child, (caddr_t)&d, 0) == 0, "PT_SETDBREGS: %s",
+	    strerror(errno));
+	CHECK(ptrace(PT_CONTINUE, child, (caddr_t)1, 0) == 0, "PT_CONTINUE: %s",
+	    strerror(errno));
+	CHECK(waitpid(child, &status, 0) == child, "waitpid: %s", strerror(errno));
+	if (WIFSTOPPED(status)) {
+		/* Stopped (the watchpoint of the `mov ss`, or after it): end it. */
+		CHECK(ptrace(PT_KILL, child, NULL, 0) == 0, "PT_KILL: %s", strerror(errno));
+		CHECK(waitpid(child, &status, 0) == child, "waitpid: %s", strerror(errno));
+	}
+	CHECK(WIFEXITED(status) || WIFSIGNALED(status), "status %#x", status);
+}
+#endif
+
 /* exec leaves the new image none of the old one's breakpoints. */
 static void
 hw_debug_exec(void)
@@ -470,6 +518,9 @@ main(int argc, char **argv)
 	kill_child();
 #ifdef HAVE_DBREGS
 	hw_debug();
+#ifdef __amd64__
+	hw_debug_movss();
+#endif
 	hw_debug_exec();
 #endif
 	return (failed);

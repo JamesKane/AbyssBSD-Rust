@@ -11,7 +11,7 @@ use core::arch::{asm, global_asm};
 use core::fmt;
 
 use crate::Racy;
-use crate::gdt::{IST_DOUBLE_FAULT, IST_MACHINE_CHECK, IST_NMI, KERNEL_CS};
+use crate::gdt::{IST_DEBUG, IST_DOUBLE_FAULT, IST_MACHINE_CHECK, IST_NMI, KERNEL_CS};
 
 /// Registers saved on trap entry, in stack order. The layout is shared with
 /// the assembly below.
@@ -59,6 +59,8 @@ abyss_trap_vectors:
     push vector
     .if vector == 2 || vector == 8 || vector == 18
     jmp abyss_trap_paranoid
+    .elseif vector == 1
+    jmp abyss_trap_debug
     .else
     jmp abyss_trap_common
     .endif
@@ -99,6 +101,35 @@ abyss_trap_paranoid:
     pop rdx
     pop rcx
     pop rax
+    jmp abyss_trap_saved
+
+    /*
+     * The debug exception. A `mov ss` or `pop ss` delays it by one
+     * instruction, so a `syscall` right behind one takes it at the entry
+     * point, in kernel mode, on the user's stack pointer and GS. It has
+     * its own stack (IST) for that, and from kernel mode it is handled
+     * as the paranoid vectors are. From user mode (a single step, or a
+     * breakpoint a debugger set) the frame moves to the thread's kernel
+     * stack, where the trap goes on as any trap from user mode does: it
+     * may sleep there, for the debugger's stop. rax is kept below the
+     * frame while it moves.
+     */
+abyss_trap_debug:
+    test byte ptr [rsp + 24], 3
+    jz abyss_trap_paranoid
+    swapgs
+    mov gs:[{scratch}], rsp
+    mov rsp, gs:[{kstack}]
+    mov [rsp - 64], rax
+    mov rax, gs:[{scratch}]
+    push qword ptr [rax + 48]
+    push qword ptr [rax + 40]
+    push qword ptr [rax + 32]
+    push qword ptr [rax + 24]
+    push qword ptr [rax + 16]
+    push qword ptr [rax + 8]
+    push qword ptr [rax]
+    mov rax, [rsp - 8]
     jmp abyss_trap_saved
 
 abyss_trap_common:
@@ -176,7 +207,13 @@ abyss_trap_exit:
     je 3f
     cmp qword ptr [rsp], 18
     je 3f
+    /* A debug exception from kernel mode came in as the paranoid ones do. */
+    cmp qword ptr [rsp], 1
+    jne 9f
+    test byte ptr [rsp + 24], 3
+    jz 3f
     /* Back to user mode: the user's GS. */
+9:
     test byte ptr [rsp + 24], 3
     jz 2f
     swapgs
@@ -306,6 +343,7 @@ pub(crate) unsafe fn init_boot_cpu() {
         for (v, gate) in (*idt).iter_mut().enumerate() {
             let target = (&raw const abyss_trap_vectors[v]) as u64;
             let ist = match v {
+                1 => IST_DEBUG,
                 2 => IST_NMI,
                 8 => IST_DOUBLE_FAULT,
                 18 => IST_MACHINE_CHECK,
@@ -440,10 +478,12 @@ fn handle(frame: &mut TrapFrame) {
         }
     }
     let user = frame.cs & 3 != 0;
-    if !user && trap == Trap::Debug && dr6 & 0xf != 0 {
+    if !user && trap == Trap::Debug && dr6 & 0xf != 0 && crate::user::debug_armed() {
         // A watchpoint on a user address, hit by the kernel's own access (a system call copying
-        // to a buffer the debugger watches): FreeBSD's `user_dbreg_trap` ignores these. The
-        // kernel sets no breakpoints of its own.
+        // to a buffer the debugger watches), or deferred to the `syscall` entry point by a
+        // `mov ss` (which is why this vector has a stack of its own): FreeBSD's
+        // `user_dbreg_trap` ignores these. The kernel sets no breakpoints of its own, so a
+        // hit with none armed is a fault, reported below.
         return;
     }
     if trap == Trap::Nmi {
