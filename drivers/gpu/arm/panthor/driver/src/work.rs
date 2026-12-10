@@ -449,6 +449,7 @@ impl Dev {
     }
 
     /// GROUP_CREATE (10 §10.6.1, 07 §7.3.2): `queues` as (priority, ring size).
+    #[allow(clippy::too_many_arguments, reason = "the request's own fields")]
     pub(crate) fn group_create(
         &self,
         core: &mut Core,
