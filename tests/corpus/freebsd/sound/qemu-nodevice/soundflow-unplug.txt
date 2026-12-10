@@ -32,7 +32,6 @@ soundflow: done
 !system=DEVFS subsystem=CDEV type=DESTROY cdev=midi0.0
 -pcm0 at   on nexus0
 ? at   on nexus0
-!system=CAM subsystem=periph type=error device=cd0 serial="QM00005" cam_status="0x4cc" scsi_status=2 scsi_sense="70 02 3a 00" CDB="00 00 00 00 00 00 " 
 --- dmesg
 pcm0: feeder_build_rate(): can't set source rate
 pcm0: feeder_chain(): unsupported formats: in=0x40200000, out=0x00200010

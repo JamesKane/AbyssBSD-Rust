@@ -19,9 +19,9 @@ pcm0: <Generic (0x1af40022) (Analog)> (play/rec) default
 pcm1: <Dummy Audio Device> (play/rec)
 No devices installed from userspace.
 ---
-lrwxr-xr-x  1 root wheel       4 Dec 10 23:46 dsp.dummy -> dsp1
-crw-rw-rw-  1 root wheel    0x5e Dec 10 23:45 dsp0
-crw-rw-rw-  1 root wheel    0x3d Dec 10 23:46 dsp1
-crw-rw-rw-  1 root wheel    0x5d Dec 10 23:45 mixer0
-crw-rw-rw-  1 root wheel    0x3e Dec 10 23:46 mixer1
-crw-r--r--  1 root wheel     0x6 Dec 10 23:45 sndstat
+lrwxr-xr-x  1 root wheel       4 Dec 10 23:55 dsp.dummy -> dsp1
+crw-rw-rw-  1 root wheel    0x5e Dec 10 23:55 dsp0
+crw-rw-rw-  1 root wheel    0x3d Dec 10 23:55 dsp1
+crw-rw-rw-  1 root wheel    0x5d Dec 10 23:55 mixer0
+crw-rw-rw-  1 root wheel    0x3e Dec 10 23:55 mixer1
+crw-r--r--  1 root wheel     0x6 Dec 10 23:55 sndstat

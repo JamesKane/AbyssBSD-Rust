@@ -31,6 +31,7 @@ pcm1: <Dummy Audio Device> (play/rec)
 No devices installed from userspace.
 kldunload status 0
 --- devctl
+!system=CAM subsystem=periph type=error device=cd0 serial="QM00005" cam_status="0x4cc" scsi_status=2 scsi_sense="70 02 3a 00" CDB="00 00 00 00 00 00 " 
 !system=DEVFS subsystem=CDEV type=CREATE cdev=dsp1
 !system=DEVFS subsystem=CDEV type=CREATE cdev=mixer1
 !system=DEVFS subsystem=CDEV type=CREATE cdev=dsp.dummy
@@ -43,7 +44,6 @@ kldunload status 0
 !system=DEVFS subsystem=CDEV type=DESTROY cdev=midi0.0
 -pcm1 at   on nexus0
 ? at   on nexus0
-!system=CAM subsystem=periph type=error device=cd0 serial="QM00005" cam_status="0x4cc" scsi_status=2 scsi_sense="70 02 3a 00" CDB="00 00 00 00 00 00 " 
 --- dmesg
 pcm0: <Generic (0x1af40022) (Analog)> at nid 3 and 5 on hdaa0
 pcm1: <Dummy Audio Device>

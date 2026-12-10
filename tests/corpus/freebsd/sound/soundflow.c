@@ -85,34 +85,85 @@ nvlist_requests(void)
 	printf("SNDSTIOC_GET_DEVS with 4 bytes: rc=%d errno=%d (%s)\n", rc, ERR(rc));
 	rc = ioctl(fd, SNDSTIOC_GET_DEVS, NULL);
 	printf("SNDSTIOC_GET_DEVS with no argument: rc=%d errno=%d (%s)\n", rc, ERR(rc));
-	/* Devices a program adds. */
+	/*
+	 * Devices a program adds belong to the open file, and need it opened for writing: a read-only
+	 * descriptor gets EPERM. A device needs a node, a description, both channel counts, and rates
+	 * and formats for each direction it has.
+	 */
 	{
 		nvlist_t *list = nvlist_create(0), *dev = nvlist_create(0);
 		size_t sz;
 		void *p;
+		int wfd;
 
 		nvlist_add_string(dev, SNDST_DSPS_NAMEUNIT, "user0");
 		nvlist_add_string(dev, SNDST_DSPS_DEVNODE, "dsp99");
-		nvlist_add_string(dev, SNDST_DSPS_FROM_USER, "yes");
+		nvlist_add_string(dev, SNDST_DSPS_DESC, "A device a program added");
 		nvlist_add_number(dev, SNDST_DSPS_PCHAN, 1);
 		nvlist_add_number(dev, SNDST_DSPS_RCHAN, 0);
+		nvlist_add_number(dev, "pminrate", 8000);
+		nvlist_add_number(dev, "pmaxrate", 48000);
+		nvlist_add_number(dev, "pfmts", AFMT_S16_LE);
 		nvlist_add_nvlist_array(list, SNDST_DSPS, (const nvlist_t *const *)&dev, 1);
 		p = nvlist_pack(list, &sz);
 		arg.buf = p;
 		arg.nbytes = sz;
 		rc = ioctl(fd, SNDSTIOC_ADD_USER_DEVS, &arg);
-		printf("SNDSTIOC_ADD_USER_DEVS (one made-up device): rc=%d errno=%d (%s)\n", rc, ERR(rc));
-		fflush(stdout);
-		system("cat /dev/sndstat");
+		printf("SNDSTIOC_ADD_USER_DEVS on a read-only descriptor: rc=%d errno=%d (%s)\n", rc,
+		    ERR(rc));
 		rc = ioctl(fd, SNDSTIOC_FLUSH_USER_DEVS, NULL);
-		printf("SNDSTIOC_FLUSH_USER_DEVS: rc=%d errno=%d (%s)\n", rc, ERR(rc));
+		printf("SNDSTIOC_FLUSH_USER_DEVS on a read-only descriptor: rc=%d errno=%d (%s)\n", rc,
+		    ERR(rc));
+		close(fd);
+		wfd = open("/dev/sndstat", O_RDWR);
+		printf("open /dev/sndstat O_RDWR: fd>=0:%d\n", wfd >= 0);
+		rc = ioctl(wfd, SNDSTIOC_ADD_USER_DEVS, &arg);
+		printf("SNDSTIOC_ADD_USER_DEVS (one device): rc=%d errno=%d (%s)\n", rc, ERR(rc));
+		{
+			char text[4096];
+			ssize_t n;
+
+			memset(&arg, 0, sizeof(arg));
+			ioctl(wfd, SNDSTIOC_GET_DEVS, &arg);
+			arg.buf = malloc(arg.nbytes);
+			ioctl(wfd, SNDSTIOC_GET_DEVS, &arg);
+			nvl = nvlist_unpack(arg.buf, arg.nbytes, 0);
+			printf("--- nvlist with the added device\n");
+			fflush(stdout);
+			if (nvl != NULL)
+				nvlist_fdump(nvl, stdout);
+			fflush(stdout);
+			printf("--- end\n--- text from the same descriptor\n");
+			n = read(wfd, text, sizeof(text) - 1);
+			if (n > 0) {
+				text[n] = 0;
+				fputs(text, stdout);
+			}
+			printf("--- end\n--- text after SNDSTIOC_REFRESH_DEVS\n");
+			ioctl(wfd, SNDSTIOC_REFRESH_DEVS, NULL);
+			lseek(wfd, 0, SEEK_SET);
+			n = read(wfd, text, sizeof(text) - 1);
+			if (n > 0) {
+				text[n] = 0;
+				fputs(text, stdout);
+			}
+			printf("--- end\n");
+		}
+		/* Another descriptor does not see it. */
 		fflush(stdout);
-		system("cat /dev/sndstat");
+		system("echo '--- text from another descriptor'; cat /dev/sndstat; echo '--- end'");
+		rc = ioctl(wfd, SNDSTIOC_FLUSH_USER_DEVS, NULL);
+		printf("SNDSTIOC_FLUSH_USER_DEVS: rc=%d errno=%d (%s)\n", rc, ERR(rc));
+		arg.buf = p;
 		arg.nbytes = 3;
-		rc = ioctl(fd, SNDSTIOC_ADD_USER_DEVS, &arg);
+		rc = ioctl(wfd, SNDSTIOC_ADD_USER_DEVS, &arg);
 		printf("SNDSTIOC_ADD_USER_DEVS with a short buffer: rc=%d errno=%d (%s)\n", rc, ERR(rc));
+		arg.nbytes = SNDST_UNVLBUF_MAX + 1;
+		rc = ioctl(wfd, SNDSTIOC_ADD_USER_DEVS, &arg);
+		printf("SNDSTIOC_ADD_USER_DEVS over the size limit: rc=%d errno=%d (%s)\n", rc, ERR(rc));
+		close(wfd);
+		return;
 	}
-	close(fd);
 }
 
 static void

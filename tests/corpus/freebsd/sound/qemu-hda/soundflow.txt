@@ -203,17 +203,242 @@ dsps (NVLIST ARRAY): 2
 --- end
 SNDSTIOC_GET_DEVS with 4 bytes: rc=0 errno=0 ()
 SNDSTIOC_GET_DEVS with no argument: rc=-1 errno=14 (Bad address)
-SNDSTIOC_ADD_USER_DEVS (one made-up device): rc=-1 errno=1 (Operation not permitted)
+SNDSTIOC_ADD_USER_DEVS on a read-only descriptor: rc=-1 errno=1 (Operation not permitted)
+SNDSTIOC_FLUSH_USER_DEVS on a read-only descriptor: rc=-1 errno=1 (Operation not permitted)
+open /dev/sndstat O_RDWR: fd>=0:1
+SNDSTIOC_ADD_USER_DEVS (one device): rc=0 errno=0 ()
+--- nvlist with the added device
+dsps (NVLIST ARRAY): 3
+    from_user (BOOL): FALSE
+    nameunit (STRING): [pcm0]
+    devnode (STRING): [dsp0]
+    desc (STRING): [Generic (0x1af40022) (Analog)]
+    pchan (NUMBER): 1 (1) (0x1)
+    rchan (NUMBER): 1 (1) (0x1)
+    pminrate (NUMBER): 1 (1) (0x1)
+    pmaxrate (NUMBER): 2016000 (2016000) (0x1ec300)
+    pfmts (NUMBER): 16 (16) (0x10)
+    info_play (NVLIST):
+        min_rate (NUMBER): 1 (1) (0x1)
+        max_rate (NUMBER): 2016000 (2016000) (0x1ec300)
+        formats (NUMBER): 16 (16) (0x10)
+        min_chn (NUMBER): 2 (2) (0x2)
+        max_chn (NUMBER): 2 (2) (0x2)
+    rminrate (NUMBER): 1 (1) (0x1)
+    rmaxrate (NUMBER): 2016000 (2016000) (0x1ec300)
+    rfmts (NUMBER): 16 (16) (0x10)
+    info_rec (NVLIST):
+        min_rate (NUMBER): 1 (1) (0x1)
+        max_rate (NUMBER): 2016000 (2016000) (0x1ec300)
+        formats (NUMBER): 16 (16) (0x10)
+        min_chn (NUMBER): 2 (2) (0x2)
+        max_chn (NUMBER): 2 (2) (0x2)
+    provider_info (NVLIST):
+        unit (NUMBER): 0 (0) (0x0)
+        status (STRING): [on hdaa0]
+        bitperfect (BOOL): FALSE
+        pvchan (BOOL): TRUE
+        pvchanrate (NUMBER): 48000 (48000) (0xbb80)
+        pvchanformat (NUMBER): 2097168 (2097168) (0x200010)
+        rvchan (BOOL): TRUE
+        rvchanrate (NUMBER): 48000 (48000) (0xbb80)
+        rvchanformat (NUMBER): 2097168 (2097168) (0x200010)
+        channel_info (NVLIST ARRAY): 2
+            name (STRING): [dsp0.play.0]
+            parentchan (STRING): []
+            unit (NUMBER): 0 (0) (0x0)
+            caps (NUMBER): 143872 (143872) (0x23200)
+            latency (NUMBER): 2 (2) (0x2)
+            rate (NUMBER): 48000 (48000) (0xbb80)
+            format (NUMBER): 2097168 (2097168) (0x200010)
+            pid (NUMBER): 18446744073709551615 (-1) (0xffffffffffffffff)
+            comm (STRING): [<UNUSED>]
+            interrupts (NUMBER): 0 (0) (0x0)
+            feedcount (NUMBER): 0 (0) (0x0)
+            xruns (NUMBER): 0 (0) (0x0)
+            left_volume (NUMBER): 45 (45) (0x2d)
+            right_volume (NUMBER): 45 (45) (0x2d)
+            hwbuf_format (NUMBER): 2097168 (2097168) (0x200010)
+            hwbuf_rate (NUMBER): 48000 (48000) (0xbb80)
+            hwbuf_size (NUMBER): 2048 (2048) (0x800)
+            hwbuf_blksz (NUMBER): 1024 (1024) (0x400)
+            hwbuf_blkcnt (NUMBER): 2 (2) (0x2)
+            hwbuf_free (NUMBER): 2048 (2048) (0x800)
+            hwbuf_ready (NUMBER): 0 (0) (0x0)
+            swbuf_format (NUMBER): 2097168 (2097168) (0x200010)
+            swbuf_rate (NUMBER): 48000 (48000) (0xbb80)
+            swbuf_size (NUMBER): 8192 (8192) (0x2000)
+            swbuf_blksz (NUMBER): 1024 (1024) (0x400)
+            swbuf_blkcnt (NUMBER): 8 (8) (0x8)
+            swbuf_free (NUMBER): 8192 (8192) (0x2000)
+            swbuf_ready (NUMBER): 0 (0) (0x0)
+            feederchain (STRING): [[vchans -> feeder_root(s16le:2.0) -> feeder_volume(s16le:2.0) -> hardware]]
+            ,
+            name (STRING): [dsp0.record.0]
+            parentchan (STRING): []
+            unit (NUMBER): 1 (1) (0x1)
+            caps (NUMBER): 78336 (78336) (0x13200)
+            latency (NUMBER): 2 (2) (0x2)
+            rate (NUMBER): 48000 (48000) (0xbb80)
+            format (NUMBER): 2097168 (2097168) (0x200010)
+            pid (NUMBER): 18446744073709551615 (-1) (0xffffffffffffffff)
+            comm (STRING): [<UNUSED>]
+            interrupts (NUMBER): 0 (0) (0x0)
+            feedcount (NUMBER): 0 (0) (0x0)
+            xruns (NUMBER): 0 (0) (0x0)
+            left_volume (NUMBER): 45 (45) (0x2d)
+            right_volume (NUMBER): 45 (45) (0x2d)
+            hwbuf_format (NUMBER): 2097168 (2097168) (0x200010)
+            hwbuf_rate (NUMBER): 48000 (48000) (0xbb80)
+            hwbuf_size (NUMBER): 512 (512) (0x200)
+            hwbuf_blksz (NUMBER): 256 (256) (0x100)
+            hwbuf_blkcnt (NUMBER): 2 (2) (0x2)
+            hwbuf_free (NUMBER): 512 (512) (0x200)
+            hwbuf_ready (NUMBER): 0 (0) (0x0)
+            swbuf_format (NUMBER): 2097168 (2097168) (0x200010)
+            swbuf_rate (NUMBER): 48000 (48000) (0xbb80)
+            swbuf_size (NUMBER): 32768 (32768) (0x8000)
+            swbuf_blksz (NUMBER): 256 (256) (0x100)
+            swbuf_blkcnt (NUMBER): 128 (128) (0x80)
+            swbuf_free (NUMBER): 32768 (32768) (0x8000)
+            swbuf_ready (NUMBER): 0 (0) (0x0)
+            feederchain (STRING): [[hardware -> feeder_root(s16le:2.0) -> feeder_volume(s16le:2.0) -> vchans]]
+            ,
+    provider (STRING): [sound(4)]
+    ,
+    from_user (BOOL): FALSE
+    nameunit (STRING): [pcm1]
+    devnode (STRING): [dsp1]
+    desc (STRING): [Dummy Audio Device]
+    pchan (NUMBER): 1 (1) (0x1)
+    rchan (NUMBER): 1 (1) (0x1)
+    pminrate (NUMBER): 1 (1) (0x1)
+    pmaxrate (NUMBER): 2016000 (2016000) (0x1ec300)
+    pfmts (NUMBER): 69648 (69648) (0x11010)
+    info_play (NVLIST):
+        min_rate (NUMBER): 1 (1) (0x1)
+        max_rate (NUMBER): 2016000 (2016000) (0x1ec300)
+        formats (NUMBER): 69648 (69648) (0x11010)
+        min_chn (NUMBER): 2 (2) (0x2)
+        max_chn (NUMBER): 2 (2) (0x2)
+    rminrate (NUMBER): 1 (1) (0x1)
+    rmaxrate (NUMBER): 2016000 (2016000) (0x1ec300)
+    rfmts (NUMBER): 69648 (69648) (0x11010)
+    info_rec (NVLIST):
+        min_rate (NUMBER): 1 (1) (0x1)
+        max_rate (NUMBER): 2016000 (2016000) (0x1ec300)
+        formats (NUMBER): 69648 (69648) (0x11010)
+        min_chn (NUMBER): 2 (2) (0x2)
+        max_chn (NUMBER): 2 (2) (0x2)
+    provider_info (NVLIST):
+        unit (NUMBER): 1 (1) (0x1)
+        status (STRING): [on nexus0]
+        bitperfect (BOOL): FALSE
+        pvchan (BOOL): TRUE
+        pvchanrate (NUMBER): 48000 (48000) (0xbb80)
+        pvchanformat (NUMBER): 2097168 (2097168) (0x200010)
+        rvchan (BOOL): TRUE
+        rvchanrate (NUMBER): 48000 (48000) (0xbb80)
+        rvchanformat (NUMBER): 2097168 (2097168) (0x200010)
+        channel_info (NVLIST ARRAY): 2
+            name (STRING): [dsp1.play.0]
+            parentchan (STRING): []
+            unit (NUMBER): 0 (0) (0x0)
+            caps (NUMBER): 143872 (143872) (0x23200)
+            latency (NUMBER): 2 (2) (0x2)
+            rate (NUMBER): 48000 (48000) (0xbb80)
+            format (NUMBER): 2097168 (2097168) (0x200010)
+            pid (NUMBER): 18446744073709551615 (-1) (0xffffffffffffffff)
+            comm (STRING): [<UNUSED>]
+            interrupts (NUMBER): 0 (0) (0x0)
+            feedcount (NUMBER): 0 (0) (0x0)
+            xruns (NUMBER): 0 (0) (0x0)
+            left_volume (NUMBER): 45 (45) (0x2d)
+            right_volume (NUMBER): 45 (45) (0x2d)
+            hwbuf_format (NUMBER): 2097168 (2097168) (0x200010)
+            hwbuf_rate (NUMBER): 48000 (48000) (0xbb80)
+            hwbuf_size (NUMBER): 2048 (2048) (0x800)
+            hwbuf_blksz (NUMBER): 1024 (1024) (0x400)
+            hwbuf_blkcnt (NUMBER): 2 (2) (0x2)
+            hwbuf_free (NUMBER): 2048 (2048) (0x800)
+            hwbuf_ready (NUMBER): 0 (0) (0x0)
+            swbuf_format (NUMBER): 2097168 (2097168) (0x200010)
+            swbuf_rate (NUMBER): 48000 (48000) (0xbb80)
+            swbuf_size (NUMBER): 8192 (8192) (0x2000)
+            swbuf_blksz (NUMBER): 1024 (1024) (0x400)
+            swbuf_blkcnt (NUMBER): 8 (8) (0x8)
+            swbuf_free (NUMBER): 8192 (8192) (0x2000)
+            swbuf_ready (NUMBER): 0 (0) (0x0)
+            feederchain (STRING): [[vchans -> feeder_root(s16le:2.0) -> feeder_volume(s16le:2.0) -> hardware]]
+            ,
+            name (STRING): [dsp1.record.0]
+            parentchan (STRING): []
+            unit (NUMBER): 1 (1) (0x1)
+            caps (NUMBER): 78336 (78336) (0x13200)
+            latency (NUMBER): 2 (2) (0x2)
+            rate (NUMBER): 48000 (48000) (0xbb80)
+            format (NUMBER): 2097168 (2097168) (0x200010)
+            pid (NUMBER): 18446744073709551615 (-1) (0xffffffffffffffff)
+            comm (STRING): [<UNUSED>]
+            interrupts (NUMBER): 0 (0) (0x0)
+            feedcount (NUMBER): 0 (0) (0x0)
+            xruns (NUMBER): 0 (0) (0x0)
+            left_volume (NUMBER): 45 (45) (0x2d)
+            right_volume (NUMBER): 45 (45) (0x2d)
+            hwbuf_format (NUMBER): 2097168 (2097168) (0x200010)
+            hwbuf_rate (NUMBER): 48000 (48000) (0xbb80)
+            hwbuf_size (NUMBER): 2048 (2048) (0x800)
+            hwbuf_blksz (NUMBER): 1024 (1024) (0x400)
+            hwbuf_blkcnt (NUMBER): 2 (2) (0x2)
+            hwbuf_free (NUMBER): 2048 (2048) (0x800)
+            hwbuf_ready (NUMBER): 0 (0) (0x0)
+            swbuf_format (NUMBER): 2097168 (2097168) (0x200010)
+            swbuf_rate (NUMBER): 48000 (48000) (0xbb80)
+            swbuf_size (NUMBER): 32768 (32768) (0x8000)
+            swbuf_blksz (NUMBER): 256 (256) (0x100)
+            swbuf_blkcnt (NUMBER): 128 (128) (0x80)
+            swbuf_free (NUMBER): 32768 (32768) (0x8000)
+            swbuf_ready (NUMBER): 0 (0) (0x0)
+            feederchain (STRING): [[hardware -> feeder_root(s16le:2.0) -> feeder_volume(s16le:2.0) -> vchans]]
+            ,
+    provider (STRING): [sound(4)]
+    ,
+    from_user (BOOL): TRUE
+    pchan (NUMBER): 1 (1) (0x1)
+    rchan (NUMBER): 0 (0) (0x0)
+    nameunit (STRING): [user0]
+    devnode (STRING): [dsp99]
+    desc (STRING): [A device a program added]
+    pminrate (NUMBER): 8000 (8000) (0x1f40)
+    pmaxrate (NUMBER): 48000 (48000) (0xbb80)
+    pfmts (NUMBER): 16 (16) (0x10)
+    info_play (NVLIST):
+        min_rate (NUMBER): 8000 (8000) (0x1f40)
+        max_rate (NUMBER): 48000 (48000) (0xbb80)
+        formats (NUMBER): 16 (16) (0x10)
+        min_chn (NUMBER): 0 (0) (0x0)
+        max_chn (NUMBER): 0 (0) (0x0)
+    provider (STRING): []
+    ,
+--- end
+--- text from the same descriptor
 Installed devices:
 pcm0: <Generic (0x1af40022) (Analog)> (play/rec) default
 pcm1: <Dummy Audio Device> (play/rec)
 No devices installed from userspace.
-SNDSTIOC_FLUSH_USER_DEVS: rc=-1 errno=1 (Operation not permitted)
+--- end
+--- text after SNDSTIOC_REFRESH_DEVS
+--- end
+--- text from another descriptor
 Installed devices:
 pcm0: <Generic (0x1af40022) (Analog)> (play/rec) default
 pcm1: <Dummy Audio Device> (play/rec)
-No devices installed from userspace.
-SNDSTIOC_ADD_USER_DEVS with a short buffer: rc=-1 errno=1 (Operation not permitted)
+Installed devices from userspace:
+user0: <A device a program added> (play)
+--- end
+SNDSTIOC_FLUSH_USER_DEVS: rc=0 errno=0 ()
+SNDSTIOC_ADD_USER_DEVS with a short buffer: rc=-1 errno=22 (Invalid argument)
+SNDSTIOC_ADD_USER_DEVS over the size limit: rc=-1 errno=12 (Cannot allocate memory)
 
 ## synchronization groups
 SNDCTL_DSP_SYNCGROUP new group: rc=0 errno=0 () id>0=1

@@ -1,7 +1,7 @@
-lrwxr-xr-x  1 root wheel       4 Dec 10 23:45 dsp.dummy -> dsp0
-crw-rw-rw-  1 root wheel    0x3d Dec 10 23:45 dsp0
-crw-rw-rw-  1 root wheel    0x3e Dec 10 23:45 mixer0
-crw-r--r--  1 root wheel     0x6 Dec 10 23:44 sndstat
+lrwxr-xr-x  1 root wheel       4 Dec 10 23:54 dsp.dummy -> dsp0
+crw-rw-rw-  1 root wheel    0x3d Dec 10 23:54 dsp0
+crw-rw-rw-  1 root wheel    0x3e Dec 10 23:54 mixer0
+crw-r--r--  1 root wheel     0x6 Dec 10 23:54 sndstat
 ---
 Installed devices:
 pcm0: <Dummy Audio Device> (play/rec) default

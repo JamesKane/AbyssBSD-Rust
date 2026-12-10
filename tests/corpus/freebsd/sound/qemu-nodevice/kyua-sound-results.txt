@@ -1,16 +1,16 @@
 mmap:mmap_buffer_lifetime  ->  passed  [0.025s]
 mmap:mmap_offset_overflow  ->  passed  [0.019s]
-pcm_read_write:pcm_format_bits  ->  passed  [0.013s]
+pcm_read_write:pcm_format_bits  ->  passed  [0.012s]
 pcm_read_write:pcm_read  ->  passed  [0.013s]
 pcm_read_write:pcm_write  ->  passed  [0.014s]
-polling:poll_kqueue  ->  passed  [0.079s]
-polling:poll_poll  ->  passed  [0.132s]
-polling:poll_select  ->  passed  [0.147s]
-sndstat:sndstat_nv  ->  passed  [0.020s]
-sndstat:sndstat_udev  ->  passed  [0.021s]
+polling:poll_kqueue  ->  passed  [0.085s]
+polling:poll_poll  ->  passed  [0.147s]
+polling:poll_select  ->  passed  [0.135s]
+sndstat:sndstat_nv  ->  passed  [0.019s]
+sndstat:sndstat_udev  ->  passed  [0.019s]
 
-Results file id is usr_tests_sys_sound.20261210-234545-842893
-Results saved to /.kyua/store/results.usr_tests_sys_sound.20261210-234545-842893.db
+Results file id is usr_tests_sys_sound.20261210-235517-185042
+Results saved to /.kyua/store/results.usr_tests_sys_sound.20261210-235517-185042.db
 
 10/10 passed (0 broken, 0 failed, 0 skipped)
 ===> Execution context
@@ -30,8 +30,8 @@ Environment variables:
     RC_PID=16
     _TTY=/dev/console
 ===> Summary
-Results read from /.kyua/store/results.usr_tests_sys_sound.20261210-234545-842893.db
+Results read from /.kyua/store/results.usr_tests_sys_sound.20261210-235517-185042.db
 Test cases: 10 total, 0 skipped, 0 expected failures, 0 broken, 0 failed
-Start time: 2026-12-10T23:45:46.007094Z
-End time:   2026-12-10T23:45:46.674527Z
-Total time: 0.483s
+Start time: 2026-12-10T23:55:17.350197Z
+End time:   2026-12-10T23:55:18.031601Z
+Total time: 0.487s
