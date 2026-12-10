@@ -456,7 +456,13 @@ pub(super) fn mprotect(s: &Sleepable, addr: u64, len: u64, prot: u64) -> SysResu
     }
     let (start, end) = pages(addr, len)?;
     AddressSpace::with_current(|space| wx_check(space, prot)).ok_or(Errno::EINVAL)??;
-    in_space(|space| space.protect(s, start..end, prot, max))?;
+    // Swap for memory made writable that is refused is `KERN_RESOURCE_SHORTAGE`, `ENOMEM`.
+    let done = AddressSpace::with_current(|space| space.protect(s, start..end, prot, max))
+        .ok_or(Errno::EINVAL)?;
+    match done {
+        Err(SpaceError::Map(MapError::NoReserve)) => return Err(Errno::ENOMEM),
+        other => other.map_err(map_error)?,
+    }
     Ok(0)
 }
 

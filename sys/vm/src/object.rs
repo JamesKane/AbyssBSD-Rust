@@ -4335,7 +4335,8 @@ impl Object {
     #[must_use]
     pub fn swapped_pages(self: &Arc<Self>, first: PageIndex, pages: u64) -> u64 {
         let mut count = 0;
-        let (mut object, mut first, mut end) = (Arc::clone(self), first, first.saturating_add(pages));
+        let (mut object, mut first, mut end) =
+            (Arc::clone(self), first, first.saturating_add(pages));
         // A bounded walk: a chain is a few objects deep.
         for _ in 0..64 {
             let next = {

@@ -152,7 +152,12 @@ impl vm::map::Account for UserInfo {
         let prev = SWAP_RESERVED.fetch_add(pages, Ordering::Relaxed);
         let r = prev + pages;
         let oc = OVERCOMMIT.load(Ordering::Relaxed);
-        let mut limit = crate::swap::totals().0;
+        // Only the force bit looks at the swap total: the counters alone take no other lock.
+        let mut limit = if oc & overcommit::FORCE_ON != 0 {
+            crate::swap::totals().0
+        } else {
+            u64::MAX
+        };
         if r > limit && oc & overcommit::ALLOW_NONWIRED != 0 {
             let (all, _, _) = crate::vmmeter::pages();
             let t = crate::mm::thresholds();
@@ -245,8 +250,11 @@ impl sync::meter::Meter for SbMeter {
 
 /// The meter for a socket buffer the calling process makes.
 pub(crate) fn sockbuf_meter() -> Option<Arc<dyn sync::meter::Meter>> {
+    // `so_cred->cr_uidinfo`: socket buffers count against the effective user (the other limits
+    // against the real one).
     crate::proc::Process::with_current(|p| {
-        Arc::new(SbMeter(p.vm_account())) as Arc<dyn sync::meter::Meter>
+        let euid = p.cred().uid;
+        Arc::new(SbMeter(user_info(euid))) as Arc<dyn sync::meter::Meter>
     })
 }
 
@@ -310,5 +318,46 @@ impl UmtxCharge {
 impl Drop for UmtxCharge {
     fn drop(&mut self) {
         self.0.change_umtx(-1, 0);
+    }
+}
+
+/// Swap reserved for an object that belongs to no mapping (a shared-memory object, a System V
+/// segment) and held until it is resized or goes (`swap_reserve_by_cred` with the object's `cred`).
+#[derive(Debug)]
+pub(crate) struct SwapCharge {
+    user: Arc<UserInfo>,
+    pages: u64,
+}
+
+impl SwapCharge {
+    /// An empty charge to the real user `ruid`.
+    pub(crate) fn new(ruid: u32) -> Self {
+        Self {
+            user: user_info(ruid),
+            pages: 0,
+        }
+    }
+
+    /// Makes the charge `pages`: `ENOMEM` and no change if more cannot be had.
+    pub(crate) fn set(&mut self, pages: u64) -> Result<(), Errno> {
+        use vm::map::Account;
+        if pages > self.pages {
+            if !self.user.reserve(pages - self.pages) {
+                return Err(Errno::ENOMEM);
+            }
+        } else if pages < self.pages {
+            self.user.release(self.pages - pages);
+        }
+        self.pages = pages;
+        Ok(())
+    }
+}
+
+impl Drop for SwapCharge {
+    fn drop(&mut self) {
+        use vm::map::Account;
+        if self.pages > 0 {
+            self.user.release(self.pages);
+        }
     }
 }

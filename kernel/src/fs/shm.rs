@@ -69,6 +69,8 @@ struct State {
     birthtime: Timespec,
     /// Its name while it has one.
     path: Option<Vec<u8>>,
+    /// Swap reserved for its size, to its creator's user.
+    swap: crate::uidinfo::SwapCharge,
 }
 
 /// Limits a transfer to the bytes before the end.
@@ -152,6 +154,7 @@ impl Shm {
                     ctime: now,
                     birthtime: now,
                     path: None,
+                    swap: crate::uidinfo::SwapCharge::new(cred.ruid),
                 },
             ),
         });
@@ -227,6 +230,8 @@ impl Shm {
         // page back there; and a longer one only once the old last page's
         // tail is zeros.
         let end = len.div_ceil(PAGE_SIZE);
+        // Its size is reserved first (`shm_dotruncate_locked`: `swap_reserve_by_cred`).
+        st.swap.set(end)?;
         if len < st.size {
             self.object.set_limit(end);
         }

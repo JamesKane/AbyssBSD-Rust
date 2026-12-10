@@ -355,12 +355,18 @@ impl Entry {
     }
 
     /// Whether the entry's memory is private and may ever be written, so that it may need swap
-    /// (`vm_map_insert` charges by the maximum rights: a read-only anonymous mapping costs as
-    /// much as a writable one).
+    /// (`vm_map_insert` charges anonymous memory by the maximum rights: a read-only anonymous
+    /// mapping costs as much as a writable one; a private mapping of an object only once it is
+    /// writable, at `mmap` or at `mprotect`).
     fn wants_charge(&self) -> bool {
         matches!(self.role, Role::Normal | Role::Stack)
             && self.max_prot.contains(Prot::WRITE)
-            && (self.object.is_none() || self.cow)
+            && if self.object.is_none() {
+                // An inaccessible mapping costs nothing until it is made writable.
+                self.prot != Prot::NONE
+            } else {
+                self.cow && self.prot.contains(Prot::WRITE)
+            }
     }
 
     /// Releases the pages of a removed entry that nothing else can reach.
@@ -780,6 +786,30 @@ impl VmMap {
         }
         self.clip(range.start);
         self.clip(range.end);
+        // Private memory made writable now needs its swap (`vm_map_protect`'s
+        // `swap_reserve`); nothing changes if any of it is refused.
+        let needs = |e: &Entry| {
+            prot.contains(Prot::WRITE)
+                && e.charge.is_none()
+                && matches!(e.role, Role::Normal | Role::Stack)
+                && (e.object.is_none() || e.cow)
+                && e.max_prot.contains(Prot::WRITE)
+        };
+        let total: u64 = self
+            .range_mut(&range)
+            .filter(|e| needs(e))
+            .map(|e| e.pages())
+            .sum();
+        if total > 0
+            && let Some(a) = self.charger.and_then(Charger::current)
+        {
+            if !a.reserve(total) {
+                return Err(MapError::NoReserve);
+            }
+            for e in self.range_mut(&range).filter(|e| needs(e)) {
+                e.charge = Some(Arc::clone(&a));
+            }
+        }
         for e in self.range_mut(&range) {
             match &mut e.role {
                 Role::Guard => {}

@@ -309,3 +309,7 @@ What this says to build, in order:
   `ui_vmsize` per real user; socket buffers charge through `sync::meter::Meter` (the `inet` and `socket` crates
   stay free of the kernel), pipes charge at `pipe()`, and `UMTX_SHM_CREAT` holds a `UmtxCharge` as long as the
   registration lasts. Socket creation can now fail with `ENOBUFS` (`Socket::try_new_in`, `Socket::try_new`).
+- **Charging rule, probed on FreeBSD 15.1 (2026-12-10).** Anonymous memory is charged by its maximum rights unless
+  it is `PROT_NONE`; a private file mapping only once it is writable (`mmap` or `mprotect`, `ENOMEM` if refused);
+  shared file mappings never. A POSIX shared-memory object is charged by its size (`ftruncate`, given back on shrink
+  or close) and a System V segment at `shmget` until `IPC_RMID` and the last detach (`tests/user/swapres.c`).

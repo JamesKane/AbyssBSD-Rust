@@ -221,6 +221,8 @@ struct Segment {
     object: Arc<Object>,
     /// `IPC_RMID` came while attached (`SHMSEG_REMOVED`).
     removed: bool,
+    /// Swap reserved for its size, given back when it goes.
+    _swap: crate::uidinfo::SwapCharge,
 }
 
 struct ShmState {
@@ -302,6 +304,8 @@ pub(crate) fn shmget(key: i64, size: u64, flg: u32, cred: &Ucred, pid: i32) -> R
     if st.committed + pages > SHMALL {
         return Err(Errno::ENOMEM);
     }
+    let mut swap = crate::uidinfo::SwapCharge::new(cred.ruid);
+    swap.set(pages)?;
     let mut ds = ShmidDs {
         shm_perm: new_perm(key, flg, cred),
         shm_segsz: size,
@@ -315,6 +319,7 @@ pub(crate) fn shmget(key: i64, size: u64, flg: u32, cred: &Ucred, pid: i32) -> R
             ds,
             object: Object::anonymous(crate::mm::space::page_ops()),
             removed: false,
+            _swap: swap,
         },
     )?;
     ds.shm_perm.seq = seq_of(id);
