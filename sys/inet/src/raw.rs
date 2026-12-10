@@ -52,6 +52,14 @@ pub(crate) fn input4(vnet: &Arc<Vnet>, m: Packet, ip: &Ip, known: bool) {
                                 && (f == [0; 4] || f == ip.src)
                         }
                 })
+                // A jailed socket takes only what is addressed to its jail (multicast aside).
+                .filter(move |p| {
+                    p.jail.as_ref().is_none_or(|j| {
+                        j.owns_vnet()
+                            || is_multicast4(&ip.dst)
+                            || j.allows(crate::jailnet::Af::Inet, &from_v4(ip.dst))
+                    })
+                })
                 .filter_map(|p| p.socket().map(|s| (s, p.flags)))
         };
         matches(true).chain(matches(false)).collect()
@@ -130,7 +138,7 @@ fn options_ok(opts: &[u8]) -> bool {
 
 impl Socket {
     /// `rip_bind`: to the address in `raw`, this host's or the wildcard.
-    pub(crate) fn raw_bind(&self, raw: &[u8]) -> Result<(), Errno> {
+    pub(crate) fn raw_bind(&self, raw: &[u8], cred: &Cred) -> Result<(), Errno> {
         if raw.get(1).copied() != Some(abi::inet::AF_INET) {
             return Err(Errno::EAFNOSUPPORT);
         }
@@ -138,6 +146,12 @@ impl Socket {
             return Err(Errno::EINVAL);
         }
         let a: [u8; 4] = raw[4..8].try_into().map_err(|_| Errno::EINVAL)?;
+        // `prison_check_ip4`: a jail binds only its own addresses (the wildcard is its own too).
+        if let Some(j) = &cred.jail
+            && a != [0; 4]
+        {
+            j.check(crate::jailnet::Af::Inet, &from_v4(a))?;
+        }
         let mut t = RIPCB.lock();
         let mut p = t.get_mut(self.id).ok_or(Errno::EINVAL)?;
         if a != [0; 4]
@@ -205,7 +219,7 @@ impl Socket {
         &self,
         data: &[u8],
         to: Option<&[u8]>,
-        _cred: &Cred,
+        cred: &Cred,
     ) -> Result<usize, Errno> {
         let Proto::Raw(p) = self.proto else {
             return Err(Errno::EOPNOTSUPP);
@@ -231,6 +245,14 @@ impl Socket {
             let t = RIPCB.lock();
             let pcb = t.get(self.id).ok_or(Errno::EINVAL)?;
             (pcb.flags, v4_of(&pcb.laddr), v4_of(&pcb.faddr))
+        };
+        // A jailed socket's source is its own address (`rip_send`'s `prison_local_ip4`).
+        let laddr = match &cred.jail {
+            Some(j) if laddr == [0; 4] => match j.primary(crate::jailnet::Af::Inet)? {
+                Some(p) => v4_of(&p),
+                None => laddr,
+            },
+            _ => laddr,
         };
         let dst = match (connected, to) {
             (true, Some(_)) => return Err(Errno::EISCONN),

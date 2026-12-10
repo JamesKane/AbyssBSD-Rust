@@ -193,6 +193,67 @@ inside(int jid, int addressed)
 	return (bad);
 }
 
+/* A jail with only ::1: IPv6 sockets, no IPv4, the wildcard bound as ::1. */
+static int
+inside6(int jid)
+{
+	struct sockaddr_in6 sin, got;
+	socklen_t len;
+	int s, on = 1, bad = 0;
+
+	if (jail_attach(jid) != 0) {
+		printf("jailnet: attach: %s\n", strerror(errno));
+		return (1);
+	}
+	if (socket(AF_INET, SOCK_DGRAM, 0) != -1 || errno != EPROTONOSUPPORT) {
+		printf("jailnet: inet socket in an inet6 jail: %s\n", strerror(errno));
+		bad = 1;
+	}
+	s = socket(AF_INET6, SOCK_STREAM, 0);
+	if (s < 0) {
+		printf("jailnet: inet6 socket: %s\n", strerror(errno));
+		return (1);
+	}
+	setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof(on));
+	memset(&sin, 0, sizeof(sin));
+	sin.sin6_len = sizeof(sin);
+	sin.sin6_family = AF_INET6;
+	inet_pton(AF_INET6, "fd00::2", &sin.sin6_addr);
+	if (bind(s, (struct sockaddr *)&sin, sizeof(sin)) != -1 || errno != EADDRNOTAVAIL) {
+		printf("jailnet: bind outside: %s\n", strerror(errno));
+		bad = 1;
+	}
+	sin.sin6_addr = in6addr_any;
+	if (bind(s, (struct sockaddr *)&sin, sizeof(sin)) != 0) {
+		printf("jailnet: bind any: %s\n", strerror(errno));
+		return (1);
+	}
+	len = sizeof(got);
+	getsockname(s, (struct sockaddr *)&got, &len);
+	if (memcmp(&got.sin6_addr, &in6addr_loopback, sizeof(in6addr_loopback)) != 0) {
+		printf("jailnet: wildcard bind did not become ::1\n");
+		bad = 1;
+	}
+	return (bad);
+}
+
+static void
+child6(int jid)
+{
+	int status;
+	pid_t p;
+
+	fflush(stdout);
+	p = fork();
+	if (p == 0) {
+		status = inside6(jid);
+		fflush(stdout);
+		_exit(status);
+	}
+	CHECK(waitpid(p, &status, 0) == p && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "inside the inet6 jail: status %#x", status);
+}
+
 static void
 child(int jid, int addressed)
 {
@@ -324,6 +385,17 @@ main(void)
 	if (jid > 0) {
 		child(jid, 0);
 		jail_remove(jid);
+	}
+	{
+		struct in6_addr l6 = in6addr_loopback;
+
+		jid = set(JAIL_CREATE, err, sizeof(err), 4, "name", "jn14", sizeof("jn14"),
+		    "persist", NULL, 0, "ip6.addr", &l6, sizeof(l6), "path", "/", 2);
+		CHECK(jid > 0, "an inet6 jail: %s: %s", strerror(errno), err);
+		if (jid > 0) {
+			child6(jid);
+			jail_remove(jid);
+		}
 	}
 	if (failed)
 		return (1);

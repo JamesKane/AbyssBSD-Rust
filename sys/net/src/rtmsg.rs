@@ -159,9 +159,16 @@ pub(crate) fn set_addrs(rec: &mut [u8], bits: i32) {
 }
 
 /// `sysctl_iflist`: each interface (`ifindex` 0 for all) and its
-/// addresses of family `af` (0 for all), long (`NET_RT_IFLISTL`) or short.
+/// addresses of family `af` (0 for all) that `visible` lets through (`prison_if`), long
+/// (`NET_RT_IFLISTL`) or short.
 #[must_use]
-pub fn iflist(n: &Net, af: u8, ifindex: i32, long: bool) -> Vec<u8> {
+pub fn iflist(
+    n: &Net,
+    af: u8,
+    ifindex: i32,
+    long: bool,
+    visible: &dyn Fn(&crate::ifnet::Ifaddr) -> bool,
+) -> Vec<u8> {
     let mut out = Vec::new();
     for ifp in &n.ifaces {
         if ifindex != 0 && i32::from(ifp.index) != ifindex {
@@ -203,7 +210,7 @@ pub fn iflist(n: &Net, af: u8, ifindex: i32, long: bool) -> Vec<u8> {
                 Family::Inet => AF_INET,
                 Family::Inet6 => AF_INET6,
             };
-            if af != 0 && af != fam {
+            if (af != 0 && af != fam) || !visible(a) {
                 continue;
             }
             out.extend(ifa_record(ifp, a, long));

@@ -648,7 +648,7 @@ fn req_addr6(arg: &[u8], at: usize) -> Option<In6> {
 
 /// `prison_if`: whether a jail sees the address (all of them out of any jail, only its own
 /// within one).
-fn visible(jail: &Option<alloc::sync::Arc<inet::jailnet::JailNet>>, a: &Ifaddr) -> bool {
+pub(super) fn visible(jail: &Option<alloc::sync::Arc<inet::jailnet::JailNet>>, a: &Ifaddr) -> bool {
     use inet::jailnet::Af;
     jail.as_ref().is_none_or(|j| {
         j.allows(

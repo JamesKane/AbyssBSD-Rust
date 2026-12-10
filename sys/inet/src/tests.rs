@@ -870,7 +870,7 @@ fn netlink_links_addresses_and_routes() {
 fn iflist_records() {
     let _g = setup();
     let n = net().lock();
-    let b = crate::rtmsg::iflist(&n, 0, 0, true);
+    let b = crate::rtmsg::iflist(&n, 0, 0, true, &|_| true);
     drop(n);
     // Each record: its length (aligned), version 5, a type.
     let mut at = 0;

@@ -1714,7 +1714,14 @@ fn rtsock(r: &[i32], out: &mut Vec<u8>) -> Result<(), ReadError> {
             out.extend(inet::rtmsg::dump(&n, af, fib, flags));
         }
         net_rt::IFLIST | net_rt::IFLISTL => {
-            out.extend(inet::rtmsg::iflist(&n, af, arg, op == net_rt::IFLISTL));
+            let jail = crate::fs::inet::cred().jail;
+            out.extend(inet::rtmsg::iflist(
+                &n,
+                af,
+                arg,
+                op == net_rt::IFLISTL,
+                &|a| super::ioctl::visible(&jail, a),
+            ));
         }
         net_rt::NHOP => out.extend(inet::rtmsg::nhops(&n, af, fib)),
         net_rt::IFMALIST => {
