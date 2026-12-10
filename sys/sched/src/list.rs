@@ -63,7 +63,15 @@ impl ThreadList {
         // one-list rule, not on any list; the caller holds our lock.
         unsafe {
             let link = &mut *(*p).link.get();
-            assert!(!link.linked, "thread already on a list");
+            if link.linked {
+                let state = (*p).inner.try_lock().map(|i| i.state);
+                panic!(
+                    "thread {} already on a list (state {state:?}, on_cpu {}, this list holds {})",
+                    (*p).name(),
+                    (*p).on_cpu.load(core::sync::atomic::Ordering::Relaxed),
+                    self.len
+                );
+            }
             link.linked = true;
             link.next = ptr::null();
             link.prev = self.tail;

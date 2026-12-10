@@ -192,7 +192,7 @@ sys/pci/src/tests.rs	6428d5da11d65b21	3	46646038+	review agents (Claude Fable 5.
 sys/sched/src/context.rs	0916327e18390cf1	2	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/sched/src/fpu.rs	3be6a59fc34da5f2	13	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/sched/src/lib.rs	cc42c3e83e634df8	34	c5144a5c	self-review by Claude Sonnet 5.5 after Fable 5.2 independent review of 76269554
-sys/sched/src/list.rs	2b1653b73f07e623	8	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
+sys/sched/src/list.rs	633cf4297a5eba41	8	f8ee08dc	self-review by Claude Sonnet 5.5 (solo, not independent)
 sys/sched/src/lock/contention.rs	7d4a01ec0edc320c	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/sched/src/lock/mod.rs	3999bbf2af21b00f	1	46646038+	review agents (Claude Fable 5.2), two rounds; fixes read by the lead
 sys/sched/src/lock/mutex.rs	d7eb375ad01dfee5	9	d2842718+	third review agent (Claude Fable 5.2); the fixes for its findings by the lead, tested, unreviewed

@@ -666,6 +666,7 @@ FILES: 15 reviewed of 15 with unsafe
   owner lock; the list owns one strong reference per thread (`Arc::into_raw`/`from_raw` paired in
   `push_back`/`unlink`).
 - Findings: none
+- Self-review, 2026-12-10 (Claude Sonnet 5.5, solo): `push_back`'s "already on a list" assertion became a panic that names the thread and reports its state (`try_lock`, so it cannot deadlock), `on_cpu` and the list length; no other change to the list code.
 
 ### sys/sched/src/lock/contention.rs
 - Sites: 1
