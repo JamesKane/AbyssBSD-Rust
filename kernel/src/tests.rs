@@ -634,6 +634,33 @@ ktest! {
 }
 
 ktest! {
+    fn nice_moves_a_time_sharing_thread_in_the_priority_range() {
+        let stop = alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let s2 = alloc::sync::Arc::clone(&stop);
+        let t = sched::spawn("nice", sched::Priority::TIMESHARE, move |s| {
+            while !s2.load(Ordering::Acquire) {
+                crate::time::sleep_ns(s, 1_000_000);
+            }
+        })
+        .unwrap();
+        sched::set_thread_nice(&t, 0);
+        let mid = sched::user_priority(&t);
+        sched::set_thread_nice(&t, -20);
+        let low = sched::user_priority(&t);
+        sched::set_thread_nice(&t, 20);
+        let high = sched::user_priority(&t);
+        assert!(low.beats(mid) && mid.beats(high), "{low:?} {mid:?} {high:?}");
+        // A real-time thread has no time-sharing state and ignores it.
+        let rt = sched::Priority::new(sched::Priority::TIMESHARE.get() - 40);
+        sched::set_thread_priority(&t, rt);
+        sched::set_thread_nice(&t, 20);
+        assert_eq!(sched::user_priority(&t), rt);
+        stop.store(true, Ordering::Release);
+        t.join(&cx());
+    }
+}
+
+ktest! {
     fn exited_threads_are_reaped() {
         let kva = crate::mm::kstack::kva_allocated();
         let t = sched::spawn("short", sched::Priority::KERNEL, |_| {}).unwrap();

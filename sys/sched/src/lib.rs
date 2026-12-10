@@ -1085,6 +1085,26 @@ pub fn set_thread_priority(t: &Thread, p: Priority) {
     }
 }
 
+/// Sets the nice value (-20 to 20) of `t`'s process as the time-sharing scheduler weighs it
+/// (`sched_nice`): a time-sharing thread's priority moves with it from now on, and at once if it
+/// waits on a run queue or runs. Threads in the real-time and idle classes ignore it.
+pub fn set_thread_nice(t: &Thread, nice: i32) {
+    let mut inner = t.inner.lock();
+    let Some(mut u) = inner.ts else {
+        return;
+    };
+    u.set_process_nice(nice);
+    let f = platform().frequency();
+    let base = u.priority(platform().now(), f * ts::WAIT_STEP_MS / 1000);
+    inner.ts = Some(u);
+    let lent = inner.priority.beats(inner.floor());
+    inner.base = base;
+    let floor = inner.floor();
+    if !lent || floor.beats(inner.priority) {
+        set_priority_locked(t, &mut inner, floor);
+    }
+}
+
 /// Lends `t` priority `p` while it holds user mutexes better threads
 /// wait for, or ends the lending (`None`): FreeBSD's
 /// `sched_lend_user_prio`. A better priority a kernel mutex's waiter lent

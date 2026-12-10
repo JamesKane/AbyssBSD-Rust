@@ -679,6 +679,14 @@ pub(super) fn setpriority(which: u64, who: u64, prio: u64) -> SysResult {
             continue;
         }
         p.nice.store(n, core::sync::atomic::Ordering::Relaxed);
+        // The scheduler weighs it: each thread that has started (a later one reads it as it
+        // starts).
+        p.each_thread(|t| {
+            if let Some(s) = t.sched() {
+                sched::set_thread_nice(&s, n);
+            }
+            true
+        });
     }
     r
 }

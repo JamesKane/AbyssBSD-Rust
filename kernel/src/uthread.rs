@@ -459,6 +459,8 @@ impl UserThread {
         *self.rtprio.lock() = r;
         if let Some(t) = self.sched() {
             sched::set_thread_priority(&t, priority(r));
+            // A thread that has just become time-sharing has lost the process's nice value.
+            sched::set_thread_nice(&t, self.process().nice.load(Ordering::Relaxed));
         }
     }
 

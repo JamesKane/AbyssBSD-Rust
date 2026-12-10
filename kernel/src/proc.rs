@@ -3211,6 +3211,12 @@ fn enter(s: &Sleepable, arg: usize) -> ! {
     // Signals posted from here on interrupt the thread; ones posted before,
     // and a stop or single-threading under way, are looked at below.
     thread.set_sched(Some(sched::current_thread()));
+    // Its process's nice value (read after `set_sched`, so a `setpriority` that missed the thread
+    // before it had a scheduler thread has stored its value already).
+    sched::set_thread_nice(
+        &sched::current_thread(),
+        thread.process().nice.load(Ordering::Relaxed),
+    );
     // SAFETY: a `UserThread`, the one type the kernel's readers of
     // `sched::owner_at` cast to (this is the only call with a value); no
     // borrow of an older value is live, the thread having had none.
