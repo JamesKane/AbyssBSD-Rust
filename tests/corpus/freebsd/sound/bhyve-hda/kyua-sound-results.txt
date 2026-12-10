@@ -1,0 +1,37 @@
+mmap:mmap_buffer_lifetime  ->  passed  [0.007s]
+mmap:mmap_offset_overflow  ->  passed  [0.008s]
+pcm_read_write:pcm_format_bits  ->  passed  [0.005s]
+pcm_read_write:pcm_read  ->  passed  [0.003s]
+pcm_read_write:pcm_write  ->  passed  [0.003s]
+polling:poll_kqueue  ->  passed  [0.066s]
+polling:poll_poll  ->  passed  [0.127s]
+polling:poll_select  ->  passed  [0.125s]
+sndstat:sndstat_nv  ->  passed  [0.008s]
+sndstat:sndstat_udev  ->  passed  [0.008s]
+
+Results file id is usr_tests_sys_sound.20261210-234739-294563
+Results saved to /.kyua/store/results.usr_tests_sys_sound.20261210-234739-294563.db
+
+10/10 passed (0 broken, 0 failed, 0 skipped)
+===> Execution context
+Current directory: /usr/tests/sys/sound
+Environment variables:
+    BLOCKSIZE=K
+    DEBUGGING=
+    DEBUG_DO=:
+    DEBUG_SH=
+    DEBUG_SKIP=
+    HOME=/
+    LANG=C.UTF-8
+    MM_CHARSET=UTF-8
+    OLDPWD=/
+    PATH=/sbin:/bin:/usr/sbin:/usr/bin
+    PWD=/usr/tests/sys/sound
+    RC_PID=15
+    _TTY=/dev/console
+===> Summary
+Results read from /.kyua/store/results.usr_tests_sys_sound.20261210-234739-294563.db
+Test cases: 10 total, 0 skipped, 0 expected failures, 0 broken, 0 failed
+Start time: 2026-12-10T23:47:39.309226Z
+End time:   2026-12-10T23:47:39.708782Z
+Total time: 0.360s

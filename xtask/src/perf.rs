@@ -1264,6 +1264,21 @@ const SOUND_RECORDINGS: &[(&str, &str)] = &[
         "kldload snd_dummy 2>/dev/null; sleep 2; dmesg -c >/dev/null; /mnt/soundreq /dev/dsp.dummy $(ls /dev/mixer[0-9]* | tail -1) > /tmp/req.txt 2>&1; cat /tmp/req.txt; echo '## kernel messages'; dmesg",
         "soundreq-dummy.txt",
     ),
+    // Requests that need data moving (tests/corpus/freebsd/sound/soundflow.c): the sndstat nvlist,
+    // sync groups, triggers and readiness, mmap, capture. Then a device unloaded under a channel,
+    // with devd's events; then FreeBSD's own tests.
+    (
+        "kldload snd_dummy 2>/dev/null; sleep 2; /mnt/soundflow 2>&1",
+        "soundflow.txt",
+    ),
+    (
+        "service devd onestop >/dev/null 2>&1; kldload snd_dummy 2>/dev/null; sleep 2; cat /dev/devctl > /tmp/devctl & cat=$!; /mnt/soundflow unplug 2>&1; sleep 1; kill $cat; echo '--- devctl'; cat /tmp/devctl; echo '--- dmesg'; dmesg | tail -8",
+        "soundflow-unplug.txt",
+    ),
+    (
+        "kldload snd_dummy 2>/dev/null; sleep 2; cd /usr/tests/sys/sound && kyua test 2>&1; kyua report --verbose 2>&1 | head -120",
+        "kyua-sound-results.txt",
+    ),
     // Last: it sets sysctls (`verbose`, `default_unit`), which every command after it would see.
     (
         "kldload snd_dummy; sysctl hw.snd; echo ---; sysctl dev.pcm; echo ---; sysctl -d dev.pcm.0; echo ---; sysctl hw.snd.default_unit=0; sysctl hw.snd.default_unit=99; echo \"status $?\"; sysctl hw.snd.vchans_enable; sysctl hw.snd.verbose=2; dmesg | tail -20",
@@ -1396,7 +1411,19 @@ fn record_sound(out: &Path) -> Result<()> {
             .arg(&req)
             .arg(util::root().join("tests/corpus/freebsd/sound/soundreq.c")),
     )?;
-    let script = script_disk_with(&work, SOUND_RECORDINGS, &[(req, "soundreq")])?;
+    let flow = work.join("soundflow");
+    util::run(
+        Command::new("cc")
+            .args(["-O1", "-Wall", "-o"])
+            .arg(&flow)
+            .arg(util::root().join("tests/corpus/freebsd/sound/soundflow.c"))
+            .arg("-lnv"),
+    )?;
+    let script = script_disk_with(
+        &work,
+        SOUND_RECORDINGS,
+        &[(req, "soundreq"), (flow, "soundflow")],
+    )?;
     let qemu = |devices: Vec<String>| Vm {
         smp: 2,
         mem: "2G".into(),

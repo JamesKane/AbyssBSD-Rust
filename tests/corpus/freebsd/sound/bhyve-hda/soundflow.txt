@@ -1,0 +1,162 @@
+
+## sndstat nvlist requests
+SNDSTIOC_REFRESH_DEVS rc=0 errno=0 ()
+SNDSTIOC_GET_DEVS size query: rc=0 errno=0 () nbytes>0=1
+SNDSTIOC_GET_DEVS fetch: rc=0 errno=0 ()
+unpacked=1
+--- nvlist
+dsps (NVLIST ARRAY): 1
+    from_user (BOOL): FALSE
+    nameunit (STRING): [pcm0]
+    devnode (STRING): [dsp0]
+    desc (STRING): [Dummy Audio Device]
+    pchan (NUMBER): 1 (1) (0x1)
+    rchan (NUMBER): 1 (1) (0x1)
+    pminrate (NUMBER): 1 (1) (0x1)
+    pmaxrate (NUMBER): 2016000 (2016000) (0x1ec300)
+    pfmts (NUMBER): 69648 (69648) (0x11010)
+    info_play (NVLIST):
+        min_rate (NUMBER): 1 (1) (0x1)
+        max_rate (NUMBER): 2016000 (2016000) (0x1ec300)
+        formats (NUMBER): 69648 (69648) (0x11010)
+        min_chn (NUMBER): 2 (2) (0x2)
+        max_chn (NUMBER): 2 (2) (0x2)
+    rminrate (NUMBER): 1 (1) (0x1)
+    rmaxrate (NUMBER): 2016000 (2016000) (0x1ec300)
+    rfmts (NUMBER): 69648 (69648) (0x11010)
+    info_rec (NVLIST):
+        min_rate (NUMBER): 1 (1) (0x1)
+        max_rate (NUMBER): 2016000 (2016000) (0x1ec300)
+        formats (NUMBER): 69648 (69648) (0x11010)
+        min_chn (NUMBER): 2 (2) (0x2)
+        max_chn (NUMBER): 2 (2) (0x2)
+    provider_info (NVLIST):
+        unit (NUMBER): 0 (0) (0x0)
+        status (STRING): [on nexus0]
+        bitperfect (BOOL): FALSE
+        pvchan (BOOL): TRUE
+        pvchanrate (NUMBER): 48000 (48000) (0xbb80)
+        pvchanformat (NUMBER): 2097168 (2097168) (0x200010)
+        rvchan (BOOL): TRUE
+        rvchanrate (NUMBER): 48000 (48000) (0xbb80)
+        rvchanformat (NUMBER): 2097168 (2097168) (0x200010)
+        channel_info (NVLIST ARRAY): 2
+            name (STRING): [dsp0.play.0]
+            parentchan (STRING): []
+            unit (NUMBER): 0 (0) (0x0)
+            caps (NUMBER): 143872 (143872) (0x23200)
+            latency (NUMBER): 2 (2) (0x2)
+            rate (NUMBER): 48000 (48000) (0xbb80)
+            format (NUMBER): 2097168 (2097168) (0x200010)
+            pid (NUMBER): 18446744073709551615 (-1) (0xffffffffffffffff)
+            comm (STRING): [<UNUSED>]
+            interrupts (NUMBER): 0 (0) (0x0)
+            feedcount (NUMBER): 0 (0) (0x0)
+            xruns (NUMBER): 0 (0) (0x0)
+            left_volume (NUMBER): 45 (45) (0x2d)
+            right_volume (NUMBER): 45 (45) (0x2d)
+            hwbuf_format (NUMBER): 2097168 (2097168) (0x200010)
+            hwbuf_rate (NUMBER): 48000 (48000) (0xbb80)
+            hwbuf_size (NUMBER): 2048 (2048) (0x800)
+            hwbuf_blksz (NUMBER): 1024 (1024) (0x400)
+            hwbuf_blkcnt (NUMBER): 2 (2) (0x2)
+            hwbuf_free (NUMBER): 2048 (2048) (0x800)
+            hwbuf_ready (NUMBER): 0 (0) (0x0)
+            swbuf_format (NUMBER): 2097168 (2097168) (0x200010)
+            swbuf_rate (NUMBER): 48000 (48000) (0xbb80)
+            swbuf_size (NUMBER): 8192 (8192) (0x2000)
+            swbuf_blksz (NUMBER): 1024 (1024) (0x400)
+            swbuf_blkcnt (NUMBER): 8 (8) (0x8)
+            swbuf_free (NUMBER): 8192 (8192) (0x2000)
+            swbuf_ready (NUMBER): 0 (0) (0x0)
+            feederchain (STRING): [[vchans -> feeder_root(s16le:2.0) -> feeder_volume(s16le:2.0) -> hardware]]
+            ,
+            name (STRING): [dsp0.record.0]
+            parentchan (STRING): []
+            unit (NUMBER): 1 (1) (0x1)
+            caps (NUMBER): 78336 (78336) (0x13200)
+            latency (NUMBER): 2 (2) (0x2)
+            rate (NUMBER): 48000 (48000) (0xbb80)
+            format (NUMBER): 2097168 (2097168) (0x200010)
+            pid (NUMBER): 18446744073709551615 (-1) (0xffffffffffffffff)
+            comm (STRING): [<UNUSED>]
+            interrupts (NUMBER): 0 (0) (0x0)
+            feedcount (NUMBER): 0 (0) (0x0)
+            xruns (NUMBER): 0 (0) (0x0)
+            left_volume (NUMBER): 45 (45) (0x2d)
+            right_volume (NUMBER): 45 (45) (0x2d)
+            hwbuf_format (NUMBER): 2097168 (2097168) (0x200010)
+            hwbuf_rate (NUMBER): 48000 (48000) (0xbb80)
+            hwbuf_size (NUMBER): 2048 (2048) (0x800)
+            hwbuf_blksz (NUMBER): 1024 (1024) (0x400)
+            hwbuf_blkcnt (NUMBER): 2 (2) (0x2)
+            hwbuf_free (NUMBER): 2048 (2048) (0x800)
+            hwbuf_ready (NUMBER): 0 (0) (0x0)
+            swbuf_format (NUMBER): 2097168 (2097168) (0x200010)
+            swbuf_rate (NUMBER): 48000 (48000) (0xbb80)
+            swbuf_size (NUMBER): 32768 (32768) (0x8000)
+            swbuf_blksz (NUMBER): 256 (256) (0x100)
+            swbuf_blkcnt (NUMBER): 128 (128) (0x80)
+            swbuf_free (NUMBER): 32768 (32768) (0x8000)
+            swbuf_ready (NUMBER): 0 (0) (0x0)
+            feederchain (STRING): [[hardware -> feeder_root(s16le:2.0) -> feeder_volume(s16le:2.0) -> vchans]]
+            ,
+    provider (STRING): [sound(4)]
+    ,
+--- end
+SNDSTIOC_GET_DEVS with 4 bytes: rc=0 errno=0 ()
+SNDSTIOC_GET_DEVS with no argument: rc=-1 errno=14 (Bad address)
+SNDSTIOC_ADD_USER_DEVS (one made-up device): rc=-1 errno=1 (Operation not permitted)
+Installed devices:
+pcm0: <Dummy Audio Device> (play/rec) default
+No devices installed from userspace.
+SNDSTIOC_FLUSH_USER_DEVS: rc=-1 errno=1 (Operation not permitted)
+Installed devices:
+pcm0: <Dummy Audio Device> (play/rec) default
+No devices installed from userspace.
+SNDSTIOC_ADD_USER_DEVS with a short buffer: rc=-1 errno=1 (Operation not permitted)
+
+## synchronization groups
+SNDCTL_DSP_SYNCGROUP new group: rc=0 errno=0 () id>0=1
+SNDCTL_DSP_SYNCGROUP join: rc=0 errno=0 ()
+trigger before start: 0
+SNDCTL_DSP_SYNCSTART: rc=0 errno=0 ()
+trigger a after start: 0x2
+trigger b after start: 0x2
+SNDCTL_DSP_SYNCGROUP join a group that does not exist: rc=-1 errno=22 (Invalid argument)
+SNDCTL_DSP_SYNCSTART of a group that does not exist: rc=-1 errno=22 (Invalid argument)
+
+## triggers and readiness with data flowing
+trigger after SETTRIGGER 0: 0
+write 8192 with the trigger off: n=8192
+trigger after the write: 0
+free space fell by the write (8192 -> 0): 1
+free space grew while it played: 0
+GETOPTR rc=0 errno=0 () bytes>0=1 blocks>=0=1
+poll POLLOUT, mostly empty: rc=0 writable=0
+nonblocking write filled the channel after >0 bytes=0: errno=35 (Resource temporarily unavailable)
+poll POLLOUT, full: rc=0 writable=0
+poll POLLOUT, 3 s: rc=1 writable=1
+SNDCTL_DSP_SYNC drains: rc=0 errno=0 ()
+free space after SYNC equals the whole buffer: 1
+SNDCTL_DSP_HALT after a write: rc=0 errno=0 ()
+free space after HALT equals the whole buffer: 1
+trigger after HALT: 0
+SETTRIGGER input: rc=0 errno=0 ()
+input bytes ready after 200 ms: 1
+read 4096 from a running capture: n=4096
+GETIPTR rc=0 errno=0 () bytes>0=1
+poll POLLIN: rc=1 readable=1
+
+## mmap of a channel buffer
+mmap O_WRONLY, PROT_WRITE, 64 KiB                 failed errno=22 (Invalid argument)
+mmap O_WRONLY, PROT_READ, 64 KiB                  failed errno=13 (Permission denied)
+mmap O_WRONLY, PROT_READ|PROT_WRITE, 64 KiB       failed errno=13 (Permission denied)
+mmap O_RDWR, PROT_READ|PROT_WRITE, 64 KiB         failed errno=22 (Invalid argument)
+mmap O_RDONLY, PROT_READ, 64 KiB                  failed errno=22 (Invalid argument)
+mmap O_WRONLY, PROT_WRITE, 1 byte                 ok
+mmap O_WRONLY, PROT_WRITE, 16 MiB                 failed errno=22 (Invalid argument)
+mmap O_WRONLY, PROT_WRITE, offset 4096            ok
+mmap O_WRONLY, PROT_WRITE, offset -4096           failed errno=22 (Invalid argument)
+
+soundflow: done

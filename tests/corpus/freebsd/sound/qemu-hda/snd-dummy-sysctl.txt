@@ -91,3 +91,5 @@ hw.snd.vchans_enable: 1
 hw.snd.verbose: 0 -> 2
 pcm1: feeder_build_rate(): can't set source rate
 pcm1: feeder_chain(): unsupported formats: in=0x40200000, out=0x00200010
+pcm1: detached
+pcm1: <Dummy Audio Device>
