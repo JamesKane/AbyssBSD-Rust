@@ -260,7 +260,24 @@ fn info(node: Node, req: u32, arg: &mut [u8]) -> Option<Result<(), Errno>> {
             }
         }
         sc::SNDCTL_MIXERINFO => Err(Errno::EINVAL),
-        sc::SNDCTL_CARDINFO => Err(Errno::ENXIO),
+        sc::SNDCTL_CARDINFO => {
+            let card = geti(arg, offset_of!(sc::OssCardInfo, card));
+            match u32::try_from(card).ok().and_then(registry::unit) {
+                Some(p) => {
+                    let c = p.config();
+                    puts(
+                        arg,
+                        offset_of!(sc::OssCardInfo, shortname),
+                        16,
+                        &p.nameunit(),
+                    );
+                    puts(arg, offset_of!(sc::OssCardInfo, longname), 128, &c.desc);
+                    puts(arg, offset_of!(sc::OssCardInfo, hw_info), 400, &c.status);
+                    Ok(())
+                }
+                None => Err(Errno::ENXIO),
+            }
+        }
         _ => return None,
     })
 }
