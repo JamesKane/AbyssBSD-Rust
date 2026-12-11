@@ -176,6 +176,7 @@ pub(crate) const DYNAMIC_TESTS: &str = "usr/tests/abyss-dynamic";
 /// (`atf_verdict` holds their results to FreeBSD's).
 /// A directory or a single program.
 pub(crate) const FREEBSD_TESTS: &[&str] = &[
+    "usr/tests/sys/sound",
     "usr/tests/lib/libthr",
     "usr/tests/lib/libc/gen",
     "usr/tests/lib/libc/sys/msgctl_test",
