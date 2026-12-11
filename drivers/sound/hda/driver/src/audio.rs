@@ -460,9 +460,7 @@ fn service(
     inn: &mut Option<InState>,
     scratch: &mut Scratch,
 ) {
-    let chans = d.pcm.channels();
-    let want_in = chans.iter().any(|c| c.open_for().0);
-    let want_out = chans.iter().any(|c| c.open_for().1);
+    let (want_in, want_out) = d.pcm.wants();
     let link = d.link();
     let cad = link.cad;
     let Some(format) = frame_format() else { return };

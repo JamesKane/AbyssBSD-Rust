@@ -32,6 +32,7 @@ extern crate std;
 pub mod dsp;
 pub mod ioctl;
 pub mod mixer;
+pub mod native;
 pub mod pcm;
 pub mod registry;
 pub mod ring;

@@ -302,3 +302,283 @@ fn levels_start_where_the_driver_says_and_changes_reach_it() {
     assert_eq!(m(sc::SOUND_MIXER_WRITE_MUTE, 0x10), Ok(0x10));
     assert_eq!(seen.1.load(Ordering::Relaxed), 0x10);
 }
+
+// ---------------------------------------------------------------------------------------------
+// The native face's streams
+
+mod native {
+    use super::*;
+    use crate::native::{self, Kind, Spec, Target, page};
+    use crate::registry;
+    use crate::ring::VecMemory;
+
+    /// The registry is the process's: one test at a time uses it.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn one() -> std::sync::MutexGuard<'static, ()> {
+        ONE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn dev(unit: u32) -> Arc<Pcm> {
+        let mut c = device();
+        // `device()` is unit 0: remake it with the unit asked.
+        drop(core::mem::replace(&mut c, device()));
+        let p = Pcm::new(PcmConfig {
+            unit,
+            ..config_of(&c)
+        });
+        // The device's `pcm` level at 100 percent is unity gain: the tests' arithmetic is exact.
+        p.set_levels(&[(4, 100, 100)]);
+        p
+    }
+
+    fn config_of(p: &Arc<Pcm>) -> PcmConfig {
+        let c = p.config();
+        PcmConfig {
+            unit: c.unit,
+            desc: c.desc.clone(),
+            status: c.status.clone(),
+            hw: c.hw,
+            mixer: c.mixer,
+            mix_format: c.mix_format,
+            mix_rate: c.mix_rate,
+            alias: None,
+            attach_info: String::new(),
+            hw_buffer: c.hw_buffer,
+        }
+    }
+
+    fn spec(kind: Kind, target: Target) -> Spec {
+        Spec {
+            kind,
+            target,
+            format: Format::new(SampleFormat::S16Le, 2),
+            rate: 48000,
+            ring_frames: 1024,
+            period_frames: 256,
+        }
+    }
+
+    fn make(kind: Kind, target: Target) -> (Arc<native::Stream>, Arc<Count>) {
+        let sp = spec(kind, target);
+        let w = Arc::new(Count(AtomicU32::new(0)));
+        let s = native::create(sp, VecMemory::new(sp.block_bytes()), w.clone(), 0).unwrap();
+        (s, w)
+    }
+
+    fn word(s: &native::Stream, at: usize) -> u64 {
+        let mut b = [0u8; 8];
+        s.memory().read_at(at, &mut b);
+        u64::from_le_bytes(b)
+    }
+
+    /// Writes `n` frames whose left sample is `first + i` and right is its negative, as a program
+    /// does: into the ring, then its position.
+    fn write_frames(s: &native::Stream, at: u64, first: i16, n: usize) {
+        for i in 0..n {
+            let l = first.wrapping_add(i as i16);
+            let mut f = [0u8; 4];
+            f[..2].copy_from_slice(&l.to_le_bytes());
+            f[2..].copy_from_slice(&(-l).to_le_bytes());
+            let slot = ((at + i as u64) % 1024) as usize;
+            s.memory().write_at(native::RING_OFFSET + slot * 4, &f);
+        }
+        s.memory()
+            .write_at(native::CLIENT_PAGE, &(at + n as u64).to_le_bytes());
+    }
+
+    fn cycle(p: &Arc<Pcm>, frames: usize) -> alloc::vec::Vec<i32> {
+        let mut out = alloc::vec![0i32; frames * 2];
+        assert_eq!(p.cycle(frames, &mut out, None), frames);
+        out
+    }
+
+    #[test]
+    fn a_stream_plays_what_the_program_wrote_and_publishes_its_position() {
+        let _g = one();
+        let p = dev(70);
+        registry::insert(&p);
+        let (s, woke) = make(Kind::Play, Target::Unit(70));
+        write_frames(&s, 0, 100, 300);
+        s.start();
+        let out = cycle(&p, 256);
+        assert_eq!((out[0], out[1]), (100 << 16, -100 << 16));
+        assert_eq!((out[2 * 255], out[2 * 255 + 1]), (355 << 16, -355 << 16));
+        assert_eq!(word(&s, page::POSITION), 256);
+        assert_eq!(word(&s, page::DEVICE_FRAMES), 256);
+        assert_eq!(word(&s, page::UNIT), 70);
+        assert_eq!(
+            word(&s, page::SEQ) & 1,
+            0,
+            "the sequence count is even between writes"
+        );
+        assert!(woke.0.load(Ordering::Relaxed) >= 1, "one wake a cycle");
+        // 44 frames are left: the next cycle plays them, then silence, and counts the underrun.
+        let out = cycle(&p, 256);
+        assert_eq!(out[2 * 43], 399 << 16);
+        assert_eq!(out[2 * 44], 0);
+        assert_eq!(s.counts().0, 1);
+        assert_eq!(word(&s, page::UNDERRUNS), 1);
+        s.close();
+        registry::take(&p);
+    }
+
+    #[test]
+    fn a_lying_position_is_clamped() {
+        let _g = one();
+        let p = dev(71);
+        registry::insert(&p);
+        let (s, _) = make(Kind::Play, Target::Unit(71));
+        write_frames(&s, 0, 1, 16);
+        // The program says it has written a million frames more than the ring holds.
+        s.memory()
+            .write_at(native::CLIENT_PAGE, &5_000_000u64.to_le_bytes());
+        s.start();
+        let _ = cycle(&p, 64);
+        assert_eq!(s.counts().1, 1, "an overrun, not a read past the ring");
+        assert_eq!(word(&s, page::POSITION), 5_000_000 - 1024 + 64);
+        s.close();
+        registry::take(&p);
+    }
+
+    #[test]
+    fn the_gain_is_the_streams_and_another_party_can_set_it() {
+        let _g = one();
+        let p = dev(72);
+        registry::insert(&p);
+        let (s, _) = make(Kind::Play, Target::Unit(72));
+        write_frames(&s, 0, 1000, 512);
+        s.start();
+        let full = cycle(&p, 8)[0];
+        // The mixer's `pcm` level is part of the product: remember what 100 percent gives.
+        native::find(s.id()).unwrap().set_gain(50, 25, false);
+        let out = cycle(&p, 8);
+        assert!(
+            out[0] < full && out[1].abs() < out[0],
+            "left half, right a quarter"
+        );
+        native::find(s.id()).unwrap().set_gain(100, 100, true);
+        assert_eq!(cycle(&p, 8)[0], 0);
+        assert_eq!(word(&s, page::GAIN), 0);
+        s.close();
+        registry::take(&p);
+    }
+
+    #[test]
+    fn a_move_continues_from_the_next_sample() {
+        let _g = one();
+        let (a, b) = (dev(73), dev(74));
+        registry::insert(&a);
+        registry::insert(&b);
+        let (s, _) = make(Kind::Play, Target::Unit(73));
+        write_frames(&s, 0, 10, 512);
+        s.start();
+        let first = cycle(&a, 100);
+        assert_eq!(first[2 * 99], 109 << 16);
+        s.move_target(Target::Unit(74)).unwrap();
+        assert!(
+            cycle(&a, 100).iter().all(|v| *v == 0),
+            "nothing on the old device"
+        );
+        let second = cycle(&b, 100);
+        assert_eq!(second[0], 110 << 16, "the next sample, on the new device");
+        assert_eq!(word(&s, page::UNIT), 74);
+        assert_eq!(s.move_target(Target::Unit(99)), Err(Errno::ENODEV));
+        s.close();
+        registry::take(&a);
+        registry::take(&b);
+    }
+
+    #[test]
+    fn a_detaching_device_moves_its_streams_and_with_none_left_they_wait() {
+        let _g = one();
+        let (a, b) = (dev(75), dev(76));
+        registry::insert(&a);
+        registry::insert(&b);
+        let (s, _) = make(Kind::Play, Target::Unit(75));
+        write_frames(&s, 0, 10, 512);
+        s.start();
+        assert_eq!(cycle(&a, 10)[0], 10 << 16);
+        registry::take(&a);
+        native::device_removed(&a);
+        assert_eq!(s.device().map(|p| p.config().unit), Some(76));
+        assert_eq!(cycle(&b, 10)[0], 20 << 16);
+        registry::take(&b);
+        native::device_removed(&b);
+        assert!(s.device().is_none());
+        assert_eq!(word(&s, page::STATE), 2, "orphaned");
+        assert_eq!(word(&s, page::UNIT), u64::MAX);
+        // A device comes back: the stream goes on from where it was.
+        let c = dev(75);
+        registry::insert(&c);
+        native::device_added(&c);
+        assert_eq!(cycle(&c, 10)[0], 30 << 16);
+        s.close();
+        registry::take(&c);
+    }
+
+    #[test]
+    fn a_tap_equals_the_mix() {
+        let _g = one();
+        let p = dev(77);
+        registry::insert(&p);
+        let (play, _) = make(Kind::Play, Target::Unit(77));
+        let (other, _) = make(Kind::Play, Target::Unit(77));
+        let (tap, _) = make(Kind::Tap, Target::Unit(77));
+        write_frames(&play, 0, 500, 256);
+        write_frames(&other, 0, -300, 256);
+        play.set_gain(80, 80, false);
+        play.start();
+        other.start();
+        tap.start();
+        let out = cycle(&p, 128);
+        // The tap holds the frames the device was handed, as s16, byte for byte.
+        let mut want = alloc::vec![0u8; 128 * 4];
+        assert_eq!(p.encode_mix(&out, &mut want), 256);
+        let mut got = alloc::vec![0u8; 128 * 4];
+        tap.memory().read_at(native::RING_OFFSET, &mut got);
+        assert_eq!(got, want);
+        assert_eq!(tap.position(), 128);
+        play.close();
+        other.close();
+        tap.close();
+        registry::take(&p);
+    }
+
+    #[test]
+    fn capture_fills_the_ring_from_the_input() {
+        let _g = one();
+        let p = dev(78);
+        registry::insert(&p);
+        let (cap, _) = make(Kind::Capture, Target::Unit(78));
+        cap.start();
+        let input: alloc::vec::Vec<i32> = (0..64).map(|i| (i + 1) << 16).collect();
+        let mut out = alloc::vec![0i32; 64];
+        p.cycle(32, &mut out, Some(&input));
+        let mut b = [0u8; 2];
+        cap.memory().read_at(native::RING_OFFSET + 2 * 2, &mut b);
+        assert_eq!(i16::from_le_bytes(b), 3);
+        assert_eq!(cap.position(), 32);
+        assert_eq!(p.wants(), (true, false));
+        cap.close();
+        registry::take(&p);
+    }
+
+    #[test]
+    fn a_default_stream_follows_the_default_unit() {
+        let _g = one();
+        let (a, b) = (dev(80), dev(81));
+        registry::insert(&a);
+        registry::insert(&b);
+        registry::set_default_unit(80).unwrap();
+        let (s, _) = make(Kind::Play, Target::Default);
+        assert_eq!(s.device().map(|p| p.config().unit), Some(80));
+        registry::set_default_unit(81).unwrap();
+        assert_eq!(s.device().map(|p| p.config().unit), Some(81));
+        s.close();
+        registry::take(&a);
+        registry::take(&b);
+        registry::set_default_unit(0).ok();
+    }
+}

@@ -50,7 +50,9 @@ pub(crate) fn check(file: &[u8]) -> Result<String, String> {
         ));
     }
     let frames: Vec<(i16, i16)> = file[44..]
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|f| {
             (
                 i16::from_le_bytes([f[0], f[1]]),

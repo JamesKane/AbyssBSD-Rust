@@ -17,6 +17,7 @@ use sync::SpinLock;
 
 use crate::dsp::Dsp;
 use crate::mixer::{Mixer, MixerSpec};
+use crate::native::{Kind, Stream};
 use crate::ring::{Memory, VecMemory};
 
 /// What a driver offers.
@@ -84,6 +85,8 @@ pub struct Pcm {
     /// The `pcm` mixer control's gain, in `Gain` units, which the cycle reads.
     pcm_gain: AtomicU32,
     dsps: SpinLock<Vec<Arc<Dsp>>>,
+    /// The native face's streams running on this device.
+    natives: SpinLock<Vec<Arc<Stream>>>,
     scratch: SpinLock<Scratch>,
     factory: Arc<MemoryFactory>,
     /// Settings in the `dev.pcm.N` tree.
@@ -122,6 +125,7 @@ struct Scratch {
     bytes: Vec<u8>,
     /// The channels the cycle works on, copied from the list so the list's lock is let go.
     active: Vec<Arc<Dsp>>,
+    active_native: Vec<Arc<Stream>>,
 }
 
 impl Pcm {
@@ -141,10 +145,12 @@ impl Pcm {
             mixer: SpinLock::new(Mixer::new(cfg.mixer)),
             pcm_gain: AtomicU32::new(Gain::from_percent(pcm_level).q16()),
             dsps: SpinLock::new(Vec::new()),
+            natives: SpinLock::new(Vec::new()),
             scratch: SpinLock::new(Scratch {
                 mixed: alloc::vec![0; MAX_CYCLE_FRAMES * ch],
                 bytes: alloc::vec![0; MAX_CYCLE_FRAMES * fb],
                 active: Vec::new(),
+                active_native: Vec::new(),
             }),
             factory,
             settings: SpinLock::new(Settings::default()),
@@ -231,10 +237,45 @@ impl Pcm {
         self.dsps.lock().clone()
     }
 
-    /// Whether any channel is open.
+    /// Whether any channel is open or any native stream is on the device.
     #[must_use]
     pub fn busy(&self) -> bool {
-        !self.dsps.lock().is_empty()
+        !self.dsps.lock().is_empty() || !self.natives.lock().is_empty()
+    }
+
+    /// Which directions the hardware has to run: `(capture, playback)`, counting the open
+    /// channels and the running native streams.
+    #[must_use]
+    pub fn wants(&self) -> (bool, bool) {
+        let (mut rec, mut play) = (false, false);
+        for d in self.dsps.lock().iter() {
+            let (r, p) = d.open_for();
+            rec |= r;
+            play |= p;
+        }
+        for n in self.natives.lock().iter() {
+            let (r, p) = n.wants_hardware();
+            rec |= r;
+            play |= p;
+        }
+        (rec, play)
+    }
+
+    /// Puts native streams on the device's cycle, all before the next one.
+    pub(crate) fn attach_natives(&self, add: &[Arc<Stream>]) {
+        // The cycle copies the list without allocating: room first, as `open` does.
+        let mut sc = self.scratch.lock();
+        let mut list = self.natives.lock();
+        list.extend(add.iter().cloned());
+        let need = list.len();
+        drop(list);
+        sc.active_native.reserve(need);
+    }
+
+    /// Takes a native stream off the device's cycle.
+    pub(crate) fn detach_native(&self, st: &Arc<Stream>) {
+        let _sc = self.scratch.lock();
+        self.natives.lock().retain(|x| !Arc::ptr_eq(x, st));
     }
 
     /// One hardware period of `frames` frames: every running playback channel contributes into the
@@ -281,12 +322,18 @@ impl Pcm {
             mixed,
             bytes,
             active,
+            active_native,
         } = &mut *sc;
         active.clear();
         {
             let list = self.dsps.lock();
             // `open` reserved room for every channel in the list.
             active.extend(list.iter().cloned());
+        }
+        active_native.clear();
+        {
+            let list = self.natives.lock();
+            active_native.extend(list.iter().cloned());
         }
         for d in active.iter() {
             if has_out {
@@ -296,10 +343,33 @@ impl Pcm {
                 d.push(frames, &self.cfg, i, mixed, bytes);
             }
         }
+        for n in active_native.iter() {
+            match n.spec().kind {
+                Kind::Play if has_out => n.pull(frames, gain, &self.cfg, mixed, bytes, out),
+                Kind::Capture => {
+                    if let Some(i) = input {
+                        n.deliver(frames, &self.cfg, i, mixed, bytes);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Taps see the mix as it leaves, after every stream and the device's level.
+        if has_out {
+            for n in active_native.iter() {
+                if n.spec().kind == Kind::Tap {
+                    n.deliver(frames, &self.cfg, Some(&out[..frames * ch]), mixed, bytes);
+                }
+            }
+        }
         for d in active.iter() {
             d.wake_if_pending();
         }
+        for n in active_native.iter() {
+            n.wake_if_pending();
+        }
         active.clear();
+        active_native.clear();
         frames
     }
 

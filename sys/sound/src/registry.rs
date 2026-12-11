@@ -31,22 +31,32 @@ static DEFAULT_UNIT: AtomicI32 = AtomicI32::new(0);
 
 /// Adds a device, in unit order.
 pub fn add(s: &Sleepable, p: Arc<Pcm>) {
-    {
-        let mut d = DEVICES.lock();
-        d.push(Arc::clone(&p));
-        d.sort_by_key(|p| p.config().unit);
-    }
+    insert(&p);
     if let Some(o) = OBSERVER.get() {
         o.added(s, &p);
     }
+    crate::native::device_added(&p);
 }
 
 /// Takes a device away.
 pub fn remove(s: &Sleepable, p: &Arc<Pcm>) {
-    DEVICES.lock().retain(|x| !Arc::ptr_eq(x, p));
+    take(p);
+    crate::native::device_removed(p);
     if let Some(o) = OBSERVER.get() {
         o.removed(s, p);
     }
+}
+
+/// The list's half of [`add`].
+pub(crate) fn insert(p: &Arc<Pcm>) {
+    let mut d = DEVICES.lock();
+    d.push(Arc::clone(p));
+    d.sort_by_key(|p| p.config().unit);
+}
+
+/// The list's half of [`remove`].
+pub(crate) fn take(p: &Arc<Pcm>) {
+    DEVICES.lock().retain(|x| !Arc::ptr_eq(x, p));
 }
 
 /// Every device, by unit.
@@ -81,5 +91,6 @@ pub fn set_default_unit(u: i32) -> Result<(), abi::errno::Errno> {
         return Err(abi::errno::Errno::EINVAL);
     }
     DEFAULT_UNIT.store(u, Ordering::Relaxed);
+    crate::native::default_changed();
     Ok(())
 }
