@@ -402,6 +402,9 @@ struct BootCase {
     /// QEMU: an Intel HD Audio controller (`ich9-intel-hda`) with a duplex
     /// codec on a null audio back end (docs/AUDIO.md section 7.2).
     audio: bool,
+    /// With `audio`: QEMU's output-only codec writing a WAV file, which the run checks for the
+    /// signal `tests/user/hda.c` plays; else the duplex codec on the null back end.
+    audio_file: bool,
     /// QEMU: a named CPU model instead of the host's (`Vm::cpu`).
     cpu: Option<&'static str>,
     /// QEMU: the SMBIOS system structure instead of the test machine's
@@ -450,6 +453,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -467,6 +471,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -486,6 +491,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -507,6 +513,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -526,6 +533,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -547,6 +555,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("logring: devices shut down before the reset"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -565,6 +574,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -587,6 +597,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("dump complete"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -607,6 +618,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("dump complete"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -627,6 +639,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("dump: no dump device, or its lock is held"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -647,6 +660,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("panic while writing the dump: resetting"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -667,6 +681,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("dump failed: Sink"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -687,6 +702,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("dump failed: Sink"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -707,6 +723,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("dump: no dump device, or its lock is held"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -727,6 +744,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("panic while writing the dump: resetting"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -747,6 +765,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("dump failed: Sink"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -767,6 +786,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("dump failed: Sink"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -787,6 +807,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("panic while writing the dump: resetting"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -807,6 +828,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("panic while writing the dump: resetting"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -827,6 +849,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("dump complete"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -847,6 +870,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("dump complete"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -867,6 +891,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: Some("watchdog: patting stopped (watchdogd killed)"),
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -885,6 +910,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -904,6 +930,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: true,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -929,6 +956,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: false,
+        audio_file: false,
         // KVM keeps the host's vendor unless told; the Mac Pro is Intel.
         cpu: Some("IvyBridge-v2,vendor=GenuineIntel"),
         smbios_system: Some(
@@ -952,6 +980,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &["virtio-gpu-pci"],
@@ -975,6 +1004,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         // The device itself comes from `Vm::venus`.
@@ -994,6 +1024,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &["virtio-gpu-pci"],
@@ -1017,6 +1048,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &["virtio-gpu-pci"],
@@ -1034,6 +1066,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: true,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -1053,6 +1086,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: true,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -1070,6 +1104,48 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: true,
+        audio_file: false,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    // The loader's random slide (KASLR): the same image booted three
+    // times is not at the same address each time (`boot`'s check; one
+    // quick kernel test per boot).
+    BootCase {
+        name: "x86_64-audio-file",
+        vmm: Vmm::Qemu,
+        arch: Arch::X86_64,
+        el2: false,
+        iommu: false,
+        warm_reset: false,
+        // The controller, its codec, and the codec's audio function group
+        // are in the tree (the kernel test looks for them).
+        cmdline: "abyss.test.audio=1",
+        pass_status: 33,
+        expect: &[],
+        expect_saved: None,
+        lowmem: false,
+        audio: true,
+        audio_file: true,
+        cpu: None,
+        smbios_system: None,
+        devices: &[],
+    },
+    BootCase {
+        name: "aarch64-audio-file",
+        vmm: Vmm::Qemu,
+        arch: Arch::Aarch64,
+        el2: false,
+        iommu: false,
+        warm_reset: false,
+        cmdline: "abyss.test.audio=1",
+        pass_status: 0,
+        expect: &[],
+        expect_saved: None,
+        lowmem: false,
+        audio: true,
+        audio_file: true,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -1090,6 +1166,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -1110,6 +1187,7 @@ const BOOT_CASES: &[BootCase] = &[
         expect_saved: None,
         lowmem: false,
         audio: false,
+        audio_file: false,
         cpu: None,
         smbios_system: None,
         devices: &[],
@@ -1733,15 +1811,13 @@ fn boot(
             devices.extend(["-device".into(), (*d).into()]);
         }
     }
+    let audio_wav = (case.audio && case.audio_file).then(|| {
+        let p = disk.with_file_name(format!("audio-{}.wav", case.name));
+        let _ = std::fs::remove_file(&p);
+        p
+    });
     if case.audio && case.vmm == Vmm::Qemu {
-        devices.extend([
-            "-audiodev".into(),
-            "none,id=snd0".into(),
-            "-device".into(),
-            "ich9-intel-hda".into(),
-            "-device".into(),
-            "hda-duplex,audiodev=snd0".into(),
-        ]);
+        devices.extend(crate::qemu::audio_devices(audio_wav.as_deref()));
     }
     let vm = Vm {
         el2: case.el2,
@@ -1776,6 +1852,7 @@ fn boot(
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     let verdict = match run.outcome {
         Outcome::Passed => check_log(&text, case)
+            .and_then(|()| check_audio(audio_wav.as_deref(), case))
             .and_then(|()| check_saved_log(&vm, case))
             .and_then(|()| check_savecore(&vm, case))
             .and_then(|()| match run.exit_code {
@@ -1892,6 +1969,15 @@ fn check_savecore(vm: &Vm, case: &BootCase) -> std::result::Result<(), String> {
     let _ = run(&["mdconfig", "-d", "-u", &unit]);
     let _ = run(&["rm", "-rf", &dir.to_string_lossy()]);
     result
+}
+
+/// For a case that has QEMU write what the guest played: the file holds the signal.
+fn check_audio(wav: Option<&std::path::Path>, case: &BootCase) -> std::result::Result<(), String> {
+    let Some(wav) = wav else { return Ok(()) };
+    let bytes = std::fs::read(wav).map_err(|e| format!("{}: {e}", wav.display()))?;
+    let summary = crate::audiocheck::check(&bytes)?;
+    println!("{}: audio: {summary}", case.name);
+    Ok(())
 }
 
 /// For a warm-reset case: the ESP holds the first boot's log.

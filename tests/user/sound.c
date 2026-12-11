@@ -258,6 +258,11 @@ main(void)
 	int loaded = 0, fd;
 	char c = 0;
 
+	/* The checks below take snd_dummy to be the first sound device. */
+	if (kldfind("snd_dummy") < 0 && access("/dev/dsp0", F_OK) == 0) {
+		printf("sound: skipped, another sound device is unit 0\n");
+		return (0);
+	}
 	if (kldfind("snd_dummy") < 0) {
 		if (kldload("snd_dummy") < 0) {
 			printf("sound: kldload snd_dummy: %s\n", strerror(errno));

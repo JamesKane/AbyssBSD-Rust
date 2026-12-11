@@ -174,6 +174,31 @@ pub(crate) struct Vm {
     pub(crate) instance: &'static str,
 }
 
+/// QEMU's Intel HD Audio controller (docs/AUDIO.md section 7.2): with a duplex codec on a back end
+/// that takes what is played and gives silence for what is recorded (`wav` is `None`), or with an
+/// output-only codec on a back end that writes what is played to a WAV file at 48 kHz, 16 bits,
+/// stereo (the file back end has no input).
+pub(crate) fn audio_devices(wav: Option<&Path>) -> Vec<String> {
+    let (backend, codec) = match wav {
+        Some(p) => (
+            format!(
+                "wav,id=snd0,path={},out.frequency=48000,out.channels=2,out.format=s16",
+                p.display()
+            ),
+            "hda-output,audiodev=snd0",
+        ),
+        None => ("none,id=snd0".into(), "hda-duplex,audiodev=snd0"),
+    };
+    vec![
+        "-audiodev".into(),
+        backend,
+        "-device".into(),
+        "ich9-intel-hda".into(),
+        "-device".into(),
+        codec.into(),
+    ]
+}
+
 /// The network a machine's virtio-net interface is on.
 #[derive(Debug)]
 pub(crate) enum Net {
@@ -263,6 +288,8 @@ pub(crate) fn cmd_run(mut args: Args) -> Result<()> {
     let el2 = args.take_flag("--el2");
     let iommu = args.take_flag("--iommu");
     let usb = args.take_flag("--usb");
+    // An HD Audio controller and codec, to a WAV file (`--audio FILE`) or to nothing (`--audio none`).
+    let audio = args.take_value("--audio")?;
     // A second display, driven by the `vtgpu` driver.
     let virtio_gpu = args.take_flag("--virtio-gpu");
     let no_vga = args.take_flag("--no-vga");
@@ -315,6 +342,9 @@ pub(crate) fn cmd_run(mut args: Args) -> Result<()> {
         el2,
         iommu,
         usb,
+        devices: audio
+            .map(|a| audio_devices((a != "none").then(|| Path::new(&a))))
+            .unwrap_or_default(),
         qmp: qmp.as_ref().map(PathBuf::from),
         extra_disk,
         ..Vm::new(vmm, arch, disk)

@@ -5,6 +5,7 @@
 mod abicheck;
 mod acpidump;
 mod arch;
+mod audiocheck;
 mod base;
 mod build;
 mod cli;
