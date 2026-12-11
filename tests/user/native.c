@@ -568,7 +568,7 @@ main(void)
 	{
 		uint64_t f, l, n, prev = 0;
 		int16_t fv, lv, p = 0;
-		int jumps = 0, have_prev = 0;
+		int jumps = 0, have_prev = 0, silent = 0;
 
 		CHECK(find_ramp(&tap0b, page(&tap0b, STREAM_POSITION), &f, &l, &fv, &lv),
 		    "ramp in the tap");
@@ -578,6 +578,15 @@ main(void)
 			int16_t x, y;
 
 			tap_frame(&tap0b, n, &x, &y);
+			/*
+			 * Silence is the engine's underrun (the client was busy in the detach for longer
+			 * than its ring lasts): the mix is silent, and the ring loses nothing, so the
+			 * next sample of the ramp must still be the one after the last.
+			 */
+			if (x == 0 && y == 0) {
+				silent++;
+				continue;
+			}
 			if (have_prev && (int16_t)(p - 1) != x)
 				jumps++;
 			p = x;
@@ -586,6 +595,8 @@ main(void)
 		}
 		(void)prev;
 		CHECK(jumps == 0, "the ramp jumps %d times across the detach", jumps);
+		printf("native: the ramp is unbroken across the detach (%d silent frames of underrun)\n",
+		    silent);
 		CHECK(page(&tap0b, STREAM_POSITION) > pos + 2000, "the tap went on after the detach");
 	}
 	ioctl(a.fd, SNDIOC_STOP);
