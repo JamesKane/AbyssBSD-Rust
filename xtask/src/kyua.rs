@@ -190,8 +190,9 @@ const KYUA_CONF: &str = "test_suites.FreeBSD.ci = 'true'\n\
 
 /// Of the modules FreeBSD's CI loads for the tests (its `kld_list`), those
 /// of P7's scope: `epair`, which the network tests build their topologies
-/// from, and which kyua's `required_kmods` wants loaded before a test.
-const RC_CONF: &str = "kld_list=\"if_epair\"\n";
+/// from, and which kyua's `required_kmods` wants loaded before a test; and
+/// `snd_dummy`, which `sys/sound`'s mmap and polling cases require (A1).
+const RC_CONF: &str = "kld_list=\"if_epair snd_dummy\"\n";
 
 /// The packages of FreeBSD's CI that tests in P7's directories need
 /// (Python with `pytest`, `scapy`, and `dpkt`; `jq`; `ndisc6`), installed
