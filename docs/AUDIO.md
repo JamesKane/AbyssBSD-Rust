@@ -411,6 +411,25 @@ fresh mixer levels and a `system()` step the boot shell cannot run); `tests/user
 sys/sound` reports 10 of 10, no unlisted failures). The `sound` differential scenario matches on x86_64 (bhyve) and
 aarch64 (QEMU). `ABYSS_BOOT_EXTRA=snd_dummy_load=yes` loads the module at boot for the shell cases.
 
+**A2 (2026-12-11), what is in and what is not.** `pcm` on `hdaa` (`drivers/sound/hda/driver/src/audio.rs`): the output and input
+paths are found in the widget graph, the mixer is built from them (`vol`, `pcm`, `line` or `mic`, `rec`, starting at FreeBSD's
+40, 100, 100, 100 percent), and a thread runs the engine's cycle from each stream's link position (output kept 40 ms ahead,
+input taken as it is captured; the two directions cycle on their own clocks, `Pcm::cycle_play` and `cycle_rec`). It is polled at
+4 ms while a stream runs, not interrupt driven; the hardware buffer is 16 KiB in four fragments, where FreeBSD's is 512 bytes
+with an interrupt per block (a recorded deviation in compat-deviations.md). `sndstat`, the mixer and the request results on
+QEMU's `hda-duplex` match FreeBSD's recordings (`soundreq-default.txt`, `soundflow.txt`) except the hardware buffer's size and
+the lines that are about the other device in the recording (`snd_dummy` was loaded as `pcm1`) and the `cat` that needs a shell.
+The audio boot cases: `{x86_64,aarch64}-audio` (duplex codec, null back end) play, configure and read capture
+(`tests/user/hda.c`); `{x86_64,aarch64}-audio-file` (output-only codec writing a WAV file) check that the signal arrives
+whole: the marker, 38,400 frames of a 1 kHz left and a 2 kHz right sine, every sample exact (`xtask/src/audiocheck.rs`). Capture
+content is not checked: QEMU's file back end has no input, and the null one gives silence.
+
+The `snd` performance suite (`cargo xtask --remote perf --suite snd`, `ubench snd`) measures, on `snd_dummy` loaded in both
+systems, what needs no real time to pass: `snd.ctl`, `snd.sndstat`, `snd.open`, and `snd.write` (the write call filling a
+channel whose trigger is off). Processor time per second of audio, `snd.mix` and `snd.record` need a paced device and, for
+the HD Audio device, bhyve's `hda` with a host sound back end (the user's decision, see
+`tests/corpus/freebsd/sound/README.md`); they are not measured yet.
+
 A1 is all that M-D.3 waits on. A3 is what [WINDOWS-GAMES.md](WINDOWS-GAMES.md) stage W4 uses,
 though the games runtime can start on the `sound(4)` face after A2.
 
