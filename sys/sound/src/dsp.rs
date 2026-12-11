@@ -232,7 +232,9 @@ impl Dsp {
         }
         let mch = usize::from(cfg.mix_format.channels);
         let mfb = cfg.mix_format.frame_bytes();
-        let Some(mut conv) = c.conv.take() else { return };
+        let Some(mut conv) = c.conv.take() else {
+            return;
+        };
         let mut made = 0usize;
         if c.mapped {
             c.sweep_frac += frames as u64 * u64::from(c.rate);
@@ -270,13 +272,19 @@ impl Dsp {
         }
         c.conv = Some(conv);
         if made > 0 {
-            let got = decode(cfg.mix_format.sample, &bytes[..made * mfb], &mut mixed[..made * mch]);
+            let got = decode(
+                cfg.mix_format.sample,
+                &bytes[..made * mfb],
+                &mut mixed[..made * mch],
+            );
             let n = got / mch.max(1);
             let g = |v: u8| {
                 Gain::from_percent(((u32::from(v) * 100) / u32::from(VPC_0DB)).min(100) as u8)
             };
             let (l, r) = (g(c.volume.0), g(c.volume.1));
-            let scale = |gain: Gain, base: Gain| Gain::from_q16(((u64::from(gain.q16()) * u64::from(base.q16())) >> 16) as u32);
+            let scale = |gain: Gain, base: Gain| {
+                Gain::from_q16(((u64::from(gain.q16()) * u64::from(base.q16())) >> 16) as u32)
+            };
             volume::apply(
                 &mut mixed[..n * mch],
                 cfg.mix_format.channels,
@@ -306,7 +314,9 @@ impl Dsp {
         }
         let mch = usize::from(cfg.mix_format.channels);
         let mfb = cfg.mix_format.frame_bytes();
-        let Some(mut conv) = c.conv.take() else { return };
+        let Some(mut conv) = c.conv.take() else {
+            return;
+        };
         let src: &[i32] = match input {
             Some(i) => &i[..(frames * mch).min(i.len())],
             None => {
@@ -384,15 +394,27 @@ impl Dsp {
     /// that holds data, as the wait for room does.
     #[must_use]
     pub fn writable(&self) -> bool {
-        let st = self.st.lock();
-        st.play.as_ref().is_some_and(|c| c.ring.free() >= c.blksz.min(c.ring.size()))
+        let mut st = self.st.lock();
+        let Some(c) = st.play.as_mut() else {
+            return false;
+        };
+        // Waiting for room starts a stopped channel that holds data, even one the program
+        // stopped with a trigger (the recorded flow: a poll after `SETTRIGGER 0` and a write).
+        if !c.running && !c.mapped && c.ring.used() > 0 {
+            c.user_trigger = false;
+            c.running = true;
+            c.started = true;
+        }
+        c.ring.free() >= c.blksz.min(c.ring.size())
     }
 
     /// Whether `read` would give at least a block: `poll`'s `POLLIN`. Starts capture.
     #[must_use]
     pub fn readable(&self) -> bool {
         let mut st = self.st.lock();
-        let Some(c) = st.rec.as_mut() else { return false };
+        let Some(c) = st.rec.as_mut() else {
+            return false;
+        };
         if !c.running && !c.user_trigger {
             c.running = true;
             c.started = true;
@@ -404,7 +426,9 @@ impl Dsp {
     #[must_use]
     pub fn drained(&self) -> bool {
         let st = self.st.lock();
-        st.play.as_ref().is_none_or(|c| c.ring.used() < c.frame_bytes() || !c.running)
+        st.play
+            .as_ref()
+            .is_none_or(|c| c.ring.used() < c.frame_bytes() || !c.running)
     }
 
     /// Starts playback of what is queued (`SYNC` and `POST`), unless the program disabled it.
@@ -414,6 +438,7 @@ impl Dsp {
             && c.ring.used() > 0
             && !c.mapped
         {
+            c.user_trigger = false;
             c.running = true;
             c.started = true;
         }
@@ -440,6 +465,13 @@ impl Dsp {
         }
     }
 
+    /// How many directions the open has: 1 for playback or capture only, 2 for both.
+    #[must_use]
+    pub fn directions(&self) -> usize {
+        let st = self.st.lock();
+        usize::from(st.play.is_some()) + usize::from(st.rec.is_some())
+    }
+
     /// Sets `O_NONBLOCK`'s copy.
     pub fn set_nonblock(&self, on: bool) {
         self.st.lock().nonblock = on;
@@ -451,14 +483,23 @@ impl Dsp {
         self.st.lock().nonblock
     }
 
-    /// The memory of a channel's buffer for `mmap`, and its size. Marks the channel mapped.
+    /// The memory of a channel's buffer for `mmap` of `bytes` bytes, and its size; the playback
+    /// channel when there is one, else the capture channel. Marks the channel mapped.
     ///
     /// # Errors
     ///
-    /// `EINVAL` without that channel.
-    pub fn map(&self, play: bool) -> Result<(Arc<dyn crate::ring::Memory>, usize), Errno> {
+    /// `EINVAL` without a channel, or for more bytes than the buffer holds.
+    pub fn map(&self, bytes: usize) -> Result<(Arc<dyn crate::ring::Memory>, usize), Errno> {
         let mut st = self.st.lock();
-        let c = if play { st.play.as_mut() } else { st.rec.as_mut() }.ok_or(Errno::EINVAL)?;
+        let c = if st.play.is_some() {
+            st.play.as_mut()
+        } else {
+            st.rec.as_mut()
+        }
+        .ok_or(Errno::EINVAL)?;
+        if bytes > c.ring.size() {
+            return Err(Errno::EINVAL);
+        }
         c.mapped = true;
         Ok((Arc::clone(c.ring.memory()), c.ring.size()))
     }

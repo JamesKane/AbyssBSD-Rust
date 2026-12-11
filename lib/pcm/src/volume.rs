@@ -55,8 +55,8 @@ impl Gain {
         if self == Gain::UNITY {
             return sample;
         }
-        ((i64::from(sample) * i64::from(self.0) + 0x8000) >> 16).clamp(i64::from(i32::MIN), i64::from(i32::MAX))
-            as i32
+        ((i64::from(sample) * i64::from(self.0) + 0x8000) >> 16)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
     }
 }
 

@@ -235,6 +235,7 @@ pub(crate) fn init() {
     crate::fido::init();
     crate::memdev::init();
     crate::devstat::make_dev();
+    crate::sound::make_dev();
     crate::klog::init(&s);
     crate::panic::init(&s);
     let dev = Mount::new(

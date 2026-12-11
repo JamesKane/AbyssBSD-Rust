@@ -96,7 +96,11 @@ fn kernel(fc: f64, x: f64) -> f64 {
         return 0.0;
     }
     let y = fc * x;
-    let sinc = if y.abs() < 1e-12 { 1.0 } else { sin(PI * y) / (PI * y) };
+    let sinc = if y.abs() < 1e-12 {
+        1.0
+    } else {
+        sin(PI * y) / (PI * y)
+    };
     let a = PI * x / half;
     let w = 0.358_75 + 0.488_29 * cos(a) + 0.141_28 * cos(2.0 * a) + 0.011_68 * cos(3.0 * a);
     fc * sinc * w
@@ -152,8 +156,16 @@ impl Resampler {
             to_push: lead as u64 + 1,
             back,
             window_len,
-            window: if identity { Vec::new() } else { vec![0; window_len * channels] },
-            taps: if quality == Quality::Sinc && !identity { build_taps(in_rate, out_rate) } else { Vec::new() },
+            window: if identity {
+                Vec::new()
+            } else {
+                vec![0; window_len * channels]
+            },
+            taps: if quality == Quality::Sinc && !identity {
+                build_taps(in_rate, out_rate)
+            } else {
+                Vec::new()
+            },
         })
     }
 
@@ -164,7 +176,11 @@ impl Resampler {
 
     /// Frames of delay between input and output at the input rate.
     pub fn lead_frames(&self) -> usize {
-        if self.is_identity() { 0 } else { self.window_len - 1 - self.back }
+        if self.is_identity() {
+            0
+        } else {
+            self.window_len - 1 - self.back
+        }
     }
 
     /// An upper bound on the frames [`process`](Self::process) can make from `in_frames` more input.
@@ -260,7 +276,9 @@ mod tests {
 
     fn sine(freq: f64, rate: u32, frames: usize) -> Vec<i32> {
         (0..frames)
-            .map(|k| (AMP * (std::f64::consts::TAU * freq * k as f64 / f64::from(rate)).sin()) as i32)
+            .map(|k| {
+                (AMP * (std::f64::consts::TAU * freq * k as f64 / f64::from(rate)).sin()) as i32
+            })
             .collect()
     }
 
@@ -306,11 +324,19 @@ mod tests {
         let (amp, res) = fit(&up, 1000.0, 48000);
         let db = 20.0 * (amp / AMP).log10();
         assert!(db.abs() < 0.1, "{db}");
-        assert!(20.0 * (res / amp).log10() < -70.0, "up residual {}", 20.0 * (res / amp).log10());
+        assert!(
+            20.0 * (res / amp).log10() < -70.0,
+            "up residual {}",
+            20.0 * (res / amp).log10()
+        );
         let back = run(Quality::Sinc, 1, 48000, 44100, &up);
         let (amp, res) = fit(&back, 1000.0, 44100);
         assert!((20.0 * (amp / AMP).log10()).abs() < 0.1);
-        assert!(20.0 * (res / amp).log10() < -70.0, "round trip {}", 20.0 * (res / amp).log10());
+        assert!(
+            20.0 * (res / amp).log10() < -70.0,
+            "round trip {}",
+            20.0 * (res / amp).log10()
+        );
     }
 
     #[test]
@@ -328,7 +354,13 @@ mod tests {
     fn chunk_split_invariance() {
         let mut rng = Rng(99);
         for q in [Quality::Zoh, Quality::Linear, Quality::Sinc] {
-            for (from, to, ch) in [(44100u32, 48000u32, 2u8), (48000, 44100, 2), (8000, 96000, 1), (96000, 8000, 3), (7, 5, 1)] {
+            for (from, to, ch) in [
+                (44100u32, 48000u32, 2u8),
+                (48000, 44100, 2),
+                (8000, 96000, 1),
+                (96000, 8000, 3),
+                (7, 5, 1),
+            ] {
                 let n = 700 * usize::from(ch);
                 let input: Vec<i32> = (0..n).map(|_| rng.i32()).collect();
                 let whole = run(q, ch, from, to, &input);
@@ -336,7 +368,8 @@ mod tests {
                 let mut got = Vec::new();
                 let mut pos = 0;
                 while pos < input.len() {
-                    let take = ((rng.below(37) as usize + 1) * usize::from(ch)).min(input.len() - pos);
+                    let take =
+                        ((rng.below(37) as usize + 1) * usize::from(ch)).min(input.len() - pos);
                     // Output space of a random size, sometimes tiny, to exercise the output limit.
                     let mut offered = take;
                     loop {
@@ -370,7 +403,14 @@ mod tests {
     #[test]
     fn extreme_ratios_terminate() {
         for q in [Quality::Zoh, Quality::Linear, Quality::Sinc] {
-            for (from, to) in [(1u32, 2_016_000u32), (2_016_000, 1), (1, 1_000_000), (1_000_000, 1), (1, 2), (2_016_000, 2_015_999)] {
+            for (from, to) in [
+                (1u32, 2_016_000u32),
+                (2_016_000, 1),
+                (1, 1_000_000),
+                (1_000_000, 1),
+                (1, 2),
+                (2_016_000, 2_015_999),
+            ] {
                 let mut r = Resampler::new(2, from, to, q).unwrap();
                 let input = vec![1234; 2 * 3000];
                 let mut out = vec![0; 2 * 5000];
@@ -409,13 +449,19 @@ mod tests {
             assert!(z.iter().all(|&x| x == 0));
             let dc = run(q, 1, 48000, 44100, &vec![1 << 28; 2000]);
             let mid = &dc[100..dc.len() - 100];
-            assert!(mid.iter().all(|&x| (i64::from(x) - (1 << 28)).abs() < 1 << 12), "{q:?}");
+            assert!(
+                mid.iter()
+                    .all(|&x| (i64::from(x) - (1 << 28)).abs() < 1 << 12),
+                "{q:?}"
+            );
         }
     }
 
     #[test]
     fn no_overflow_on_full_scale_square() {
-        let input: Vec<i32> = (0..4000).map(|k| if (k / 7) % 2 == 0 { i32::MAX } else { i32::MIN }).collect();
+        let input: Vec<i32> = (0..4000)
+            .map(|k| if (k / 7) % 2 == 0 { i32::MAX } else { i32::MIN })
+            .collect();
         let out = run(Quality::Sinc, 1, 44100, 48000, &input);
         assert!(!out.is_empty());
     }

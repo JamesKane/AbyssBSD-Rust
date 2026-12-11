@@ -62,11 +62,6 @@ usr.sbin/makefs/makefs_ffs_tests:from_single_dir            # mounts a UFS1 imag
 usr.sbin/makefs/makefs_ffs_tests:o_flag_version_1           # mounts a UFS1 image (VISION: UFS2 only)
 usr.sbin/quot/quot_test:ufs1                                # newfs -O1 and mount (VISION: UFS2 only)
 
-# Loadable kernel modules (ADR-0005, compat-deviations: kldload): the
-# test driver is a module file that is not built in.
-sys/sound/sndstat:sndstat_nv                # loads snd_dummy.ko (ADR-0005: no loadable modules)
-sys/sound/sndstat:sndstat_udev              # loads snd_dummy.ko (ADR-0005: no loadable modules)
-
 # FreeBSD's in-kernel tests (ktest.ko and a module per test, which the
 # cases load and drive over generic netlink): compiled C for FreeBSD's
 # kernel, which is not loaded (VISION, "Loadable C kernel modules").

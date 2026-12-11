@@ -166,7 +166,11 @@ const fn build_table(mu: bool) -> [i16; 256] {
     let mut t = [0i16; 256];
     let mut i = 0;
     while i < 256 {
-        t[i] = if mu { mulaw_decode16(i as u8) } else { alaw_decode16(i as u8) } as i16;
+        t[i] = if mu {
+            mulaw_decode16(i as u8)
+        } else {
+            alaw_decode16(i as u8)
+        } as i16;
         i += 1;
     }
     t
@@ -266,7 +270,11 @@ fn encode_one(fmt: SampleFormat, x: i32, out: &mut [u8]) {
     // `out` is exactly one sample long (the callers use `chunks_exact_mut`).
     let u = |bits: u32| (quantize(x, bits) as u32) ^ (1 << (bits - 1));
     let s = |bits: u32| quantize(x, bits) as u32;
-    let f = || ((f64::from(x) / 2_147_483_648.0) as f32).clamp(-1.0, 1.0).to_bits();
+    let f = || {
+        ((f64::from(x) / 2_147_483_648.0) as f32)
+            .clamp(-1.0, 1.0)
+            .to_bits()
+    };
     match fmt {
         F::U8 => out.copy_from_slice(&[u(8) as u8]),
         F::S8 => out.copy_from_slice(&[s(8) as u8]),
@@ -324,7 +332,10 @@ mod tests {
             assert_eq!(SampleFormat::from_afmt(f.afmt()), Some(f));
         }
         assert_eq!(SampleFormat::from_afmt(0x10), Some(SampleFormat::S16Le));
-        assert_eq!(SampleFormat::from_afmt(0x1000_0000), Some(SampleFormat::F32Le));
+        assert_eq!(
+            SampleFormat::from_afmt(0x1000_0000),
+            Some(SampleFormat::F32Le)
+        );
         assert_eq!(SampleFormat::from_afmt(0), None);
         assert_eq!(SampleFormat::from_afmt(0x18), None);
         assert_eq!(SampleFormat::from_afmt(0x4000_0000), None);
@@ -360,8 +371,13 @@ mod tests {
     fn integer_round_trip_is_exact() {
         let mut rng = Rng(0x1234_5678_9abc_def1);
         for f in SampleFormat::ALL {
-            if matches!(f, SampleFormat::F32Le | SampleFormat::F32Be | SampleFormat::MuLaw | SampleFormat::ALaw)
-            {
+            if matches!(
+                f,
+                SampleFormat::F32Le
+                    | SampleFormat::F32Be
+                    | SampleFormat::MuLaw
+                    | SampleFormat::ALaw
+            ) {
                 continue;
             }
             let bps = f.bytes_per_sample();

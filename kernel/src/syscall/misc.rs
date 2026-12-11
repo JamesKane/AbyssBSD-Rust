@@ -608,13 +608,13 @@ pub(super) fn kldload(s: &sched::Sleepable, file: u64) -> SysResult {
     cred.priv_check(crate::cred::Priv::KldLoad)?;
     let name = file.rsplit(|&b| b == b'/').next().unwrap_or(file);
     let name = name.strip_suffix(b".ko").unwrap_or(name);
-    if name == HIDRAW_NAME {
+    if let Some(l) = LOADABLE.iter().find(|l| l.name == name) {
         // A driver that is a module on FreeBSD (not in GENERIC): built
         // in, it attaches only once loaded.
-        if hidbus::set_hidraw(s, true) {
+        if (l.set)(s, true) {
             return Err(Errno::EEXIST);
         }
-        return Ok(HIDRAW_FILE as u64);
+        return Ok(l.file as u64);
     }
     if BUILT_IN.contains(&name) {
         Err(Errno::EEXIST)
@@ -623,19 +623,62 @@ pub(super) fn kldload(s: &sched::Sleepable, file: u64) -> SysResult {
     }
 }
 
-/// `hidraw.ko`: built in, but attached only once loaded, as FreeBSD's
-/// stock kernel has it as a module (docs/compat-deviations.md).
-const HIDRAW_NAME: &[u8] = b"hidraw";
-/// Its file's id while loaded.
-const HIDRAW_FILE: i32 = 2;
-/// Its module, `hidbus/hidraw`.
-const HIDRAW_MODULE: &[u8] = b"hidbus/hidraw";
+/// A module FreeBSD's stock kernel has as a file, built in here but attached only once loaded
+/// (`hidraw.ko`, `snd_dummy.ko`; docs/compat-deviations.md).
+struct Loadable {
+    /// The file's base name, without `.ko`.
+    name: &'static [u8],
+    /// Its file's id while loaded.
+    file: i32,
+    /// Its module.
+    module: &'static [u8],
+    loaded: fn() -> bool,
+    /// Loads or unloads it; whether it was loaded before.
+    set: fn(&sched::Sleepable, bool) -> bool,
+}
 
-/// Its module's id while loaded: after the kernel's.
-fn hidraw_module() -> Option<i32> {
-    hidbus::hidraw_loaded()
-        .then(|| i32::try_from(MODULES.len() + 1).ok())
-        .flatten()
+fn set_hidraw(s: &sched::Sleepable, on: bool) -> bool {
+    hidbus::set_hidraw(s, on)
+}
+
+fn set_snd_dummy(s: &sched::Sleepable, on: bool) -> bool {
+    snd_dummy::set_loaded(s, crate::devices::nexus(), on)
+}
+
+/// The loadable files, in id order.
+const LOADABLE: &[Loadable] = &[
+    Loadable {
+        name: b"hidraw",
+        file: 2,
+        module: b"hidbus/hidraw",
+        loaded: hidbus::hidraw_loaded,
+        set: set_hidraw,
+    },
+    Loadable {
+        name: b"snd_dummy",
+        file: 3,
+        module: b"nexus/snd_dummy",
+        loaded: snd_dummy::loaded,
+        set: set_snd_dummy,
+    },
+];
+
+/// The loadable file with id `id`, if loaded.
+fn loaded_file(id: i32) -> Option<&'static Loadable> {
+    LOADABLE.iter().find(|l| l.file == id && (l.loaded)())
+}
+
+/// The module id of `l` while loaded: after the kernel's, in file order.
+fn loadable_module(l: &Loadable) -> Option<i32> {
+    (l.loaded)().then(|| {
+        let i = LOADABLE.iter().position(|x| x.file == l.file).unwrap_or(0);
+        i32::try_from(MODULES.len() + 1 + i).unwrap_or(i32::MAX)
+    })
+}
+
+/// The loadable module with module id `id`.
+fn loadable_by_module(id: i32) -> Option<&'static Loadable> {
+    LOADABLE.iter().find(|l| loadable_module(l) == Some(id))
 }
 
 /// `kldunload(fileid)` and `kldunloadf(fileid, flags)`: `hidraw.ko`
@@ -645,11 +688,12 @@ pub(super) fn kldunload(s: &sched::Sleepable, fileid: u64) -> SysResult {
     let cred = p.cred();
     cred.securelevel_gt(0)?;
     cred.priv_check(crate::cred::Priv::KldUnload)?;
-    match super::int(fileid) {
-        HIDRAW_FILE if hidbus::hidraw_loaded() => {
-            hidbus::set_hidraw(s, false);
-            Ok(0)
-        }
+    let id = super::int(fileid);
+    if let Some(l) = loaded_file(id) {
+        (l.set)(s, false);
+        return Ok(0);
+    }
+    match id {
         KERNEL_FILE => Err(Errno::EBUSY),
         _ => Err(Errno::ENOENT),
     }
@@ -726,8 +770,8 @@ const MODULES: &[&[u8]] = &[
 
 /// The module with id `id`.
 fn module(id: i32) -> Result<(i32, &'static [u8]), Errno> {
-    if Some(id) == hidraw_module() {
-        return Ok((id, HIDRAW_MODULE));
+    if let Some(l) = loadable_by_module(id) {
+        return Ok((id, l.module));
     }
     let i = usize::try_from(id).ok().and_then(|i| i.checked_sub(1));
     let name = i.and_then(|i| MODULES.get(i)).ok_or(Errno::ENOENT)?;
@@ -736,12 +780,17 @@ fn module(id: i32) -> Result<(i32, &'static [u8]), Errno> {
 
 /// `kldnext(fileid)`: the file after `fileid`, the kernel after 0.
 pub(super) fn kldnext(fileid: u64) -> SysResult {
-    let hidraw = hidbus::hidraw_loaded();
+    // The loaded files, in id order, after the kernel.
+    let after = |id: i32| {
+        LOADABLE
+            .iter()
+            .find(|l| l.file > id && (l.loaded)())
+            .map_or(0, |l| l.file as u64)
+    };
     match super::int(fileid) {
         0 => Ok(KERNEL_FILE as u64),
-        KERNEL_FILE if hidraw => Ok(HIDRAW_FILE as u64),
-        KERNEL_FILE => Ok(0),
-        HIDRAW_FILE if hidraw => Ok(0),
+        KERNEL_FILE => Ok(after(KERNEL_FILE)),
+        id if loaded_file(id).is_some() => Ok(after(id)),
         _ => Err(Errno::ENOENT),
     }
 }
@@ -754,8 +803,11 @@ pub(super) fn kldfind(file: u64) -> SysResult {
     // if_epair.ko` succeeds as it does where the module was loaded, which
     // is what a jail, unable to load it, checks for (`vnet_init`).
     let module = name.strip_suffix(b".ko").filter(|m| BUILT_IN.contains(m));
-    if hidbus::hidraw_loaded() && name.strip_suffix(b".ko").unwrap_or(name) == HIDRAW_NAME {
-        return Ok(HIDRAW_FILE as u64);
+    if let Some(l) = LOADABLE
+        .iter()
+        .find(|l| (l.loaded)() && name.strip_suffix(b".ko").unwrap_or(name) == l.name)
+    {
+        return Ok(l.file as u64);
     }
     if name == b"kernel" || module.is_some() {
         Ok(KERNEL_FILE as u64)
@@ -769,8 +821,8 @@ pub(super) fn kldfind(file: u64) -> SysResult {
 pub(super) fn kldstat(fileid: u64, stat: u64) -> SysResult {
     use abi::linker::{KLD_FILE_STAT_1_SIZE, KldFileStat};
     let id = super::int(fileid);
-    let hidraw = id == HIDRAW_FILE && hidbus::hidraw_loaded();
-    if id != KERNEL_FILE && !hidraw {
+    let loadable = loaded_file(id);
+    if id != KERNEL_FILE && loadable.is_none() {
         return Err(Errno::ENOENT);
     }
     let version = uaccess::load_u32(stat)?;
@@ -778,20 +830,22 @@ pub(super) fn kldstat(fileid: u64, stat: u64) -> SysResult {
     if version != KLD_FILE_STAT_1_SIZE && version != size_of::<KldFileStat>() {
         return Err(Errno::EINVAL);
     }
-    if hidraw {
+    if let Some(l) = loadable {
         // Its code is the kernel's: no address or size of its own.
         let mut st = KldFileStat {
             version: i32::try_from(version).unwrap_or(0),
             name: [0; abi::linker::MAXPATHLEN],
             refs: 1,
-            id: HIDRAW_FILE,
+            id: l.file,
             _pad0: [0; 4],
             address: 0,
             size: 0,
             pathname: [0; abi::linker::MAXPATHLEN],
         };
-        st.name[..9].copy_from_slice(b"hidraw.ko");
-        st.pathname[..22].copy_from_slice(b"/boot/kernel/hidraw.ko");
+        let name = [l.name, b".ko"].concat();
+        let path = [b"/boot/kernel/".as_slice(), &name].concat();
+        st.name[..name.len()].copy_from_slice(&name);
+        st.pathname[..path.len()].copy_from_slice(&path);
         uaccess::copy_out(stat, &uaccess::bytes_of(&st)[..version])?;
         return Ok(0);
     }
@@ -814,8 +868,8 @@ pub(super) fn kldstat(fileid: u64, stat: u64) -> SysResult {
 
 /// `kldfirstmod(fileid)`: the kernel's first module.
 pub(super) fn kldfirstmod(fileid: u64) -> SysResult {
-    if super::int(fileid) == HIDRAW_FILE
-        && let Some(m) = hidraw_module()
+    if let Some(l) = loaded_file(super::int(fileid))
+        && let Some(m) = loadable_module(l)
     {
         return Ok(u64::from(m.cast_unsigned()));
     }
@@ -831,18 +885,27 @@ pub(super) fn modnext(modid: u64) -> SysResult {
     let id = super::int(modid);
     match id {
         0 => Ok(1),
-        // The kernel's last, then the loaded file's.
-        _ if usize::try_from(id).is_ok_and(|i| i == MODULES.len()) => {
-            Ok(hidraw_module().map_or(0, |m| u64::from(m.cast_unsigned())))
-        }
+        // The kernel's last, then the loaded files'.
+        _ if usize::try_from(id).is_ok_and(|i| i == MODULES.len()) => Ok(next_loaded(id)),
+        _ if loadable_by_module(id).is_some() => Ok(next_loaded(id)),
         _ => modfnext(modid),
     }
+}
+
+/// The id of the first loaded loadable module after module `id`, or 0.
+fn next_loaded(id: i32) -> u64 {
+    LOADABLE
+        .iter()
+        .filter_map(loadable_module)
+        .filter(|m| *m > id)
+        .min()
+        .map_or(0, |m| u64::from(m.cast_unsigned()))
 }
 
 /// `modfnext(modid)`: the next module in `modid`'s file.
 pub(super) fn modfnext(modid: u64) -> SysResult {
     let (id, _) = module(super::int(modid))?;
-    Ok(if Some(id) == hidraw_module() {
+    Ok(if loadable_by_module(id).is_some() {
         0
     } else if usize::try_from(id).is_ok_and(|i| i < MODULES.len()) {
         u64::from(id.cast_unsigned()) + 1
@@ -898,8 +961,8 @@ pub(super) fn modstat(modid: u64, stat: u64) -> SysResult {
 /// `modfind(name)`: the id of the module `name`.
 pub(super) fn modfind(name: u64) -> SysResult {
     let name = uaccess::copy_in_str_vec(name, abi::linker::MAXMODNAME)?;
-    if name.as_slice() == HIDRAW_MODULE
-        && let Some(m) = hidraw_module()
+    if let Some(l) = LOADABLE.iter().find(|l| l.module == name.as_slice())
+        && let Some(m) = loadable_module(l)
     {
         return Ok(u64::from(m.cast_unsigned()));
     }

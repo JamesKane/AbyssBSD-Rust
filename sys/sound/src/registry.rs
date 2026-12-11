@@ -58,7 +58,11 @@ pub fn all() -> Vec<Arc<Pcm>> {
 /// The device with unit `unit`.
 #[must_use]
 pub fn unit(unit: u32) -> Option<Arc<Pcm>> {
-    DEVICES.lock().iter().find(|p| p.config().unit == unit).cloned()
+    DEVICES
+        .lock()
+        .iter()
+        .find(|p| p.config().unit == unit)
+        .cloned()
 }
 
 /// `hw.snd.default_unit`.

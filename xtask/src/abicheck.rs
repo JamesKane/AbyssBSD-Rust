@@ -43,7 +43,10 @@ const PARTS: &[(&str, &str)] = &[
 const PRIVATE: &[(&str, &str)] = &[
     ("ModuleStatV2", "sys/kern/kern_module.c"),
     ("MsdosfsArgs", "sys/fs/msdosfs/msdosfsmount.h"),
-    ("SndstiocNvArg32", "sys/sys/sndstat.h, under _KERNEL and COMPAT_FREEBSD32"),
+    (
+        "SndstiocNvArg32",
+        "sys/sys/sndstat.h, under _KERNEL and COMPAT_FREEBSD32",
+    ),
 ];
 
 /// The boundary structures `abi-check` would not check

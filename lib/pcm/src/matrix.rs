@@ -27,7 +27,11 @@ pub fn remap(src_channels: u8, dst_channels: u8, src: &[i32], dst: &mut [i32]) -
         return 0;
     }
     let frames = (src.len() / sc).min(dst.len() / dc);
-    for (s, d) in src.chunks_exact(sc).zip(dst.chunks_exact_mut(dc)).take(frames) {
+    for (s, d) in src
+        .chunks_exact(sc)
+        .zip(dst.chunks_exact_mut(dc))
+        .take(frames)
+    {
         if sc == dc {
             d.copy_from_slice(s);
         } else if sc == 1 {
@@ -94,7 +98,8 @@ mod tests {
         let mut rng = Rng(11);
         for sc in 1..=8u8 {
             for dc in 1..=8u8 {
-                let src: alloc::vec::Vec<i32> = (0..usize::from(sc) * 5).map(|_| rng.i32() >> 1).collect();
+                let src: alloc::vec::Vec<i32> =
+                    (0..usize::from(sc) * 5).map(|_| rng.i32() >> 1).collect();
                 let mut dst = vec![1; usize::from(dc) * 5];
                 assert_eq!(remap(sc, dc, &src, &mut dst), 5);
                 if sc == dc {

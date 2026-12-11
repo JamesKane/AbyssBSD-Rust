@@ -72,7 +72,12 @@ fn run(s: &Sleepable, pcm: &Arc<Pcm>, r: &Arc<Runner>) {
     let mut last = sched::now_ns();
     let mut owed: u64 = 0;
     while !r.quit.load(Ordering::Acquire) {
-        let _ = bus::manager().wait_timeout(s, &r.wake, &mut || r.quit.load(Ordering::Acquire), PERIOD_NS);
+        let _ = bus::manager().wait_timeout(
+            s,
+            &r.wake,
+            &mut || r.quit.load(Ordering::Acquire),
+            PERIOD_NS,
+        );
         let now = sched::now_ns();
         owed += now.saturating_sub(last) * u64::from(RATE);
         last = now;
@@ -87,6 +92,7 @@ fn run(s: &Sleepable, pcm: &Arc<Pcm>, r: &Arc<Runner>) {
         }
     }
     r.gone.store(true, Ordering::Release);
+    r.wake.wake_all();
 }
 
 /// `pcmN` of `snd_dummy`.
@@ -150,8 +156,10 @@ impl Driver for PcmDummy {
     fn start(&self, cx: &mut StartCx<'_, Self>) -> Result<(), AttachError> {
         let pcm = Arc::clone(&self.pcm);
         let r = Arc::clone(&self.runner);
-        sched::spawn("snd_dummy", sched::Priority::KERNEL, move |s| run(s, &pcm, &r))
-            .map_err(|_| AttachError::Device("no thread for the cycle"))?;
+        sched::spawn("snd_dummy", sched::Priority::KERNEL, move |s| {
+            run(s, &pcm, &r)
+        })
+        .map_err(|_| AttachError::Device("no thread for the cycle"))?;
         sound::registry::add(cx.sleepable(), Arc::clone(&self.pcm));
         Ok(())
     }
@@ -160,11 +168,40 @@ impl Driver for PcmDummy {
         sound::registry::remove(cx.sleepable(), &self.pcm);
         self.runner.quit.store(true, Ordering::Release);
         self.runner.wake.wake_all();
-        self.runner
-            .wake
-            .wait_until(cx.sleepable(), || self.runner.gone.load(Ordering::Acquire));
+        // The thread ends on its own within a period; it holds what it uses, and `stop` may not
+        // sleep.
     }
 }
 
 /// The declaration for the build's driver table.
 pub const DRIVER: DriverDecl = DriverDecl::of::<PcmDummy>();
+
+/// The `pcm` child of the nexus while the module is loaded.
+static CHILD: sync::SpinLock<Option<bus::DeviceId>> = sync::SpinLock::new(None);
+static LOADED: AtomicBool = AtomicBool::new(false);
+
+/// Whether `snd_dummy` is loaded.
+#[must_use]
+pub fn loaded() -> bool {
+    LOADED.load(Ordering::Acquire)
+}
+
+/// Loads or unloads `snd_dummy` (`kldload snd_dummy`, `kldunload snd_dummy`), under `nexus`: the
+/// call returns once the device has attached or detached, as the module's load and unload do.
+/// Returns whether it was loaded before.
+pub fn set_loaded(s: &Sleepable, nexus: bus::DeviceId, on: bool) -> bool {
+    let was = LOADED.swap(on, Ordering::AcqRel);
+    if was == on {
+        return was;
+    }
+    let m = bus::manager();
+    if on {
+        let c = m.add_child(s, nexus, Ident::Nexus("pcm"), None, alloc::vec![], &[]);
+        *CHILD.lock() = Some(c);
+        m.wait_settled(c, s);
+    } else if let Some(c) = CHILD.lock().take() {
+        let _ = m.detach(c, bus::DetachReason::Requested, s);
+        m.delete_child(c, bus::DetachReason::Forced, s);
+    }
+    was
+}

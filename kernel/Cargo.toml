@@ -80,6 +80,9 @@ drmn = { path = "../drivers/gpu/drmn" }
 sky1-pd = { path = "../platform/cix/sky1/pd" }
 panthor-driver = { path = "../drivers/gpu/arm/panthor/driver" }
 hda-driver = { path = "../drivers/sound/hda/driver" }
+snd-dummy = { path = "../drivers/sound/dummy" }
+sound = { path = "../sys/sound" }
+nv = { path = "../lib/data/nv" }
 vgapci = { path = "../drivers/gpu/vgapci" }
 nvme = { path = "../drivers/block/nvme" }
 rge = { path = "../drivers/net/rge" }

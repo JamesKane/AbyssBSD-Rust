@@ -27,6 +27,7 @@ rge = { path = "../../drivers/net/rge" }
 uart = { path = "../../drivers/char/uart" }
 umass = { path = "../../drivers/usb/umass" }
 hda-driver = { path = "../../drivers/sound/hda/driver" }
+snd-dummy = { path = "../../drivers/sound/dummy" }
 drmn = { path = "../../drivers/gpu/drmn" }
 vgapci = { path = "../../drivers/gpu/vgapci" }
 usbus = { path = "../../sys/usb" }

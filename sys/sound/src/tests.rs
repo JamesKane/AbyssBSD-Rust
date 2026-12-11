@@ -84,7 +84,10 @@ fn recorded_defaults() {
 fn recorded_geometry() {
     let p = device();
     let (d, _) = open(&p, false, true);
-    assert_eq!(ioc(&d, sc::SNDCTL_DSP_SETFRAGMENT, 0x7fff_0001), Ok(0x2000_0004));
+    assert_eq!(
+        ioc(&d, sc::SNDCTL_DSP_SETFRAGMENT, 0x7fff_0001),
+        Ok(0x2000_0004)
+    );
     assert_eq!(ioc(&d, sc::SNDCTL_DSP_GETBLKSIZE, 0), Ok(16));
     assert_eq!(ioc(&d, sc::SNDCTL_DSP_SUBDIVIDE, 4), Err(Errno::EINVAL));
     assert_eq!(ioc(&d, sc::SNDCTL_DSP_POLICY, 10), Ok(10));
@@ -93,9 +96,15 @@ fn recorded_geometry() {
     let mut a = [0u8; 16];
     ioctl::dsp_node(&d, sc::SNDCTL_DSP_GETOSPACE, &mut a).unwrap();
     let v = |a: &[u8; 16], i: usize| i32::from_ne_bytes(a[i * 4..i * 4 + 4].try_into().unwrap());
-    assert_eq!((v(&a, 0), v(&a, 1), v(&a, 2), v(&a, 3)), (2, 2, 65536, 131_072));
+    assert_eq!(
+        (v(&a, 0), v(&a, 1), v(&a, 2), v(&a, 3)),
+        (2, 2, 65536, 131_072)
+    );
     let (d2, _) = open(&p, false, true);
-    assert_eq!(ioc(&d2, sc::SNDCTL_DSP_SETFRAGMENT, (2 << 16) | 14), Ok((2 << 16) | 14));
+    assert_eq!(
+        ioc(&d2, sc::SNDCTL_DSP_SETFRAGMENT, (2 << 16) | 14),
+        Ok((2 << 16) | 14)
+    );
     ioctl::dsp_node(&d2, sc::SNDCTL_DSP_GETOSPACE, &mut a).unwrap();
     assert_eq!(v(&a, 3), 32768);
 }
@@ -156,7 +165,10 @@ fn no_format_change_once_started() {
     d.write(&[0u8; 16]).unwrap();
     assert_eq!(ioc(&d, sc::SNDCTL_DSP_SETFMT, 8), Err(Errno::EINVAL));
     assert_eq!(ioc(&d, sc::SNDCTL_DSP_SPEED, 22050), Err(Errno::EINVAL));
-    assert_eq!(ioctl::dsp_node(&d, sc::SNDCTL_DSP_SYNC, &mut []), Ok(Outcome::Sync));
+    assert_eq!(
+        ioctl::dsp_node(&d, sc::SNDCTL_DSP_SYNC, &mut []),
+        Ok(Outcome::Sync)
+    );
     d.sync_done();
     assert_eq!(ioc(&d, sc::SNDCTL_DSP_SETFMT, 8), Ok(8));
 }
@@ -167,7 +179,10 @@ fn rate_conversion_keeps_the_length() {
     let (d, _) = open(&p, false, true);
     assert_eq!(ioc(&d, sc::SNDCTL_DSP_SPEED, 24000), Ok(24000));
     assert_eq!(ioc(&d, sc::SNDCTL_DSP_CHANNELS, 1), Ok(1));
-    assert_eq!(ioc(&d, sc::SNDCTL_DSP_SETFRAGMENT, (8 << 16) | 12), Ok((8 << 16) | 12));
+    assert_eq!(
+        ioc(&d, sc::SNDCTL_DSP_SETFRAGMENT, (8 << 16) | 12),
+        Ok((8 << 16) | 12)
+    );
     // 0.1 s of 24 kHz mono is 2400 frames, 4800 bytes.
     assert_eq!(d.write(&[0x40u8; 4800]), Ok(4800));
     let mut out = alloc::vec![0i32; 4800 * 2];
@@ -198,7 +213,7 @@ fn capture_is_silence_with_the_right_length() {
 fn a_mapped_playback_buffer_plays_whatever_is_in_it() {
     let p = device();
     let (d, _) = open(&p, false, true);
-    let (mem, size) = d.map(true).unwrap();
+    let (mem, size) = d.map(1).unwrap();
     assert!(size >= 8192);
     mem.write_at(0, &[0x00, 0x10, 0x00, 0x10]);
     assert_eq!(ioc(&d, sc::SNDCTL_DSP_SETTRIGGER, 2), Ok(2));
@@ -217,9 +232,17 @@ fn mixer_matches_the_recording() {
     };
     assert_eq!(m(sc::SOUND_MIXER_READ_DEVMASK, 0), Ok(0x811));
     assert_eq!(m(sc::mixer_read(sc::SOUND_MIXER_PCM), 0), Ok(0x4b4b));
-    assert_eq!(m(sc::mixer_read(sc::SOUND_MIXER_BASS), 0), Err(Errno::ENXIO));
-    assert_eq!(m(sc::mixer_write(sc::SOUND_MIXER_VOLUME), 0xffff), Ok(0x6464));
-    assert_eq!(m(sc::SOUND_MIXER_WRITE_RECSRC, 0x80), Ok(0x800));
+    assert_eq!(
+        m(sc::mixer_read(sc::SOUND_MIXER_BASS), 0),
+        Err(Errno::ENXIO)
+    );
+    assert_eq!(
+        m(sc::mixer_write(sc::SOUND_MIXER_VOLUME), 0xffff),
+        Ok(0xffff)
+    );
+    assert_eq!(m(sc::mixer_read(sc::SOUND_MIXER_VOLUME), 0), Ok(0x6464));
+    assert_eq!(m(sc::SOUND_MIXER_WRITE_RECSRC, 0x80), Ok(0x80));
+    assert_eq!(m(sc::SOUND_MIXER_READ_RECSRC, 0), Ok(0x800));
     assert_eq!(m(sc::SOUND_MIXER_WRITE_MUTE, 0x10), Ok(0x10));
     assert_eq!(m(sc::SOUND_MIXER_READ_ENHANCE, 0), Err(Errno::ENXIO));
 }

@@ -6,8 +6,10 @@
 //! A request's argument is the bytes the kernel copied in; the reply is written back into them.
 //! Requests that wait (`SNDCTL_DSP_SYNC`) are the caller's: [`Outcome::Sync`] says so.
 
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
+use alloc::vec::Vec;
 use core::mem::offset_of;
+use sync::SpinLock;
 
 use abi::errno::Errno;
 use abi::soundcard as sc;
@@ -75,6 +77,10 @@ fn mixer(pcm: &Arc<Pcm>, req: u32, arg: &mut [u8]) -> Result<(), Errno> {
     let n = nr(req) as usize;
     let out = dir(req) & 0x4000_0000 != 0;
     let inp = dir(req) & 0x8000_0000 != 0;
+    if req == sc::SOUND_MIXER_INFO {
+        // Only the mixer node answers it.
+        return Err(Errno::EINVAL);
+    }
     let mut m = pcm.mixer.lock();
     let v = geti(arg, 0) as u32;
     let r: Result<u32, Errno> = match n as u32 {
@@ -101,7 +107,11 @@ fn mixer(pcm: &Arc<Pcm>, req: u32, arg: &mut [u8]) -> Result<(), Errno> {
         set_pcm_gain(pcm);
     }
     let v = r?;
-    puti(arg, 0, v as i32);
+    // A write gives back what it was given (FreeBSD's `mixer_ioctl_cmd` leaves the argument);
+    // only a read fills it.
+    if !inp {
+        puti(arg, 0, v as i32);
+    }
     Ok(())
 }
 
@@ -109,7 +119,11 @@ fn audioinfo(pcm: &Pcm, arg: &mut [u8], engine: bool) {
     let cfg = pcm.config();
     let u = cfg.unit as i32;
     let o = |f: usize| f;
-    puti(arg, o(offset_of!(sc::OssAudioinfo, dev)), if engine { u + 1 } else { u });
+    puti(
+        arg,
+        o(offset_of!(sc::OssAudioinfo, dev)),
+        if engine { u + 1 } else { u },
+    );
     let name = if engine {
         alloc::format!("dsp{}.virtual_play.0", cfg.unit)
     } else {
@@ -117,7 +131,11 @@ fn audioinfo(pcm: &Pcm, arg: &mut [u8], engine: bool) {
     };
     puts(arg, offset_of!(sc::OssAudioinfo, name), 64, &name);
     let caps = if engine {
-        sc::PCM_CAP_OUTPUT | sc::PCM_CAP_VIRTUAL | sc::PCM_CAP_TRIGGER | sc::PCM_CAP_MMAP | sc::PCM_CAP_REALTIME
+        sc::PCM_CAP_OUTPUT
+            | sc::PCM_CAP_VIRTUAL
+            | sc::PCM_CAP_TRIGGER
+            | sc::PCM_CAP_MMAP
+            | sc::PCM_CAP_REALTIME
     } else {
         sc::PCM_CAP_OUTPUT
             | sc::PCM_CAP_INPUT
@@ -134,10 +152,26 @@ fn audioinfo(pcm: &Pcm, arg: &mut [u8], engine: bool) {
     puti(arg, offset_of!(sc::OssAudioinfo, port_number), 0);
     puti(arg, offset_of!(sc::OssAudioinfo, mixer_dev), u);
     puti(arg, offset_of!(sc::OssAudioinfo, enabled), 1);
-    puti(arg, offset_of!(sc::OssAudioinfo, min_rate), cfg.hw.min_rate as i32);
-    puti(arg, offset_of!(sc::OssAudioinfo, max_rate), cfg.hw.max_rate as i32);
-    puti(arg, offset_of!(sc::OssAudioinfo, min_channels), i32::from(cfg.hw.min_channels));
-    puti(arg, offset_of!(sc::OssAudioinfo, max_channels), i32::from(cfg.hw.max_channels));
+    puti(
+        arg,
+        offset_of!(sc::OssAudioinfo, min_rate),
+        cfg.hw.min_rate as i32,
+    );
+    puti(
+        arg,
+        offset_of!(sc::OssAudioinfo, max_rate),
+        cfg.hw.max_rate as i32,
+    );
+    puti(
+        arg,
+        offset_of!(sc::OssAudioinfo, min_channels),
+        i32::from(cfg.hw.min_channels),
+    );
+    puti(
+        arg,
+        offset_of!(sc::OssAudioinfo, max_channels),
+        i32::from(cfg.hw.max_channels),
+    );
     puti(arg, offset_of!(sc::OssAudioinfo, latency), -1);
     puts(
         arg,
@@ -157,13 +191,32 @@ fn info(node: Node, req: u32, arg: &mut [u8]) -> Option<Result<(), Errno>> {
             Ok(())
         }
         sc::SNDCTL_SYSINFO => {
-            puts(arg, offset_of!(sc::OssSysinfo, product), 32, "FreeBSD native OSS ABI");
+            puts(
+                arg,
+                offset_of!(sc::OssSysinfo, product),
+                32,
+                "FreeBSD native OSS ABI",
+            );
             puts(arg, offset_of!(sc::OssSysinfo, version), 32, "1501000");
             puti(arg, offset_of!(sc::OssSysinfo, versionnum), 0x40000);
-            puti(arg, offset_of!(sc::OssSysinfo, numaudios), devs.len() as i32);
-            puti(arg, offset_of!(sc::OssSysinfo, nummixers), devs.len() as i32);
+            puti(
+                arg,
+                offset_of!(sc::OssSysinfo, numaudios),
+                devs.len() as i32,
+            );
+            puti(
+                arg,
+                offset_of!(sc::OssSysinfo, nummixers),
+                devs.len() as i32,
+            );
             puti(arg, offset_of!(sc::OssSysinfo, numcards), devs.len() as i32);
-            puti(arg, offset_of!(sc::OssSysinfo, numaudioengines), (devs.len() * 4) as i32);
+            puti(
+                arg,
+                offset_of!(sc::OssSysinfo, numaudioengines),
+                devs.iter()
+                    .map(|p| 2 + p.channels().iter().map(|d| d.directions()).sum::<usize>())
+                    .sum::<usize>() as i32,
+            );
             puts(arg, offset_of!(sc::OssSysinfo, license), 16, "BSD");
             Ok(())
         }
@@ -193,7 +246,12 @@ fn info(node: Node, req: u32, arg: &mut [u8]) -> Option<Result<(), Errno>> {
                 Some(p) => {
                     let u = p.config().unit as i32;
                     puti(arg, offset_of!(sc::OssMixerinfo, dev), u);
-                    puts(arg, offset_of!(sc::OssMixerinfo, name), 32, &alloc::format!("pcm{u}:mixer"));
+                    puts(
+                        arg,
+                        offset_of!(sc::OssMixerinfo, name),
+                        32,
+                        &alloc::format!("pcm{u}:mixer"),
+                    );
                     puti(arg, offset_of!(sc::OssMixerinfo, enabled), 1);
                     puti(arg, offset_of!(sc::OssMixerinfo, card_number), u);
                     Ok(())
@@ -215,7 +273,12 @@ fn info(node: Node, req: u32, arg: &mut [u8]) -> Option<Result<(), Errno>> {
 pub fn mixer_node(pcm: &Arc<Pcm>, req: u32, arg: &mut [u8]) -> Result<(), Errno> {
     if req == sc::SOUND_MIXER_INFO {
         let u = pcm.config().unit;
-        puts(arg, offset_of!(sc::MixerInfo, id), 16, &alloc::format!("pcm{u}:mixer"));
+        puts(
+            arg,
+            offset_of!(sc::MixerInfo, id),
+            16,
+            &alloc::format!("pcm{u}:mixer"),
+        );
         puts(arg, offset_of!(sc::MixerInfo, name), 32, &pcm.config().desc);
         let c = pcm.mixer.lock().modify_counter;
         puti(arg, offset_of!(sc::MixerInfo, modify_counter), c as i32);
@@ -231,11 +294,90 @@ pub fn mixer_node(pcm: &Arc<Pcm>, req: u32, arg: &mut [u8]) -> Result<(), Errno>
 }
 
 fn chan_mut(st: &mut crate::dsp::DspState, play: bool) -> Option<&mut Chan> {
-    if play { st.play.as_mut() } else { st.rec.as_mut() }
+    if play {
+        st.play.as_mut()
+    } else {
+        st.rec.as_mut()
+    }
 }
 
 fn log2_floor(v: usize) -> u32 {
     usize::BITS - 1 - v.max(1).leading_zeros()
+}
+
+/// Channels held until a group starts them together (`SNDCTL_DSP_SYNCGROUP`).
+struct Group {
+    id: i32,
+    members: Vec<(Weak<Dsp>, u32)>,
+}
+
+static GROUPS: SpinLock<(i32, Vec<Group>)> = SpinLock::new((0, Vec::new()));
+
+/// `SNDCTL_DSP_SYNCGROUP`: puts `d`'s channels of the `mode` asked into group `id`, a new one for
+/// 0. The channels stay stopped until [`syncstart`].
+fn syncgroup(d: &Arc<Dsp>, arg: &mut [u8]) -> Result<(), Errno> {
+    let id = geti(arg, offset_of!(sc::OssSyncgroup, id));
+    let mode = geti(arg, offset_of!(sc::OssSyncgroup, mode)) as u32;
+    let mut g = GROUPS.lock();
+    let id = if id == 0 {
+        g.0 += 1;
+        let n = g.0;
+        g.1.push(Group {
+            id: n,
+            members: Vec::new(),
+        });
+        n
+    } else {
+        id
+    };
+    let group = g.1.iter_mut().find(|x| x.id == id).ok_or(Errno::EINVAL)?;
+    group.members.retain(|(w, _)| w.strong_count() > 0);
+    group.members.push((Arc::downgrade(d), mode));
+    drop(g);
+    let mut st = d.st.lock();
+    if mode & sc::PCM_ENABLE_OUTPUT != 0
+        && let Some(c) = st.play.as_mut()
+    {
+        c.user_trigger = true;
+        c.running = false;
+    }
+    if mode & sc::PCM_ENABLE_INPUT != 0
+        && let Some(c) = st.rec.as_mut()
+    {
+        c.user_trigger = true;
+        c.running = false;
+    }
+    drop(st);
+    puti(arg, offset_of!(sc::OssSyncgroup, id), id);
+    Ok(())
+}
+
+/// `SNDCTL_DSP_SYNCSTART`: starts every channel of group `id` at once, and ends the group.
+fn syncstart(id: i32) -> Result<(), Errno> {
+    let members = {
+        let mut g = GROUPS.lock();
+        let at = g.1.iter().position(|x| x.id == id).ok_or(Errno::EINVAL)?;
+        g.1.remove(at).members
+    };
+    for (w, mode) in members {
+        let Some(d) = w.upgrade() else { continue };
+        let mut st = d.st.lock();
+        if mode & sc::PCM_ENABLE_OUTPUT != 0
+            && let Some(c) = st.play.as_mut()
+        {
+            c.user_trigger = false;
+            c.running = true;
+            c.started = true;
+        }
+        if mode & sc::PCM_ENABLE_INPUT != 0
+            && let Some(c) = st.rec.as_mut()
+        {
+            c.user_trigger = false;
+            c.running = true;
+            c.started = true;
+        }
+    }
+    Ok(())
 }
 
 /// `/dev/dsp`: `d`'s request `req`.
@@ -253,10 +395,17 @@ pub fn dsp_node(d: &Arc<Dsp>, req: u32, arg: &mut [u8]) -> Result<Outcome, Errno
     if group(req) == b'M' {
         return mixer(pcm, req, arg).map(|()| Outcome::Done);
     }
+    match req {
+        sc::SNDCTL_DSP_SYNCGROUP => return syncgroup(d, arg).map(|()| Outcome::Done),
+        sc::SNDCTL_DSP_SYNCSTART => return syncstart(geti(arg, 0)).map(|()| Outcome::Done),
+        _ => {}
+    }
     let v = geti(arg, 0);
     let mut st = d.st.lock();
-    let any_started = st.play.as_ref().is_some_and(|c| c.started) || st.rec.as_ref().is_some_and(|c| c.started);
-    let mapped = st.play.as_ref().is_some_and(|c| c.mapped) || st.rec.as_ref().is_some_and(|c| c.mapped);
+    let any_started =
+        st.play.as_ref().is_some_and(|c| c.started) || st.rec.as_ref().is_some_and(|c| c.started);
+    let mapped =
+        st.play.as_ref().is_some_and(|c| c.mapped) || st.rec.as_ref().is_some_and(|c| c.mapped);
     let both = st.play.is_some() && st.rec.is_some();
     macro_rules! each {
         ($c:ident => $body:expr) => {{
@@ -272,7 +421,8 @@ pub fn dsp_node(d: &Arc<Dsp>, req: u32, arg: &mut [u8]) -> Result<Outcome, Errno
             puti(arg, 0, all as i32);
         }
         sc::SNDCTL_DSP_GETCAPS => {
-            let mut caps = sc::PCM_CAP_REALTIME | sc::PCM_CAP_TRIGGER | sc::PCM_CAP_MMAP | sc::PCM_CAP_VIRTUAL;
+            let mut caps =
+                sc::PCM_CAP_REALTIME | sc::PCM_CAP_TRIGGER | sc::PCM_CAP_MMAP | sc::PCM_CAP_VIRTUAL;
             if both {
                 caps |= sc::PCM_CAP_DUPLEX;
             }
@@ -346,7 +496,15 @@ pub fn dsp_node(d: &Arc<Dsp>, req: u32, arg: &mut [u8]) -> Result<Outcome, Errno
                     Dsp::rebuilt(c, cfg);
                     if !c.frag_set { let p = pcm.settings.lock().latency; c.set_policy(p); }
                 });
-                puti(arg, 0, if stereo { i32::from(n) - 1 } else { i32::from(n) });
+                puti(
+                    arg,
+                    0,
+                    if stereo {
+                        i32::from(n) - 1
+                    } else {
+                        i32::from(n)
+                    },
+                );
             }
         }
         sc::SNDCTL_DSP_GETBLKSIZE => {
@@ -381,10 +539,18 @@ pub fn dsp_node(d: &Arc<Dsp>, req: u32, arg: &mut [u8]) -> Result<Outcome, Errno
                 });
             }
             let c = st.play.as_ref().or(st.rec.as_ref()).ok_or(Errno::EINVAL)?;
-            puti(arg, 0, ((c.blkcnt as i32) << 16) | log2_floor(c.blksz) as i32);
+            puti(
+                arg,
+                0,
+                ((c.blkcnt as i32) << 16) | log2_floor(c.blksz) as i32,
+            );
         }
         sc::SNDCTL_DSP_SUBDIVIDE => {
-            let frag_set = st.play.as_ref().or(st.rec.as_ref()).is_some_and(|c| c.frag_set);
+            let frag_set = st
+                .play
+                .as_ref()
+                .or(st.rec.as_ref())
+                .is_some_and(|c| c.frag_set);
             if frag_set || mapped || !matches!(v, 1 | 2 | 4 | 8 | 16) {
                 return Err(Errno::EINVAL);
             }
@@ -405,8 +571,16 @@ pub fn dsp_node(d: &Arc<Dsp>, req: u32, arg: &mut [u8]) -> Result<Outcome, Errno
         sc::SNDCTL_DSP_GETOSPACE | sc::SNDCTL_DSP_GETISPACE => {
             let c = chan_mut(&mut st, req == sc::SNDCTL_DSP_GETOSPACE).ok_or(Errno::EINVAL)?;
             let ready = c.ready();
-            puti(arg, offset_of!(sc::AudioBufInfo, fragments), (ready / c.blksz.max(1)) as i32);
-            puti(arg, offset_of!(sc::AudioBufInfo, fragstotal), c.blkcnt as i32);
+            puti(
+                arg,
+                offset_of!(sc::AudioBufInfo, fragments),
+                (ready / c.blksz.max(1)) as i32,
+            );
+            puti(
+                arg,
+                offset_of!(sc::AudioBufInfo, fragstotal),
+                c.blkcnt as i32,
+            );
             puti(arg, offset_of!(sc::AudioBufInfo, fragsize), c.blksz as i32);
             puti(arg, offset_of!(sc::AudioBufInfo, bytes), ready as i32);
         }
@@ -444,14 +618,23 @@ pub fn dsp_node(d: &Arc<Dsp>, req: u32, arg: &mut [u8]) -> Result<Outcome, Errno
         sc::SNDCTL_DSP_GETOPTR | sc::SNDCTL_DSP_GETIPTR => {
             let play = req == sc::SNDCTL_DSP_GETOPTR;
             let c = chan_mut(&mut st, play).ok_or(Errno::EINVAL)?;
-            let total = if play { c.ring.total_read() } else { c.ring.total_written() };
+            let total = c.ring.total_written();
+            let _ = play;
             puti(arg, offset_of!(sc::CountInfo, bytes), total as i32);
-            puti(arg, offset_of!(sc::CountInfo, blocks), (total / c.blksz.max(1) as u64) as i32);
+            puti(
+                arg,
+                offset_of!(sc::CountInfo, blocks),
+                (total / c.blksz.max(1) as u64) as i32,
+            );
             puti(arg, offset_of!(sc::CountInfo, ptr), c.ring.head() as i32);
         }
         sc::SNDCTL_DSP_GETPLAYVOL | sc::SNDCTL_DSP_GETRECVOL => {
             let c = chan_mut(&mut st, req == sc::SNDCTL_DSP_GETPLAYVOL).ok_or(Errno::EINVAL)?;
-            puti(arg, 0, (u32::from(c.volume.0) | u32::from(c.volume.1) << 8) as i32);
+            puti(
+                arg,
+                0,
+                (u32::from(c.volume.0) | u32::from(c.volume.1) << 8) as i32,
+            );
         }
         sc::SNDCTL_DSP_SETPLAYVOL | sc::SNDCTL_DSP_SETRECVOL => {
             let c = chan_mut(&mut st, req == sc::SNDCTL_DSP_SETPLAYVOL).ok_or(Errno::EINVAL)?;
@@ -481,7 +664,10 @@ pub fn dsp_node(d: &Arc<Dsp>, req: u32, arg: &mut [u8]) -> Result<Outcome, Errno
         }
         sc::SNDCTL_DSP_HALT | sc::SNDCTL_DSP_HALT_INPUT | sc::SNDCTL_DSP_HALT_OUTPUT => {
             drop(st);
-            d.halt(req != sc::SNDCTL_DSP_HALT_INPUT, req != sc::SNDCTL_DSP_HALT_OUTPUT);
+            d.halt(
+                req != sc::SNDCTL_DSP_HALT_INPUT,
+                req != sc::SNDCTL_DSP_HALT_OUTPUT,
+            );
             d.wake();
             return Ok(Outcome::Done);
         }

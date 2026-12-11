@@ -90,6 +90,7 @@ mod shutdown;
 mod signal;
 mod smp;
 mod softclock;
+mod sound;
 mod statclock;
 #[cfg(not(feature = "ktest"))]
 mod stress;
@@ -224,6 +225,7 @@ fn kmain(boot_info: PhysAddr) -> ! {
     random::sysctl_init(&s);
     shutdown::sysctl_init(&s);
     fido::sysctl_init(&s);
+    sound::sysctl_init(&s);
     vmmeter::init(&s);
     sync::meter::set_source(&uidinfo::SOURCE);
     ntp::sysctl_init(&s);

@@ -44,6 +44,7 @@ const SYSROOT_MEMBERS: &[&str] = &[
     "usr/lib/libjail.a",
     "usr/lib/libm.a",
     "usr/lib/libusb.a",
+    "usr/lib/libnv.a",
 ];
 
 /// Where the memory disk puts the test programs.

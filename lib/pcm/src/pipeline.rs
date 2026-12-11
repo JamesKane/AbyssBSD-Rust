@@ -4,10 +4,10 @@
 //! The matrix runs before the rate converter so that the converter works on the (usually fewer)
 //! destination channels. All allocation happens in [`Converter::new`].
 
+use crate::MAX_CHANNELS;
 use crate::format::{Format, decode, encode};
 use crate::matrix::remap;
 use crate::rate::{Quality, Resampler};
-use crate::MAX_CHANNELS;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -61,17 +61,31 @@ impl Converter {
     /// converter already owes (when it is raising the rate) is produced even with no source left.
     pub fn convert(&mut self, src: &[u8], dst: &mut [u8]) -> (usize, usize) {
         let (sfb, dfb) = (self.src.frame_bytes(), self.dst.frame_bytes());
-        let (sc, dc) = (usize::from(self.src.channels), usize::from(self.dst.channels));
+        let (sc, dc) = (
+            usize::from(self.src.channels),
+            usize::from(self.dst.channels),
+        );
         let mut src_frames = src.len() / sfb;
         let mut dst_frames = dst.len() / dfb;
         let (mut used_total, mut made_total) = (0usize, 0usize);
         while dst_frames > 0 {
             let n = src_frames.min(CHUNK);
-            let got = decode(self.src.sample, &src[used_total * sfb..(used_total + n) * sfb], &mut self.decoded[..n * sc]);
+            let got = decode(
+                self.src.sample,
+                &src[used_total * sfb..(used_total + n) * sfb],
+                &mut self.decoded[..n * sc],
+            );
             debug_assert_eq!(got, n * sc);
-            remap(self.src.channels, self.dst.channels, &self.decoded[..n * sc], &mut self.mapped[..n * dc]);
+            remap(
+                self.src.channels,
+                self.dst.channels,
+                &self.decoded[..n * sc],
+                &mut self.mapped[..n * dc],
+            );
             let room = dst_frames.min(OUT_CHUNK);
-            let (used, made) = self.rate.process(&self.mapped[..n * dc], &mut self.resampled[..room * dc]);
+            let (used, made) = self
+                .rate
+                .process(&self.mapped[..n * dc], &mut self.resampled[..room * dc]);
             encode(
                 self.dst.sample,
                 &self.resampled[..made * dc],
@@ -112,7 +126,12 @@ mod tests {
 
     #[test]
     fn format_and_channel_change() {
-        let mut c = conv(Format::new(F::U8, 1), 48000, Format::new(F::S16Be, 2), 48000);
+        let mut c = conv(
+            Format::new(F::U8, 1),
+            48000,
+            Format::new(F::S16Be, 2),
+            48000,
+        );
         let mut dst = [0u8; 8];
         assert_eq!(c.convert(&[0x80, 0xff], &mut dst), (2, 8));
         assert_eq!(dst, [0, 0, 0, 0, 0x7f, 0, 0x7f, 0]);
@@ -120,7 +139,12 @@ mod tests {
 
     #[test]
     fn partial_frames_are_left_alone() {
-        let mut c = conv(Format::new(F::S24Le, 2), 44100, Format::new(F::S16Le, 2), 48000);
+        let mut c = conv(
+            Format::new(F::S24Le, 2),
+            44100,
+            Format::new(F::S16Le, 2),
+            48000,
+        );
         let src = [1u8; 13];
         let mut dst = [0u8; 100];
         let (used, made) = c.convert(&src, &mut dst);
@@ -162,9 +186,27 @@ mod tests {
 
     #[test]
     fn rejects_bad_arguments_and_survives_random_input() {
-        assert!(Converter::new(Format::new(F::S16Le, 0), 48000, Format::new(F::S16Le, 2), 48000).is_none());
-        assert!(Converter::new(Format::new(F::S16Le, 2), 0, Format::new(F::S16Le, 2), 48000).is_none());
-        assert!(Converter::new(Format::new(F::S16Le, 2), 48000, Format::new(F::S16Le, 9), 48000).is_none());
+        assert!(
+            Converter::new(
+                Format::new(F::S16Le, 0),
+                48000,
+                Format::new(F::S16Le, 2),
+                48000
+            )
+            .is_none()
+        );
+        assert!(
+            Converter::new(Format::new(F::S16Le, 2), 0, Format::new(F::S16Le, 2), 48000).is_none()
+        );
+        assert!(
+            Converter::new(
+                Format::new(F::S16Le, 2),
+                48000,
+                Format::new(F::S16Le, 9),
+                48000
+            )
+            .is_none()
+        );
         let mut rng = Rng(8);
         for _ in 0..200 {
             let sf = Format::new(F::ALL[rng.below(18) as usize], rng.below(8) as u8 + 1);
