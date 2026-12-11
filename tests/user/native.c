@@ -289,6 +289,13 @@ trace_end(unsigned *total, unsigned *kevents)
 }
 
 /* The tap's frame `n` (the tap's ring holds `ring` frames; `n` is a frame number since it began). */
+/* The sample after `v` in the ramp, which wraps. */
+static int16_t
+ramp_next(int16_t v)
+{
+	return (v == -100 - 19999 ? -100 : (int16_t)(v - 1));
+}
+
 static void
 tap_frame(struct client *t, uint64_t n, int16_t *l, int16_t *r)
 {
@@ -527,7 +534,7 @@ main(void)
 
 		printf("native: moved at a sample: pcm0 ended at %d, pcm1 began at %d\n", lv0, fv1);
 		CHECK(a0 && a1, "ramp on both devices");
-		CHECK(a0 && a1 && fv1 == (int16_t)(lv0 - 1),
+		CHECK(a0 && a1 && fv1 == ramp_next(lv0),
 		    "the next sample: pcm0 ended at %d, pcm1 began at %d", lv0, fv1);
 		CHECK(a1 && l1 - f1 + 1 >= 1000, "pcm1 played %llu frames",
 		    (unsigned long long)(l1 - f1 + 1));
@@ -587,8 +594,11 @@ main(void)
 				silent++;
 				continue;
 			}
-			if (have_prev && (int16_t)(p - 1) != x)
+			if (have_prev && ramp_next(p) != x) {
 				jumps++;
+				printf("native: jump at tap frame %llu (detach at %llu): %d then %d\n",
+				    (unsigned long long)n, (unsigned long long)pos, p, x);
+			}
 			p = x;
 			prev = n;
 			have_prev = 1;
