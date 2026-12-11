@@ -406,11 +406,10 @@ question 7 arrives at.
 **A1 is done (2026-12-10).** `lib/pcm`, `lib/data/nv`, `sys/sound`, `kernel/src/sound.rs` (the nodes, `sndstat`, sysctls, events), and `drivers/sound/dummy`
 (`snd_dummy`, loaded by name with `kldload` as `hidraw` is). The requests match the recordings (`soundreq` and `soundflow` run on AbyssBSD diff clean but for
 fresh mixer levels and a `system()` step the boot shell cannot run); `tests/user/sound.c` passes on both instruction sets; the `sound` differential scenario
-(`mixer`, `sndctl`, `cat /dev/sndstat`) matches FreeBSD's output; and `sys/sound`'s ten cases pass, as they do on 15.1 with `snd_dummy` loaded (`kyua-sound-results.txt`). The kyua
-comparison (baseline: module not loaded) matches on the five cases it runs and skips the other five;
-`ABYSS_BOOT_EXTRA=snd_dummy_load=yes ABYSS_ATF=usr/tests/sys/sound cargo xtask --remote test --tier boot --case x86_64-bhyve-shell`
-loads the module at boot and runs all ten (all pass; the shell case's verdict then reports the five as "passed (FreeBSD: skipped)",
-which is the baseline's, not a difference in behaviour).
+(`mixer`, `sndctl`, `cat /dev/sndstat`) matches FreeBSD's output; and `sys/sound`'s ten cases pass under kyua, as they do on 15.1 (both guests load `snd_dummy` through
+`kld_list`; the baseline's lines for the five cases that need it were re-recorded with it loaded: `cargo xtask --remote kyua --only
+sys/sound` reports 10 of 10, no unlisted failures). The `sound` differential scenario matches on x86_64 (bhyve) and
+aarch64 (QEMU). `ABYSS_BOOT_EXTRA=snd_dummy_load=yes` loads the module at boot for the shell cases.
 
 A1 is all that M-D.3 waits on. A3 is what [WINDOWS-GAMES.md](WINDOWS-GAMES.md) stage W4 uses,
 though the games runtime can start on the `sound(4)` face after A2.
