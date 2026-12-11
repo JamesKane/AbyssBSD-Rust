@@ -1267,6 +1267,15 @@ const WARM_RESET_MARKER: &str = "logring: first boot marker";
 ///
 /// With `ufs_root`, the loader must find the kernel and the memory disk on
 /// a UFS2 partition (the ESP holds neither).
+/// `cmdline` and `ABYSS_BOOT_EXTRA`: more kernel command line (`snd_dummy_load=yes`), for a
+/// feature's tests.
+fn boot_cmdline(cmdline: &str) -> String {
+    match std::env::var("ABYSS_BOOT_EXTRA") {
+        Ok(v) if !v.is_empty() => format!("{cmdline} {v}"),
+        _ => cmdline.to_owned(),
+    }
+}
+
 fn shell(
     arch: Arch,
     vmm: Vmm,
@@ -1283,9 +1292,9 @@ fn shell(
     let ufs_root = cfg!(target_os = "freebsd");
     let lock = image::lock()?;
     let disk = if ufs_root {
-        image::build_ufs_root(arch, opts, "abyss.verifier=1")?
+        image::build_ufs_root(arch, opts, &boot_cmdline("abyss.verifier=1"))?
     } else {
-        image::build(arch, opts, "abyss.verifier=1")?
+        image::build(arch, opts, &boot_cmdline("abyss.verifier=1"))?
     };
     let suffix = match vmm {
         Vmm::Bhyve => "-bhyve",
@@ -1589,13 +1598,7 @@ fn boot(
         .filter(|v| !v.is_empty())
         .map(|v| format!(" abyss.test.only={v}"))
         .unwrap_or_default();
-    // `ABYSS_BOOT_EXTRA`: more kernel command line (`snd_dummy_load=yes`), for a feature's tests.
-    let extra = std::env::var("ABYSS_BOOT_EXTRA")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map(|v| format!(" {v}"))
-        .unwrap_or_default();
-    let cmdline = format!("{base} {}{only}{extra}", case.cmdline);
+    let cmdline = boot_cmdline(&format!("{base} {}{only}", case.cmdline));
     let cmdline = cmdline.trim();
     let lock = image::lock()?;
     let disk = image::build(
