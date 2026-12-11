@@ -905,6 +905,9 @@ pub(crate) const FREEBSD_TESTS: &[Step] = &[step(
 // whose results may differ here yet, with why.
 use crate::kyua::{BASELINE as KYUA_BASELINE, KNOWN_FAILURES as KYUA_KNOWN};
 
+/// FreeBSD 15.1's results for `sys/sound` with `snd_dummy` loaded.
+const SOUND_LOADED: &str = "tests/corpus/freebsd/sound/qemu-nodevice/kyua-sound-results.txt";
+
 /// The `atf:` lines in `console` against FreeBSD's results: every case
 /// FreeBSD has in [`crate::image::FREEBSD_TESTS`], that this architecture's programs list
 /// (`atf-case:` lines), must run and end as it does there (its result's
@@ -912,13 +915,32 @@ use crate::kyua::{BASELINE as KYUA_BASELINE, KNOWN_FAILURES as KYUA_KNOWN};
 pub(crate) fn atf_verdict(console: &str) -> Result<usize> {
     let root = crate::util::root();
     let baseline = fs::read_to_string(root.join(KYUA_BASELINE))?;
-    let freebsd: std::collections::HashMap<&str, &str> = baseline
+    let mut freebsd: std::collections::HashMap<&str, &str> = baseline
         .lines()
         .filter_map(|l| {
             let mut f = l.split('\t');
             Some((f.next()?, f.next()?))
         })
         .collect();
+    // The baseline ran without `snd_dummy` loaded, so `sys/sound`'s cases that need it were
+    // skipped. A run that loads it at boot (`ABYSS_BOOT_EXTRA=snd_dummy_load=yes`) is
+    // compared with FreeBSD 15.1's own run with it loaded (the corpus).
+    let loaded = std::env::var("ABYSS_BOOT_EXTRA").is_ok_and(|v| v.contains("snd_dummy_load=yes"));
+    let corpus = if loaded {
+        fs::read_to_string(root.join(SOUND_LOADED))?
+    } else {
+        String::new()
+    };
+    let cases: Vec<(String, &str)> = corpus
+        .lines()
+        .filter_map(|l| {
+            let (case, rest) = l.split_once("  ->  ")?;
+            Some((format!("sys/sound/{case}"), rest.split_whitespace().next()?))
+        })
+        .collect();
+    for (case, result) in &cases {
+        freebsd.insert(case, result);
+    }
     let known = fs::read_to_string(root.join(KYUA_KNOWN))?;
     let known: Vec<&str> = known
         .lines()
