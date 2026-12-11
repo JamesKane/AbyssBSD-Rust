@@ -464,10 +464,11 @@ fn channel(p: &Pcm, play: bool) -> nv::NvList {
     num(&mut l, "right_volume", 45);
     num(&mut l, "hwbuf_format", fmt);
     num(&mut l, "hwbuf_rate", rate);
-    num(&mut l, "hwbuf_size", 2048);
-    num(&mut l, "hwbuf_blksz", 1024);
-    num(&mut l, "hwbuf_blkcnt", 2);
-    num(&mut l, "hwbuf_free", 2048);
+    let (size, blksz) = c.hw_buffer;
+    num(&mut l, "hwbuf_size", u64::from(size));
+    num(&mut l, "hwbuf_blksz", u64::from(blksz));
+    num(&mut l, "hwbuf_blkcnt", u64::from(size / blksz.max(1)));
+    num(&mut l, "hwbuf_free", u64::from(size));
     num(&mut l, "hwbuf_ready", 0);
     num(&mut l, "swbuf_format", fmt);
     num(&mut l, "swbuf_rate", rate);

@@ -292,3 +292,4 @@ stays here with what was tried, so that a second sighting starts from it.
 | Reported delay (`SNDCTL_DSP_GETODELAY`) | Leaves out the mixing parent's buffer | The whole path's delay | Clients synchronize sound with picture by it |
 | `hw.snd.follow_default` | Does not exist: a channel stays on its unit | New; 0 by default (as FreeBSD), 1 in the desktop's profile | Streams survive a change of default or a detach |
 | `/dev/sound` and its `devd` events | Do not exist | New: the native stream interface | AUDIO.md §6 |
+| HD Audio hardware buffer (`hwbuf_size`, `hwbuf_blksz` in `sndstat`'s nvlist) | 512 bytes for playback and 2048 for capture, with an interrupt per block | 16384 bytes in four blocks for both, kept ahead of the link position by a polled thread (4 ms) | A 512-byte ring needs the controller's interrupt; ours reads the position (`LPIB`) instead, until the interrupt path is measured on metal (AUDIO.md A4) |

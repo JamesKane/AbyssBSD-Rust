@@ -48,6 +48,7 @@ fn device() -> Arc<Pcm> {
         mix_rate: 48000,
         alias: None,
         attach_info: String::new(),
+        hw_buffer: (2048, 1024),
     })
 }
 

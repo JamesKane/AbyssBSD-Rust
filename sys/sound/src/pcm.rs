@@ -44,6 +44,8 @@ pub struct PcmConfig {
     pub mix_rate: u32,
     /// The name `/dev/dsp.<alias>` links to the device by.
     pub alias: Option<String>,
+    /// The hardware buffer's size and block size in bytes, as `sndstat` reports them.
+    pub hw_buffer: (u32, u32),
     /// What the attach line says after the description (`at nid 3 and 5 on hdaa0`), if more than
     /// the bus says.
     pub attach_info: String,

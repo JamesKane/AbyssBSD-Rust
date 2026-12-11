@@ -143,6 +143,7 @@ impl Driver for PcmDummy {
             mix_rate: RATE,
             alias: Some("dummy".into()),
             attach_info: String::new(),
+            hw_buffer: (2048, 1024),
         };
         Ok(Self {
             pcm: Pcm::with_memory(cfg, factory(tag)),

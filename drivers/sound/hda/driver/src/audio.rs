@@ -761,6 +761,11 @@ impl Driver for HdaPcm {
             mix_format: Format::new(SampleFormat::S16Le, 2),
             mix_rate: RATE,
             alias: None,
+            // Ours is a polled ring, not FreeBSD's 512 bytes with an interrupt per block.
+            hw_buffer: (
+                u32::try_from(BUFFER_BYTES).unwrap_or(0),
+                u32::try_from(BUFFER_BYTES / FRAGMENTS).unwrap_or(0),
+            ),
             attach_info: alloc::format!(" {at} on hdaa{}", seed.hdaa_unit),
         };
         let pcm = Pcm::with_memory(cfg, factory(tag));
