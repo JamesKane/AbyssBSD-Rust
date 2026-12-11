@@ -8,21 +8,45 @@ use core::sync::atomic::{AtomicI32, Ordering};
 
 use sync::SpinLock;
 
+use sched::Sleepable;
+use sync::Once;
+
 use crate::pcm::Pcm;
+
+/// What the kernel does when a device appears or goes: its nodes, sysctls, and events.
+pub trait Observer: Send + Sync {
+    fn added(&self, s: &Sleepable, p: &Arc<Pcm>);
+    fn removed(&self, s: &Sleepable, p: &Arc<Pcm>);
+}
+
+static OBSERVER: Once<&'static dyn Observer> = Once::new();
+
+/// Installs the kernel's observer, once.
+pub fn set_observer(o: &'static dyn Observer) {
+    let _ = OBSERVER.set(o);
+}
 
 static DEVICES: SpinLock<Vec<Arc<Pcm>>> = SpinLock::new(Vec::new());
 static DEFAULT_UNIT: AtomicI32 = AtomicI32::new(0);
 
 /// Adds a device, in unit order.
-pub fn add(p: Arc<Pcm>) {
-    let mut d = DEVICES.lock();
-    d.push(p);
-    d.sort_by_key(|p| p.config().unit);
+pub fn add(s: &Sleepable, p: Arc<Pcm>) {
+    {
+        let mut d = DEVICES.lock();
+        d.push(Arc::clone(&p));
+        d.sort_by_key(|p| p.config().unit);
+    }
+    if let Some(o) = OBSERVER.get() {
+        o.added(s, &p);
+    }
 }
 
 /// Takes a device away.
-pub fn remove(p: &Arc<Pcm>) {
+pub fn remove(s: &Sleepable, p: &Arc<Pcm>) {
     DEVICES.lock().retain(|x| !Arc::ptr_eq(x, p));
+    if let Some(o) = OBSERVER.get() {
+        o.removed(s, p);
+    }
 }
 
 /// Every device, by unit.

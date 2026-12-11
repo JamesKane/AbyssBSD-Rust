@@ -46,6 +46,7 @@ fn device() -> Arc<Pcm> {
         },
         mix_format: Format::new(SampleFormat::S16Le, 2),
         mix_rate: 48000,
+        alias: None,
     })
 }
 

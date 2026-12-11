@@ -1,0 +1,17 @@
+[package]
+name = "snd-dummy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bus = { path = "../../../sys/bus" }
+sched = { path = "../../../sys/sched" }
+sound = { path = "../../../sys/sound" }
+pcm = { path = "../../../lib/pcm" }
+sync = { path = "../../../sys/sync" }
+vm = { path = "../../../sys/vm" }
+
+[lints]
+workspace = true

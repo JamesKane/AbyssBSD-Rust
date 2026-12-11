@@ -1001,6 +1001,10 @@ name = "nicwatch"
 version = "0.0.0"
 
 [[package]]
+name = "nv"
+version = "0.0.0"
+
+[[package]]
 name = "nvgpu"
 version = "0.0.0"
 dependencies = [
@@ -1319,6 +1323,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "snd-dummy"
+version = "0.0.0"
+dependencies = [
+ "bus",
+ "pcm",
+ "sched",
+ "sound",
+ "sync",
+ "vm",
+]
+
+[[package]]
 name = "socket"
 version = "0.0.0"
 dependencies = [
@@ -1334,6 +1350,7 @@ version = "0.0.0"
 dependencies = [
  "abi",
  "pcm",
+ "sched",
  "sync",
 ]
 

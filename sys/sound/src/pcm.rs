@@ -42,6 +42,8 @@ pub struct PcmConfig {
     /// The format and rate the device mixes in (`vchanformat`, `vchanrate`).
     pub mix_format: Format,
     pub mix_rate: u32,
+    /// The name `/dev/dsp.<alias>` links to the device by.
+    pub alias: Option<String>,
 }
 
 /// Tells whoever waits on a channel that it changed (a thread asleep in `read`, `poll`, `kqueue`).

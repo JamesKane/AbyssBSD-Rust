@@ -13,6 +13,11 @@ use sync::SpinLock;
 pub trait Memory: Send + Sync {
     /// The size in bytes.
     fn len(&self) -> usize;
+    /// The physical address of byte 0 when the memory is one run of physical pages (what a
+    /// program maps), else `None`.
+    fn physical(&self) -> Option<u64> {
+        None
+    }
     /// Whether it has no bytes.
     fn is_empty(&self) -> bool {
         self.len() == 0
