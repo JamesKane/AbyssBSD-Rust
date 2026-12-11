@@ -88,6 +88,12 @@ fn run_ubench_vt(s: &Sleepable) -> bool {
     run_waiting(s, PATH, &[PATH, b"vt"])
 }
 
+/// The `snd` suite: `ubench snd`, from the memory disk as `vt`'s.
+fn run_ubench_snd(s: &Sleepable) -> bool {
+    const PATH: &[u8] = b"/usr/bench/ubench";
+    run_waiting(s, PATH, &[PATH, b"snd"])
+}
+
 /// Runs `path` and waits; whether it exited with 0.
 /// Under the profiler, `UB_PROF` has `ubench` sample each storm phase
 /// apart, for longer.
@@ -116,6 +122,7 @@ pub(crate) fn run(s: &Sleepable, suite: &str) -> bool {
         "p6.unix" => return run_ubench_p6_unix(s),
         "p6.pty" => return run_ubench_p6_pty(s),
         "vt" => return run_ubench_vt(s),
+        "snd" => return run_ubench_snd(s),
         _ => {}
     }
     let body: fn(&Sleepable) = match suite {

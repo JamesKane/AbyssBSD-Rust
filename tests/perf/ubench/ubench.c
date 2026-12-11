@@ -41,6 +41,9 @@
 
 #include <sys/param.h>
 #include <sys/consio.h>
+#include <sys/linker.h>
+#include <sys/module.h>
+#include <sys/soundcard.h>
 #include <sys/cpuset.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
@@ -1119,6 +1122,122 @@ suite_vt(void)
 	throughput("vt.hidden", op_vt_cat, NULL);
 	close(visible);
 	close(hidden);
+}
+
+/*
+ * Suite snd: sound(4) on snd_dummy, which both systems have as a module (loaded here). What it
+ * measures is what needs no real time to pass: the mixer's requests, the sndstat text, opening
+ * and configuring a channel, and the write call that fills a channel whose trigger is off.
+ * (Processor time per second of audio played needs the device's pace, which a short run cannot
+ * average: docs/AUDIO.md section 10.)
+ */
+static int snd_mixer = -1, snd_dsp = -1;
+static char snd_buf[4096];
+
+static uint64_t
+op_snd_ctl(void *arg __unused)
+{
+	int v;
+
+	for (int i = 0; i < 500; i++) {
+		if (ioctl(snd_mixer, SOUND_MIXER_READ_VOLUME, &v) != 0)
+			die("SOUND_MIXER_READ_VOLUME");
+		v = 40 | 40 << 8;
+		if (ioctl(snd_mixer, SOUND_MIXER_WRITE_VOLUME, &v) != 0)
+			die("SOUND_MIXER_WRITE_VOLUME");
+	}
+	return (1000);
+}
+
+static uint64_t
+op_snd_sndstat(void *arg __unused)
+{
+	char text[1024];
+
+	for (int i = 0; i < 100; i++) {
+		int fd = open("/dev/sndstat", O_RDONLY);
+
+		if (fd < 0 || read(fd, text, sizeof(text)) <= 0)
+			die("/dev/sndstat");
+		close(fd);
+	}
+	return (100);
+}
+
+static uint64_t
+op_snd_open(void *arg __unused)
+{
+	for (int i = 0; i < 50; i++) {
+		int fd = open("/dev/dsp.dummy", O_WRONLY), v;
+
+		if (fd < 0)
+			die("open dsp");
+		v = AFMT_S16_LE;
+		if (ioctl(fd, SNDCTL_DSP_SETFMT, &v) != 0)
+			die("SNDCTL_DSP_SETFMT");
+		v = 2;
+		if (ioctl(fd, SNDCTL_DSP_CHANNELS, &v) != 0)
+			die("SNDCTL_DSP_CHANNELS");
+		v = 48000;
+		if (ioctl(fd, SNDCTL_DSP_SPEED, &v) != 0)
+			die("SNDCTL_DSP_SPEED");
+		close(fd);
+	}
+	return (50);
+}
+
+/* Fills the channel with 4 KiB writes until it is full, then empties it: one op is one write. */
+static uint64_t
+op_snd_write(void *arg __unused)
+{
+	uint64_t n = 0;
+
+	for (;;) {
+		ssize_t w = write(snd_dsp, snd_buf, sizeof(snd_buf));
+
+		if (w < 0 && errno == EAGAIN)
+			break;
+		if (w <= 0)
+			die("write dsp");
+		n++;
+	}
+	if (ioctl(snd_dsp, SNDCTL_DSP_RESET, 0) != 0)
+		die("SNDCTL_DSP_RESET");
+	return (n);
+}
+
+static void
+suite_snd(void)
+{
+	int v;
+
+	if (kldfind("snd_dummy") < 0 && kldload("snd_dummy") < 0)
+		die("kldload snd_dummy");
+	for (int i = 0; i < 200 && access("/dev/dsp.dummy", F_OK) != 0; i++)
+		usleep(10000);
+	if ((snd_mixer = open("/dev/mixer0", O_RDWR)) < 0)
+		die("open mixer");
+	throughput("snd.ctl", op_snd_ctl, NULL);
+	throughput("snd.sndstat", op_snd_sndstat, NULL);
+	throughput("snd.open", op_snd_open, NULL);
+	if ((snd_dsp = open("/dev/dsp.dummy", O_WRONLY | O_NONBLOCK)) < 0)
+		die("open dsp");
+	v = AFMT_S16_LE;
+	if (ioctl(snd_dsp, SNDCTL_DSP_SETFMT, &v) != 0)
+		die("SNDCTL_DSP_SETFMT");
+	v = 2;
+	if (ioctl(snd_dsp, SNDCTL_DSP_CHANNELS, &v) != 0)
+		die("SNDCTL_DSP_CHANNELS");
+	v = 48000;
+	if (ioctl(snd_dsp, SNDCTL_DSP_SPEED, &v) != 0)
+		die("SNDCTL_DSP_SPEED");
+	/* Trigger off: nothing drains the channel while the writes fill it. */
+	v = 0;
+	if (ioctl(snd_dsp, SNDCTL_DSP_SETTRIGGER, &v) != 0)
+		die("SNDCTL_DSP_SETTRIGGER");
+	throughput("snd.write", op_snd_write, NULL);
+	close(snd_dsp);
+	close(snd_mixer);
 }
 
 static void
@@ -2674,12 +2793,13 @@ main(int argc, char **argv)
 		;
 	else if (argc != 2 || (strcmp(argv[1], "p4") != 0 &&
 	    strcmp(argv[1], "p5") != 0 && strcmp(argv[1], "vt") != 0 &&
+	    strcmp(argv[1], "snd") != 0 &&
 	    !(UB_HAS_P6 && (strcmp(argv[1], "p6") == 0 ||
 	    strcmp(argv[1], "p6.thr") == 0 ||
 	    strcmp(argv[1], "p6.event") == 0 ||
 	    strcmp(argv[1], "p6.unix") == 0 ||
 	    strcmp(argv[1], "p6.pty") == 0)))) {
-		fprintf(stderr, "usage: ubench p4 | p5 | vt%s\n",
+		fprintf(stderr, "usage: ubench p4 | p5 | vt | snd%s\n",
 		    UB_HAS_P6 ? " | p6 | p6.thr | p6.event | p6.unix | p6.pty"
 		    " | p7 PEER | p7.peer ADDR" : "");
 		return (2);
@@ -2706,6 +2826,8 @@ main(int argc, char **argv)
 		suite_p5();
 	else if (strcmp(argv[1], "vt") == 0)
 		suite_vt();
+	else if (strcmp(argv[1], "snd") == 0)
+		suite_snd();
 #ifdef UB_P6
 	else if (strcmp(argv[1], "p6.thr") == 0)
 		suite_thr();	/* the components that run everywhere yet */
