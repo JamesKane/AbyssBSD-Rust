@@ -614,7 +614,7 @@ pub(super) fn kldload(s: &sched::Sleepable, file: u64) -> SysResult {
         if (l.set)(s, true) {
             return Err(Errno::EEXIST);
         }
-        return Ok(l.file as u64);
+        return Ok(u64::from(l.file.cast_unsigned()));
     }
     if BUILT_IN.contains(&name) {
         Err(Errno::EEXIST)
@@ -785,7 +785,7 @@ pub(super) fn kldnext(fileid: u64) -> SysResult {
         LOADABLE
             .iter()
             .find(|l| l.file > id && (l.loaded)())
-            .map_or(0, |l| l.file as u64)
+            .map_or(0, |l| u64::from(l.file.cast_unsigned()))
     };
     match super::int(fileid) {
         0 => Ok(KERNEL_FILE as u64),
@@ -807,7 +807,7 @@ pub(super) fn kldfind(file: u64) -> SysResult {
         .iter()
         .find(|l| (l.loaded)() && name.strip_suffix(b".ko").unwrap_or(name) == l.name)
     {
-        return Ok(l.file as u64);
+        return Ok(u64::from(l.file.cast_unsigned()));
     }
     if name == b"kernel" || module.is_some() {
         Ok(KERNEL_FILE as u64)

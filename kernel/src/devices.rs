@@ -418,6 +418,10 @@ pub(crate) fn init(s: &Sleepable) {
         }
     }
     let _ = NEXUS.set(nexus);
+    // `snd_dummy_load="YES"`, likewise.
+    if crate::boot::value("snd_dummy_load").is_some_and(|v| v.eq_ignore_ascii_case("yes")) {
+        snd_dummy::set_loaded(s, nexus, true);
+    }
     // The GTDT's non-secure SBSA watchdogs.
     #[cfg(target_arch = "aarch64")]
     for w in sbsa_watchdogs() {

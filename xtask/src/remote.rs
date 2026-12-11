@@ -109,6 +109,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         "ABYSS_ATF_TIMEOUT",
         "ABYSS_DIFF",
         "ABYSS_TEST_ONLY",
+        "ABYSS_BOOT_EXTRA",
         "ABYSS_PERF_CMDLINE",
         "ABYSS_NTP",
         "ABYSS_ROOT_FREE",

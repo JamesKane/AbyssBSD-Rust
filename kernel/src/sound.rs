@@ -875,7 +875,7 @@ pub(crate) fn sysctl_init(s: &Sleepable) {
             "default sound device",
             0,
             Value::Int(Box::new(registry::default_unit)),
-            sysctl::int_writer(|v| registry::set_default_unit(v)),
+            sysctl::int_writer(registry::set_default_unit),
         );
         for n in [
             "default_auto",

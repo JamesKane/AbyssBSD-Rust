@@ -1589,7 +1589,13 @@ fn boot(
         .filter(|v| !v.is_empty())
         .map(|v| format!(" abyss.test.only={v}"))
         .unwrap_or_default();
-    let cmdline = format!("{base} {}{only}", case.cmdline);
+    // `ABYSS_BOOT_EXTRA`: more kernel command line (`snd_dummy_load=yes`), for a feature's tests.
+    let extra = std::env::var("ABYSS_BOOT_EXTRA")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(|v| format!(" {v}"))
+        .unwrap_or_default();
+    let cmdline = format!("{base} {}{only}{extra}", case.cmdline);
     let cmdline = cmdline.trim();
     let lock = image::lock()?;
     let disk = image::build(

@@ -336,6 +336,12 @@ for e in $(progs); do
 			fi
 			kmods=$($p -l | sed -n "/^ident: $c\$/,/^\$/s/^require.kmods: //p")
 			kmods=${kmods:-$pkmods}
+			# One loaded at boot (`snd_dummy_load=yes`) is there.
+			missing=
+			for m in $kmods; do
+				/sbin/kldstat -q -n $m.ko 2> /dev/null || missing="$missing $m"
+			done
+			kmods=${missing# }
 			if [ -n "$kmods" ]; then
 				echo "atf: ${p#/usr/tests/}:$c skipped: Required kmods are not loaded: $kmods."
 				rmdir $w
