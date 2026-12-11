@@ -441,19 +441,35 @@ impl Stream {
     /// Takes the stream off its device and puts it on `to`: the ring and the position stay, so
     /// the first cycle on the new device continues from the frame the old one stopped at.
     fn move_to(self: &Arc<Self>, to: Option<Arc<Pcm>>) {
-        self.leave(to.as_ref());
-        if let Some(p) = &to {
-            p.attach_natives(core::slice::from_ref(self));
-        }
-        self.publish_now();
-        self.waker.wake();
+        Self::move_all(core::slice::from_ref(self), to.as_ref());
     }
 
-    /// Several streams to one device at once, so that no cycle of it sees some of them and not
-    /// the others (a tap and the stream it taps, leaving a device together).
+    /// Several streams to one device at once, so that no cycle of either device sees some of them
+    /// and not the others (a tap and the stream it taps, leaving a device together).
     fn move_all(streams: &[Arc<Self>], to: Option<&Arc<Pcm>>) {
+        // Off the old devices, each device's streams in one step. Not while holding a stream's
+        // lock: a cycle takes the device's, then the stream's.
+        let mut olds: Vec<(Arc<Pcm>, Vec<Arc<Self>>)> = Vec::new();
         for s in streams {
-            s.leave(to);
+            if let Some(o) = s.st.lock().route.take() {
+                match olds.iter_mut().find(|(p, _)| Arc::ptr_eq(p, &o)) {
+                    Some((_, group)) => group.push(Arc::clone(s)),
+                    None => olds.push((o, alloc::vec![Arc::clone(s)])),
+                }
+            }
+        }
+        for (o, group) in &olds {
+            o.detach_natives(group);
+        }
+        for s in streams {
+            let mut st = s.st.lock();
+            st.conv = None;
+            st.route = to.cloned();
+            if let Some(p) = to {
+                st.conv = s.converter(p.config());
+            }
+            // The new device counts its own frames.
+            st.device_frames = 0;
         }
         if let Some(p) = to {
             p.attach_natives(streams);
@@ -462,23 +478,6 @@ impl Stream {
             s.publish_now();
             s.waker.wake();
         }
-    }
-
-    /// The first half of a move: off the old device, set for the new.
-    fn leave(self: &Arc<Self>, to: Option<&Arc<Pcm>>) {
-        let old = self.st.lock().route.take();
-        if let Some(o) = &old {
-            // Not while holding the stream's lock: the cycle takes the device's, then ours.
-            o.detach_native(self);
-        }
-        let mut st = self.st.lock();
-        st.conv = None;
-        st.route = to.cloned();
-        if let Some(p) = to {
-            st.conv = self.converter(p.config());
-        }
-        // The new device counts its own frames.
-        st.device_frames = 0;
     }
 
     fn converter(&self, cfg: &PcmConfig) -> Option<Converter> {

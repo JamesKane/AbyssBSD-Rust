@@ -272,10 +272,12 @@ impl Pcm {
         sc.active_native.reserve(need);
     }
 
-    /// Takes a native stream off the device's cycle.
-    pub(crate) fn detach_native(&self, st: &Arc<Stream>) {
+    /// Takes native streams off the device's cycle, all between two cycles.
+    pub(crate) fn detach_natives(&self, rm: &[Arc<Stream>]) {
         let _sc = self.scratch.lock();
-        self.natives.lock().retain(|x| !Arc::ptr_eq(x, st));
+        self.natives
+            .lock()
+            .retain(|x| !rm.iter().any(|r| Arc::ptr_eq(x, r)));
     }
 
     /// One hardware period of `frames` frames: every running playback channel contributes into the
