@@ -13,7 +13,9 @@ use crate::util::{self, Result};
 
 const SPDX: &str = "// SPDX-License-Identifier: BSD-2-Clause";
 const SPDX_MIT: &str = "// SPDX-License-Identifier: MIT";
-const SKIP_DIRS: &[&str] = &["target", "build", ".git", ".cargo"];
+/// `.claude` holds other branches' working trees (`.claude/worktrees/*`), each of which is
+/// checked from its own root, not as part of this one.
+const SKIP_DIRS: &[&str] = &["target", "build", ".git", ".cargo", ".claude"];
 
 pub(crate) fn cmd(args: Args) -> Result<()> {
     args.finish()?;
