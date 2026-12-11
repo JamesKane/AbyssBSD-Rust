@@ -8620,14 +8620,14 @@ sys/ses/nondestructive:getencname	skipped	Required program 'sg_inq' not found in
 sys/ses/nondestructive:getencstat	skipped	Required program 'sg_ses' not found in PATH
 sys/ses/nondestructive:getnelm	skipped	Required program 'sg_ses' not found in PATH
 sys/ses/nondestructive:getstring	skipped	Required program 'sg_ses' not found in PATH
-sys/sound/mmap:mmap_buffer_lifetime	skipped	Required kmods are not loaded: snd_dummy.
-sys/sound/mmap:mmap_offset_overflow	skipped	Required kmods are not loaded: snd_dummy.
+sys/sound/mmap:mmap_buffer_lifetime	passed
+sys/sound/mmap:mmap_offset_overflow	passed
 sys/sound/pcm_read_write:pcm_format_bits	passed
 sys/sound/pcm_read_write:pcm_read	passed
 sys/sound/pcm_read_write:pcm_write	passed
-sys/sound/polling:poll_kqueue	skipped	Required kmods are not loaded: snd_dummy.
-sys/sound/polling:poll_poll	skipped	Required kmods are not loaded: snd_dummy.
-sys/sound/polling:poll_select	skipped	Required kmods are not loaded: snd_dummy.
+sys/sound/polling:poll_kqueue	passed
+sys/sound/polling:poll_poll	passed
+sys/sound/polling:poll_select	passed
 sys/sound/sndstat:sndstat_nv	passed
 sys/sound/sndstat:sndstat_udev	passed
 sys/sys/arb_test:arb_test	passed
