@@ -236,10 +236,6 @@ pub(crate) fn init() {
     crate::memdev::init();
     crate::devstat::make_dev();
     crate::sound::make_dev();
-    // `snd_dummy_load="YES"` (loader.conf's, on the command line): loaded once its nodes can be made.
-    if crate::boot::value("snd_dummy_load").is_some_and(|v| v.eq_ignore_ascii_case("yes")) {
-        snd_dummy::set_loaded(&s, crate::devices::nexus(), true);
-    }
     crate::klog::init(&s);
     crate::panic::init(&s);
     let dev = Mount::new(

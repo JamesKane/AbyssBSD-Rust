@@ -226,6 +226,11 @@ fn kmain(boot_info: PhysAddr) -> ! {
     shutdown::sysctl_init(&s);
     fido::sysctl_init(&s);
     sound::sysctl_init(&s);
+    // `snd_dummy_load="YES"` (loader.conf's, on the command line): loaded once the face is
+    // watching the registry and devfs exists.
+    if boot::value("snd_dummy_load").is_some_and(|v| v.eq_ignore_ascii_case("yes")) {
+        snd_dummy::set_loaded(&s, devices::nexus(), true);
+    }
     vmmeter::init(&s);
     sync::meter::set_source(&uidinfo::SOURCE);
     ntp::sysctl_init(&s);
