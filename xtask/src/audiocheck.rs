@@ -96,6 +96,89 @@ pub(crate) fn check(file: &[u8]) -> Result<String, String> {
     ))
 }
 
+/// The level the native client plays after the tone, and what it plays after that (`native.c`).
+const LEVEL_VALUE: i16 = 30_000;
+const LEVEL_FRAMES: usize = 9_600;
+
+/// What the native client's file holds beyond the tone ([`check`] has passed): a level that a second
+/// client halves while it plays (so the file has the full level, then one lower, steady value),
+/// then a ramp that falls by one a frame, in runs (the stream left this device for another and
+/// came back, so each run is whole and the runs have gaps).
+///
+/// # Errors
+///
+/// What is missing or out of order.
+pub(crate) fn check_native(file: &[u8]) -> Result<String, String> {
+    let frames: Vec<(i16, i16)> = file[44..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|f| {
+            (
+                i16::from_le_bytes([f[0], f[1]]),
+                i16::from_le_bytes([f[2], f[3]]),
+            )
+        })
+        .collect();
+    let first = frames
+        .iter()
+        .position(|&f| f != (0, 0))
+        .ok_or("the file is silent")?;
+    let level_at = first + MARKER_FRAMES + TONE_FRAMES;
+    let level = frames
+        .get(level_at..level_at + LEVEL_FRAMES)
+        .ok_or("the file ends before the level")?;
+    let full = level
+        .iter()
+        .filter(|&&f| f == (LEVEL_VALUE, LEVEL_VALUE))
+        .count();
+    let mut reduced: Vec<i16> = level
+        .iter()
+        .filter(|&&f| f != (LEVEL_VALUE, LEVEL_VALUE))
+        .map(|&(l, r)| if l == r { l } else { i16::MAX })
+        .collect();
+    reduced.sort_unstable();
+    reduced.dedup();
+    if full == 0 {
+        return Err("the level never plays at full gain".into());
+    }
+    if reduced.len() != 1 || reduced[0] <= 0 || reduced[0] >= LEVEL_VALUE {
+        return Err(format!(
+            "after the gain change the level is not one lower value: {reduced:?}"
+        ));
+    }
+    let ramp = &frames[level_at + LEVEL_FRAMES..];
+    let (mut runs, mut run_frames, mut breaks, mut skips) = (0usize, 0usize, 0usize, 0usize);
+    let mut prev: Option<i16> = None;
+    for &(l, r) in ramp {
+        if l == r && l <= -100 {
+            match prev {
+                Some(p) if p.checked_sub(1) == Some(l) => {}
+                // Frames that played on the other device are missing here: a step of more than
+                // one, never a repeat or a step back.
+                Some(p) if l < p => skips += 1,
+                Some(_) => breaks += 1,
+                None => runs += 1,
+            }
+            run_frames += 1;
+            prev = Some(l);
+        } else {
+            prev = None;
+        }
+    }
+    // The stream played on the other device between the move away and back: one skip (the frames
+    // it played there), and no frame played twice or out of order.
+    if breaks != 0 || skips > 1 || run_frames < 2000 {
+        return Err(format!(
+            "the ramp has {run_frames} frames in {runs} runs, {skips} skips, {breaks} repeats or steps back"
+        ));
+    }
+    Ok(format!(
+        "the level at full gain ({full} frames) then {} after the gain change, and a ramp of {run_frames} frames falling by one a frame with {skips} skip (the frames played on the other device)",
+        reduced[0]
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

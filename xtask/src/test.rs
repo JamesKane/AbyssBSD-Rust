@@ -2013,6 +2013,11 @@ fn check_audio(wav: Option<&std::path::Path>, case: &BootCase) -> std::result::R
     let bytes = std::fs::read(wav).map_err(|e| format!("{}: {e}", wav.display()))?;
     let summary = crate::audiocheck::check(&bytes)?;
     println!("{}: audio: {summary}", case.name);
+    // The native case also plays a level a second client lowers, and a ramp it moves about.
+    if case.cmdline.contains("abyss.test.native") {
+        let more = crate::audiocheck::check_native(&bytes)?;
+        println!("{}: audio: {more}", case.name);
+    }
     Ok(())
 }
 
