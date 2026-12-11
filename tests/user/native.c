@@ -456,10 +456,13 @@ main(void)
 
 			tap_frame(&tap0, mk + MARKER + n, &l, &r);
 			frame(T_TONE + n, &el, &er);
-			if (abs(l - el) > 1 || abs(r - er) > 1)
+			/* Exact: the mix at unity gain is the program's samples. */
+			if (l != el || r != er)
 				bad++;
 		}
 		CHECK(bad == 0, "%d frames of the tone differ in the tap", bad);
+		printf("native: the tap holds the marker at frame %llu and %d frames of tone, "
+		    "%d differing from what was played\n", (unsigned long long)mk, TONE_FRAMES, bad);
 	}
 	g.left = g.right = 100;
 	CHECK(ioctl(ctl, SNDIOC_SET_GAIN, &g) == 0, "gain back");
