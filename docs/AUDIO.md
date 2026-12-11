@@ -430,6 +430,10 @@ channel whose trigger is off). Processor time per second of audio, `snd.mix` and
 the HD Audio device, bhyve's `hda` with a host sound back end (the user's decision, see
 `tests/corpus/freebsd/sound/README.md`); they are not measured yet.
 
+First `snd` run (2026-12-11, bhyve, 10 runs a side, exit/p11-121-g57d6735d): geometric mean 0.260, gate passed. `snd.ctl` 1.179 (the
+mixer request pair, a diagnostic; not yet looked into), `snd.sndstat` 0.706, `snd.open` 0.064, `snd.write` 0.086. The last two are
+far under FreeBSD's, which is a reason to check what each side's write and open do before trusting the size of the win.
+
 A1 is all that M-D.3 waits on. A3 is what [WINDOWS-GAMES.md](WINDOWS-GAMES.md) stage W4 uses,
 though the games runtime can start on the `sound(4)` face after A2.
 
