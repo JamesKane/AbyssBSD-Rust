@@ -57,8 +57,8 @@ pub(crate) struct Controller {
     rings: Mutex<Rings>,
     /// For the stream buffers.
     tag: DmaTag,
-    /// The one output stream is in use.
-    busy: core::sync::atomic::AtomicBool,
+    /// The first output stream and the first input stream are in use.
+    busy: [core::sync::atomic::AtomicBool; 2],
 }
 
 impl core::fmt::Debug for Controller {
@@ -155,11 +155,29 @@ impl Controller {
     }
 }
 
-/// A playing output stream: its buffer and descriptor list in DMA memory,
-/// and which descriptor and stream number it runs on. Dropping it stops
-/// the stream.
-pub(crate) struct Playback {
+/// Which way a stream moves samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dir {
+    /// Memory to the codec.
+    Out,
+    /// The codec to memory.
+    In,
+}
+
+impl Dir {
+    fn slot(self) -> usize {
+        match self {
+            Self::Out => 0,
+            Self::In => 1,
+        }
+    }
+}
+
+/// A stream: its buffer and descriptor list in DMA memory, and which descriptor and stream number
+/// it runs on. Dropping it stops the stream.
+pub(crate) struct Stream {
     ctlr: Arc<Controller>,
+    dir: Dir,
     /// The stream descriptor's byte offset.
     sd: usize,
     /// The stream number the converters listen for.
@@ -167,11 +185,11 @@ pub(crate) struct Playback {
     /// The buffer's length in bytes.
     pub(crate) bytes: usize,
     _bdl: DmaCoherent<u32>,
-    _data: DmaCoherent<u8>,
+    data: DmaCoherent<u8>,
 }
 
-impl Playback {
-    /// The link position: bytes the DMA engine has taken from the buffer.
+impl Stream {
+    /// The link position: bytes the DMA engine has moved through the buffer.
     pub(crate) fn position(&self) -> u32 {
         self.ctlr.mmio.read32(self.sd + stream::SD_LPIB)
     }
@@ -185,19 +203,51 @@ impl Playback {
     pub(crate) fn control(&self) -> u8 {
         self.ctlr.mmio.read8(self.sd + stream::SD_CTL0)
     }
-}
 
-impl Drop for Playback {
-    fn drop(&mut self) {
+    /// Starts the DMA engine.
+    pub(crate) fn start(&self) {
+        let m = &*self.ctlr.mmio;
+        m.write8(
+            self.sd + stream::SD_STS,
+            stream::STS_DESE | stream::STS_FIFOE | stream::STS_BCIS,
+        );
+        m.write8(
+            self.sd + stream::SD_CTL0,
+            m.read8(self.sd + stream::SD_CTL0) | stream::CTL_RUN,
+        );
+    }
+
+    /// Stops the DMA engine.
+    pub(crate) fn stop(&self) {
         let m = &*self.ctlr.mmio;
         let ctl = m.read8(self.sd + stream::SD_CTL0);
         m.write8(
             self.sd + stream::SD_CTL0,
             ctl & !(stream::CTL_RUN | stream::CTL_IOCE),
         );
-        self.ctlr
-            .busy
-            .store(false, core::sync::atomic::Ordering::Release);
+    }
+
+    /// Copies `data` into the buffer at `offset` (which wraps: the caller splits at the end).
+    pub(crate) fn write(&self, offset: usize, data: &[u8]) {
+        self.data.copy_from_slice(offset, data);
+    }
+
+    /// Copies from the buffer at `offset` into `out`.
+    pub(crate) fn read(&self, offset: usize, out: &mut [u8]) {
+        self.data.copy_to_slice(offset, out);
+    }
+
+    /// Fills the whole buffer with `byte`.
+    pub(crate) fn fill(&self, byte: u8) {
+        let zeros = alloc::vec![byte; self.bytes];
+        self.data.copy_from_slice(0, &zeros);
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.stop();
+        self.ctlr.busy[self.dir.slot()].store(false, core::sync::atomic::Ordering::Release);
     }
 }
 
@@ -228,81 +278,102 @@ impl Controller {
         false
     }
 
-    /// Starts output stream 0 playing `data` (linear PCM in format
-    /// `format`) round and round, in two halves of one buffer descriptor
-    /// list, polled: no interrupt is enabled (`hdac_stream_start` without
-    /// the interrupt control). `data` is a whole number of 128-byte units.
-    pub(crate) fn play(
+    /// Opens the first stream of direction `dir`: a buffer of `bytes` (a multiple of `fragments`
+    /// 128-byte units) round and round, in `fragments` equal descriptors, carrying `format`. The
+    /// stream is stopped; no interrupt is enabled.
+    pub(crate) fn open_stream(
         self: &Arc<Self>,
-        data: &[u8],
+        dir: Dir,
+        bytes: usize,
+        fragments: usize,
         format: u16,
-    ) -> Result<Playback, &'static str> {
+    ) -> Result<Stream, &'static str> {
         use core::sync::atomic::Ordering;
-        if data.is_empty() || !data.len().is_multiple_of(256) {
-            return Err("the buffer is not a whole number of 256-byte units");
+        if bytes == 0 || fragments == 0 || fragments > 256 || !bytes.is_multiple_of(fragments * 128)
+        {
+            return Err("the buffer is not a whole number of 128-byte units per fragment");
         }
-        let index = stream::output_index(self.caps, 0).ok_or("no output stream")?;
-        if self.busy.swap(true, Ordering::AcqRel) {
-            return Err("the output stream is in use");
+        let index = match dir {
+            Dir::Out => stream::output_index(self.caps, 0),
+            Dir::In => stream::input_index(self.caps, 0),
+        }
+        .ok_or("no such stream")?;
+        if self.busy[dir.slot()].swap(true, Ordering::AcqRel) {
+            return Err("the stream is in use");
         }
         let built = (|| {
             let bdl = self
                 .tag
-                .coherent::<u32>(8)
+                .coherent::<u32>(fragments * 4)
                 .map_err(|_| "no memory for the buffer descriptor list")?;
             let buf = self
                 .tag
-                .coherent::<u8>(data.len())
+                .coherent::<u8>(bytes)
                 .map_err(|_| "no memory for the buffer")?;
-            buf.copy_from_slice(0, data);
             Ok::<_, &'static str>((bdl, buf))
         })();
         let (bdl, buf) = match built {
             Ok(b) => b,
             Err(e) => {
-                self.busy.store(false, Ordering::Release);
+                self.busy[dir.slot()].store(false, Ordering::Release);
                 return Err(e);
             }
         };
         let sd = stream::descriptor(index);
-        let half = data.len() / 2;
+        let frag = bytes / fragments;
         let at = buf.bus_addr();
-        for (i, base) in [at, at + half as u64].into_iter().enumerate() {
-            let e = stream::bdle(base, u32::try_from(half).unwrap_or(0), false);
+        for i in 0..fragments {
+            let e = stream::bdle(
+                at + (i * frag) as u64,
+                u32::try_from(frag).unwrap_or(0),
+                false,
+            );
             for (k, w) in e.into_iter().enumerate() {
                 bdl.write(i * 4 + k, w.to_le());
             }
         }
         if !self.stream_reset(sd) {
-            self.busy.store(false, Ordering::Release);
+            self.busy[dir.slot()].store(false, Ordering::Release);
             return Err("the stream will not reset");
         }
-        let tag = 1u8;
+        // One stream number per direction: the converters listen for theirs.
+        let tag = match dir {
+            Dir::Out => 1u8,
+            Dir::In => 2u8,
+        };
         let m = &*self.mmio;
-        m.write32(sd + stream::SD_CBL, u32::try_from(data.len()).unwrap_or(0));
-        m.write16(sd + stream::SD_LVI, 1);
+        m.write32(sd + stream::SD_CBL, u32::try_from(bytes).unwrap_or(0));
+        m.write16(
+            sd + stream::SD_LVI,
+            u16::try_from(fragments - 1).unwrap_or(0),
+        );
         let b = bdl.bus_addr();
         m.write32(sd + stream::SD_BDPL, low(b));
         m.write32(sd + stream::SD_BDPU, low(b >> 32));
-        // The stream number, output direction, no striping.
+        // The stream number, direction bit (input streams have it set), no striping.
         m.write8(sd + stream::SD_CTL2, tag << stream::CTL2_STREAM_SHIFT);
         m.write16(sd + stream::SD_FMT, format);
-        m.write8(
-            sd + stream::SD_STS,
-            stream::STS_DESE | stream::STS_FIFOE | stream::STS_BCIS,
-        );
-        m.write8(
-            sd + stream::SD_CTL0,
-            m.read8(sd + stream::SD_CTL0) | stream::CTL_RUN,
-        );
-        Ok(Playback {
+        Ok(Stream {
             ctlr: Arc::clone(self),
+            dir,
             sd,
             tag,
-            bytes: data.len(),
+            bytes,
             _bdl: bdl,
-            _data: buf,
+            data: buf,
         })
+    }
+
+    /// Starts output stream 0 playing `data` (linear PCM in format `format`) round and round, in
+    /// two halves, polled. `data` is a whole number of 256-byte units.
+    pub(crate) fn play(self: &Arc<Self>, data: &[u8], format: u16) -> Result<Stream, &'static str> {
+        if data.is_empty() || !data.len().is_multiple_of(256) {
+            return Err("the buffer is not a whole number of 256-byte units");
+        }
+        let s = self.open_stream(Dir::Out, data.len(), 2, format)?;
+        s.write(0, data);
+        s.start();
+        Ok(s)
     }
 }
 
@@ -392,7 +463,10 @@ impl Driver for Hdac {
             mmio,
             caps,
             tag,
-            busy: core::sync::atomic::AtomicBool::new(false),
+            busy: [
+                core::sync::atomic::AtomicBool::new(false),
+                core::sync::atomic::AtomicBool::new(false),
+            ],
             rings: Mutex::new(
                 &RING_LOCK,
                 Rings {

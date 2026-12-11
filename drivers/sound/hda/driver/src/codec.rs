@@ -110,9 +110,9 @@ impl Driver for Hdacc {
 
 /// What the audio function group keeps: the codec's link and the graph.
 #[derive(Debug)]
-struct Group {
-    link: Arc<Link>,
-    function: Function,
+pub(crate) struct Group {
+    pub(crate) link: Arc<Link>,
+    pub(crate) function: Function,
 }
 
 /// The groups attached, for [`tone_test`].
@@ -173,6 +173,16 @@ impl Driver for Hdaa {
     fn start(&self, cx: &mut StartCx<'_, Self>) -> Result<(), AttachError> {
         let unit = cx.unit();
         let group = Arc::clone(&self.group);
+        // The sound device the group's paths make (`pcmN` under `hdaaN`).
+        let seed = crate::audio::PcmSeed {
+            group: Arc::clone(&self.group),
+            hdaa_unit: unit,
+        };
+        let ident = Ident::Channel {
+            class: "hdapcm",
+            channel: 0,
+        };
+        cx.add_child(ident, Some(Arc::new(seed) as _), Vec::<Resource>::new());
         bus::manager().sysctl(cx.sleepable(), &mut |t| {
             let Some(node) = bus::device_node(t, Self::NAME, unit) else {
                 return;

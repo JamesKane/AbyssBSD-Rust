@@ -74,6 +74,17 @@ pub const fn output_index(caps: Caps, n: usize) -> Option<usize> {
     }
 }
 
+/// The index of input stream `n`: input descriptors come first. `None` if the controller has no
+/// such input stream.
+#[must_use]
+pub const fn input_index(caps: Caps, n: usize) -> Option<usize> {
+    if n < caps.input_streams as usize {
+        Some(n)
+    } else {
+        None
+    }
+}
+
 /// A buffer descriptor list entry: 16 bytes (address, length, and the
 /// interrupt-on-completion flag in bit 0 of the last word).
 #[must_use]
@@ -223,6 +234,40 @@ pub const fn set_input_amp(cad: u8, nid: u8, index: u8, gain: u8) -> u32 {
         0x3,
         0x4000 | 0x2000 | 0x1000 | (index as u16 & 0xf) << 8 | (gain as u16 & 0x7f),
     )
+}
+
+/// Set Amplifier Gain/Mute for one or both sides (`left`, `right`), on the output amplifier
+/// (`output`) or input amplifier `index`, to `gain` steps, muted or not.
+#[must_use]
+pub const fn set_amp(
+    cad: u8,
+    nid: u8,
+    output: bool,
+    index: u8,
+    sides: (bool, bool),
+    gain: u8,
+    mute: bool,
+) -> u32 {
+    let mut payload = (gain as u16 & 0x7f) | (index as u16 & 0xf) << 8;
+    payload |= if output { 0x8000 } else { 0x4000 };
+    if sides.0 {
+        payload |= 0x2000;
+    }
+    if sides.1 {
+        payload |= 0x1000;
+    }
+    if mute {
+        payload |= 0x80;
+    }
+    crate::verb::verb4(cad, nid, 0x3, payload)
+}
+
+/// The step an amplifier with `steps` steps above zero is at for `percent`: the percentage of its
+/// range, rounded as FreeBSD's `hdaa_audio_ctl_amp_set` does for a control scaled to 0 to 100.
+#[must_use]
+pub const fn amp_step(steps: u8, percent: u8) -> u8 {
+    let p = if percent > 100 { 100 } else { percent } as u32;
+    ((steps as u32 * p + 50) / 100) as u8
 }
 
 /// Set Connection Select: the input a selector or pin takes (`index` into

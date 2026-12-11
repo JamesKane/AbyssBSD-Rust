@@ -21,8 +21,8 @@ use sched::Sleepable;
 use crate::controller::Link;
 
 /// What a path is: the pin, the nodes between (pin first, converter last).
-struct Path {
-    nodes: Vec<u8>,
+pub(crate) struct Path {
+    pub(crate) nodes: Vec<u8>,
 }
 
 /// Pin capabilities: HDMI (bit 7) or DisplayPort (bit 24).
@@ -40,7 +40,7 @@ const CAP_AMP_OVERRIDE: u32 = 1 << 3;
 /// Finds the converter behind `pin` by following the first connection of
 /// each node (a selector or mixer between them is set to that input), at
 /// most four steps. Returns the nodes from the pin to the converter.
-fn path_from(f: &Function, pin: &Widget) -> Option<Path> {
+pub(crate) fn path_from(f: &Function, pin: &Widget) -> Option<Path> {
     let mut nodes = alloc::vec![pin.nid];
     let mut at = pin;
     for _ in 0..4 {
@@ -57,7 +57,7 @@ fn path_from(f: &Function, pin: &Widget) -> Option<Path> {
 /// The amplifier's 0 dB step: the offset field of the amplifier
 /// capabilities (parameter `0x12` output, `0x0d` input), asked of the widget
 /// or, if it defers, of the function group.
-fn amp_offset(link: &Link, s: &Sleepable, w: &Widget, afg: u8, param: u8) -> u8 {
+pub(crate) fn amp_offset(link: &Link, s: &Sleepable, w: &Widget, afg: u8, param: u8) -> u8 {
     let from = if w.caps & CAP_AMP_OVERRIDE != 0 {
         w.nid
     } else {

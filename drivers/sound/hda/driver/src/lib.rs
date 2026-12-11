@@ -11,11 +11,13 @@
 
 extern crate alloc;
 
+mod audio;
 mod codec;
 mod controller;
 mod names;
 mod tone;
 
+pub use audio::HDAPCM;
 pub use codec::{HDAA, HDACC, tone_test};
 pub use controller::HDAC;
 pub use tone::Report;

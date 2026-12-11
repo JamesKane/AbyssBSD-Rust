@@ -56,6 +56,7 @@ macro_rules! drivers {
             hda_driver::HDAC,
             hda_driver::HDACC,
             hda_driver::HDAA,
+            hda_driver::HDAPCM,
             snd_dummy::DRIVER,
             virtio_random::DRIVER,
             virtio_input::DRIVER,
