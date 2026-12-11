@@ -267,12 +267,15 @@ impl Filter for DspFilter {
         self.state.notify.remove(kn);
     }
 
-    fn event(&self, _kn: &Knote, _note: &mut Note, _hint: u64) -> bool {
-        if self.write {
-            self.dsp.writable()
+    fn event(&self, _kn: &Knote, note: &mut Note, _hint: u64) -> bool {
+        let n = if self.write {
+            self.dsp.writable_bytes()
         } else {
-            self.dsp.readable()
-        }
+            self.dsp.readable_bytes()
+        };
+        // The data is the bytes ready to read, or the room to write, as FreeBSD's filter reports.
+        note.kev.data = n.map_or(0, |n| i64::try_from(n).unwrap_or(i64::MAX));
+        n.is_some()
     }
 
     fn fork(&self, _kn: &Knote) -> Option<Box<dyn Filter>> {

@@ -394,10 +394,13 @@ impl Dsp {
     /// that holds data, as the wait for room does.
     #[must_use]
     pub fn writable(&self) -> bool {
+        self.writable_bytes().is_some()
+    }
+
+    /// [`Self::writable`], with the room the play ring has (what `EVFILT_WRITE` reports).
+    pub fn writable_bytes(&self) -> Option<usize> {
         let mut st = self.st.lock();
-        let Some(c) = st.play.as_mut() else {
-            return false;
-        };
+        let c = st.play.as_mut()?;
         // Waiting for room starts a stopped channel that holds data, even one the program
         // stopped with a trigger (the recorded flow: a poll after `SETTRIGGER 0` and a write).
         if !c.running && !c.mapped && c.ring.used() > 0 {
@@ -405,21 +408,24 @@ impl Dsp {
             c.running = true;
             c.started = true;
         }
-        c.ring.free() >= c.blksz.min(c.ring.size())
+        (c.ring.free() >= c.blksz.min(c.ring.size())).then(|| c.ring.free())
     }
 
     /// Whether `read` would give at least a block: `poll`'s `POLLIN`. Starts capture.
     #[must_use]
     pub fn readable(&self) -> bool {
+        self.readable_bytes().is_some()
+    }
+
+    /// [`Self::readable`], with the bytes the record ring holds (what `EVFILT_READ` reports).
+    pub fn readable_bytes(&self) -> Option<usize> {
         let mut st = self.st.lock();
-        let Some(c) = st.rec.as_mut() else {
-            return false;
-        };
+        let c = st.rec.as_mut()?;
         if !c.running && !c.user_trigger {
             c.running = true;
             c.started = true;
         }
-        c.ring.used() >= c.blksz.min(c.ring.size())
+        (c.ring.used() >= c.blksz.min(c.ring.size())).then(|| c.ring.used())
     }
 
     /// Nothing queued for playback: `SNDCTL_DSP_SYNC` is done waiting.
