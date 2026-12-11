@@ -153,7 +153,7 @@ pub(crate) fn check_native(file: &[u8]) -> Result<String, String> {
     for &(l, r) in ramp {
         if l == r && l <= -100 {
             match prev {
-                Some(p) if p.checked_sub(1) == Some(l) => {}
+                Some(p) if p.checked_sub(1) == Some(l) || (p == -20_099 && l == -100) => {}
                 // Frames that played on the other device are missing here: a step of more than
                 // one, never a repeat or a step back.
                 Some(p) if l < p => skips += 1,
