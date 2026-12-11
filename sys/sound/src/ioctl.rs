@@ -102,9 +102,27 @@ fn mixer(pcm: &Arc<Pcm>, req: u32, arg: &mut [u8]) -> Result<(), Errno> {
         }
         _ => Err(Errno::ENXIO),
     };
+    // What the driver is told, read while the lock is held.
+    let told = if inp && r.is_ok() {
+        Some((m.get(n).ok(), m.mute(), m.recsrc()))
+    } else {
+        None
+    };
     drop(m);
     if n as u32 == sc::SOUND_MIXER_PCM || n as u32 == sc::SOUND_MIXER_MUTE {
         set_pcm_gain(pcm);
+    }
+    if let (Some((level, mute, recsrc)), Some(hook)) = (told, pcm.mixer_hook()) {
+        match n as u32 {
+            sc::SOUND_MIXER_MUTE => hook.mute(mute),
+            sc::SOUND_MIXER_RECSRC => hook.recsrc(recsrc),
+            d if d < sc::SOUND_MIXER_NRDEVICES => {
+                if let Some(l) = level {
+                    hook.level(n, l.left, l.right);
+                }
+            }
+            _ => {}
+        }
     }
     let v = r?;
     // A write gives back what it was given (FreeBSD's `mixer_ioctl_cmd` leaves the argument);

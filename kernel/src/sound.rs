@@ -755,7 +755,12 @@ impl Observer for Faces {
             0,
             Arc::new(MidiNode),
         );
-        m.log(format_args!("{}: <{}>", p.nameunit(), c.desc));
+        m.log(format_args!(
+            "{}: <{}>{}",
+            p.nameunit(),
+            c.desc,
+            c.attach_info
+        ));
         device_sysctls(s, p);
     }
 
@@ -926,6 +931,10 @@ pub(crate) fn sysctl_init(s: &Sleepable) {
             int(t, by(n));
         }
     });
+    // Devices that attached before the face was there (a codec on the PCI bus) get their nodes now.
+    for p in registry::all() {
+        registry::Observer::added(&FACES, s, &p);
+    }
 }
 
 /// Makes `/dev/sndstat`, `root:wheel` 0644, and teaches `/dev/dsp` and `/dev/mixer` to be the

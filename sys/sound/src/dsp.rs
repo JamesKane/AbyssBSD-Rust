@@ -478,6 +478,13 @@ impl Dsp {
         usize::from(st.play.is_some()) + usize::from(st.rec.is_some())
     }
 
+    /// Which directions the open has: `(capture, playback)`.
+    #[must_use]
+    pub fn open_for(&self) -> (bool, bool) {
+        let st = self.st.lock();
+        (st.rec.is_some(), st.play.is_some())
+    }
+
     /// Sets `O_NONBLOCK`'s copy.
     pub fn set_nonblock(&self, on: bool) {
         self.st.lock().nonblock = on;

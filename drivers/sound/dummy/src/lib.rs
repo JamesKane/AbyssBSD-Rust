@@ -142,6 +142,7 @@ impl Driver for PcmDummy {
             mix_format: Format::new(SampleFormat::S16Le, 2),
             mix_rate: RATE,
             alias: Some("dummy".into()),
+            attach_info: String::new(),
         };
         Ok(Self {
             pcm: Pcm::with_memory(cfg, factory(tag)),

@@ -37,7 +37,7 @@ pub mod registry;
 pub mod ring;
 
 pub use dsp::Dsp;
-pub use pcm::{HwSpec, Pcm, PcmConfig, Waker};
+pub use pcm::{HwSpec, MixerHook, Pcm, PcmConfig, Waker};
 
 #[cfg(test)]
 mod tests;

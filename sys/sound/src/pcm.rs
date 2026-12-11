@@ -44,11 +44,25 @@ pub struct PcmConfig {
     pub mix_rate: u32,
     /// The name `/dev/dsp.<alias>` links to the device by.
     pub alias: Option<String>,
+    /// What the attach line says after the description (`at nid 3 and 5 on hdaa0`), if more than
+    /// the bus says.
+    pub attach_info: String,
 }
 
 /// Tells whoever waits on a channel that it changed (a thread asleep in `read`, `poll`, `kqueue`).
 pub trait Waker: Send + Sync {
     fn wake(&self);
+}
+
+/// Tells the driver that a mixer control changed, so it can set the hardware's amplifiers and
+/// selectors (`mixer_set`, `mixer_setrecsrc` of FreeBSD's `MIXER_DECLARE`).
+pub trait MixerHook: Send + Sync {
+    /// Control `dev` is now at `left`, `right` percent.
+    fn level(&self, dev: usize, left: u8, right: u8);
+    /// The muted controls are now `mask`.
+    fn mute(&self, mask: u32);
+    /// The recording sources are now `mask`.
+    fn recsrc(&self, mask: u32);
 }
 
 /// The most frames one [`Pcm::cycle`] call takes.
@@ -72,6 +86,8 @@ pub struct Pcm {
     factory: Arc<MemoryFactory>,
     /// Settings in the `dev.pcm.N` tree.
     pub settings: SpinLock<Settings>,
+    /// The driver's say in mixer changes.
+    hook: SpinLock<Option<Arc<dyn MixerHook>>>,
 }
 
 /// `dev.pcm.N.*` and the `hw.snd` values the engine uses.
@@ -130,8 +146,37 @@ impl Pcm {
             }),
             factory,
             settings: SpinLock::new(Settings::default()),
+            hook: SpinLock::new(None),
             cfg,
         })
+    }
+
+    /// Sets the controls' starting levels, `(control, left, right)` each, as a driver's mixer
+    /// initialisation does; controls the device lacks are skipped.
+    pub fn set_levels(&self, levels: &[(usize, u8, u8)]) {
+        use crate::mixer::Level;
+        let mut m = self.mixer.lock();
+        for &(dev, left, right) in levels {
+            let _ = m.set(dev, Level { left, right });
+        }
+        m.modify_counter = 0;
+        drop(m);
+        self.refresh_gain();
+    }
+
+    /// The level of control `dev`, `(left, right)`, if the device has it.
+    #[must_use]
+    pub fn level(&self, dev: usize) -> Option<(u8, u8)> {
+        self.mixer.lock().get(dev).ok().map(|l| (l.left, l.right))
+    }
+
+    /// Lets `hook` see mixer changes.
+    pub fn set_mixer_hook(&self, hook: Arc<dyn MixerHook>) {
+        *self.hook.lock() = Some(hook);
+    }
+
+    pub(crate) fn mixer_hook(&self) -> Option<Arc<dyn MixerHook>> {
+        self.hook.lock().clone()
     }
 
     /// The device's description.
@@ -196,9 +241,38 @@ impl Pcm {
     /// in the mix format, or silence). Returns how many frames were made, which is `frames` limited
     /// to [`MAX_CYCLE_FRAMES`].
     pub fn cycle(&self, frames: usize, out: &mut [i32], input: Option<&[i32]>) -> usize {
+        self.run(frames, Some(out), Some(input))
+    }
+
+    /// The playing half of [`Self::cycle`]: for hardware whose two directions run on their own
+    /// clocks. Capture channels are left alone.
+    pub fn cycle_play(&self, frames: usize, out: &mut [i32]) -> usize {
+        self.run(frames, Some(out), None)
+    }
+
+    /// The recording half of [`Self::cycle`]: `input` is the hardware's frames in the mix format
+    /// (`None` is silence). Playback channels are left alone.
+    pub fn cycle_rec(&self, frames: usize, input: Option<&[i32]>) -> usize {
+        self.run(frames, None, Some(input))
+    }
+
+    fn run(&self, frames: usize, out: Option<&mut [i32]>, input: Option<Option<&[i32]>>) -> usize {
         let ch = usize::from(self.cfg.mix_format.channels);
-        let frames = frames.min(MAX_CYCLE_FRAMES).min(out.len() / ch.max(1));
-        out[..frames * ch].fill(0);
+        let has_out = out.is_some();
+        let mut none: [i32; 0] = [];
+        let out_len = out.as_ref().map_or(usize::MAX, |o| o.len());
+        let in_len = input.flatten().map_or(usize::MAX, |i| i.len());
+        let frames = frames
+            .min(MAX_CYCLE_FRAMES)
+            .min(out_len / ch.max(1))
+            .min(in_len / ch.max(1));
+        let out: &mut [i32] = match out {
+            Some(o) => {
+                o[..frames * ch].fill(0);
+                o
+            }
+            None => &mut none,
+        };
         let gain = Gain::from_q16(self.pcm_gain.load(Ordering::Relaxed));
         let mut sc = self.scratch.lock();
         let Scratch {
@@ -213,8 +287,12 @@ impl Pcm {
             active.extend(list.iter().cloned());
         }
         for d in active.iter() {
-            d.pull(frames, gain, &self.cfg, mixed, bytes, out);
-            d.push(frames, &self.cfg, input, mixed, bytes);
+            if has_out {
+                d.pull(frames, gain, &self.cfg, mixed, bytes, out);
+            }
+            if let Some(i) = input {
+                d.push(frames, &self.cfg, i, mixed, bytes);
+            }
         }
         for d in active.iter() {
             d.wake_if_pending();

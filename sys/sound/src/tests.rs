@@ -47,6 +47,7 @@ fn device() -> Arc<Pcm> {
         mix_format: Format::new(SampleFormat::S16Le, 2),
         mix_rate: 48000,
         alias: None,
+        attach_info: String::new(),
     })
 }
 
@@ -245,4 +246,58 @@ fn mixer_matches_the_recording() {
     assert_eq!(m(sc::SOUND_MIXER_READ_RECSRC, 0), Ok(0x800));
     assert_eq!(m(sc::SOUND_MIXER_WRITE_MUTE, 0x10), Ok(0x10));
     assert_eq!(m(sc::SOUND_MIXER_READ_ENHANCE, 0), Err(Errno::ENXIO));
+}
+
+#[test]
+fn the_directions_cycle_on_their_own_clocks() {
+    let p = device();
+    let (d, _) = open(&p, true, true);
+    let data = alloc::vec![0x10u8; 4096];
+    assert_eq!(d.write(&data), Ok(data.len()));
+    // The first read starts capture.
+    let mut first = [0u8; 16];
+    assert_eq!(d.read(&mut first), Ok(0));
+    // Capture advances without taking playback's frames, and playback without capture's.
+    let input = alloc::vec![256i32; 480 * 2];
+    assert_eq!(p.cycle_rec(480, Some(&input)), 480);
+    assert!(!d.drained(), "playback did not run on a capture cycle");
+    let mut out = alloc::vec![0i32; 480 * 2];
+    assert_eq!(p.cycle_play(480, &mut out), 480);
+    assert!(out.iter().any(|&s| s != 0));
+    let mut big = alloc::vec![0u8; 8192];
+    assert_eq!(d.read(&mut big), Ok(480 * 4));
+}
+
+#[test]
+fn levels_start_where_the_driver_says_and_changes_reach_it() {
+    use core::sync::atomic::AtomicI32;
+    struct Seen(AtomicI32, AtomicU32);
+    impl crate::pcm::MixerHook for Seen {
+        fn level(&self, dev: usize, left: u8, right: u8) {
+            self.0.store(
+                dev as i32 * 10_000 + i32::from(left) * 100 + i32::from(right),
+                Ordering::Relaxed,
+            );
+        }
+        fn mute(&self, mask: u32) {
+            self.1.store(mask, Ordering::Relaxed);
+        }
+        fn recsrc(&self, _: u32) {}
+    }
+    let p = device();
+    p.set_levels(&[(0, 40, 40)]);
+    let m = |req: u32, v: i32| {
+        let mut a = v.to_ne_bytes();
+        ioctl::mixer_node(&p, req, &mut a).map(|()| u32::from_ne_bytes(a))
+    };
+    assert_eq!(m(sc::mixer_read(sc::SOUND_MIXER_VOLUME), 0), Ok(0x2828));
+    let seen = Arc::new(Seen(AtomicI32::new(-1), AtomicU32::new(0)));
+    p.set_mixer_hook(seen.clone());
+    assert_eq!(
+        m(sc::mixer_write(sc::SOUND_MIXER_VOLUME), 0x3020),
+        Ok(0x3020)
+    );
+    assert_eq!(seen.0.load(Ordering::Relaxed), 3248);
+    assert_eq!(m(sc::SOUND_MIXER_WRITE_MUTE, 0x10), Ok(0x10));
+    assert_eq!(seen.1.load(Ordering::Relaxed), 0x10);
 }
