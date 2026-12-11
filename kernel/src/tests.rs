@@ -5852,6 +5852,11 @@ ktest! {
         kprintln!("hdac0: <{ctlr}> hdacc0: <{codec}> hdaa0: <{group}>");
         // The codec's group made a sound device (`pcm0`, on `hdaa0`), which `sndstat` lists and
         // whose nodes exist: `tests/user/hda.c` plays through it.
+        // The native case (`tests/user/native.c`) detaches the device, and may have done so
+        // before this test runs.
+        if crate::boot::flag("abyss.test.native") {
+            return;
+        }
         let pcm = sound::registry::all();
         assert_eq!(pcm.len(), 1, "one sound device");
         kprintln!("hdaa0: {}: <{}>", pcm[0].nameunit(), pcm[0].config().desc);

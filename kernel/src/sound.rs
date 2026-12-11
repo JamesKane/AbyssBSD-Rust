@@ -32,9 +32,18 @@ const FWRITE: u32 = 2;
 // Open files
 
 /// What waits on one open `/dev/dsp`.
-struct OpenState {
-    queue: WaitQueue,
-    notify: Notify,
+pub(crate) struct OpenState {
+    pub(crate) queue: WaitQueue,
+    pub(crate) notify: Notify,
+}
+
+impl OpenState {
+    pub(crate) fn new() -> Self {
+        Self {
+            queue: WaitQueue::new(),
+            notify: Notify::new(),
+        }
+    }
 }
 
 impl Waker for OpenState {
@@ -214,6 +223,9 @@ impl CharDevice for DspOpen {
             .ok_or(Errno::EINVAL)?;
         let (mem, _) = self.dsp.map(bytes)?;
         let pa = mem.physical().ok_or(Errno::ENODEV)?;
+        // The mapping holds frames, not the memory: keep the memory for good, so closing the
+        // device cannot free pages a program still has mapped.
+        core::mem::forget(Arc::clone(&mem));
         Ok(vm::object::Object::device(
             crate::mm::space::page_ops(),
             vm::Pfn(pa >> 12),

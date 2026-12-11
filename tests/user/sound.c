@@ -17,6 +17,8 @@
 #include <sys/param.h>
 #include <sys/event.h>
 #include <sys/ioctl.h>
+#include <sys/kenv.h>
+#include <kenv.h>
 #include <sys/linker.h>
 #include <sys/mman.h>
 #include <sys/module.h>
@@ -256,8 +258,13 @@ int
 main(void)
 {
 	int loaded = 0, fd;
-	char c = 0;
+	char c = 0, word[16];
 
+	/* The native case detaches the HD Audio device, which leaves no unit 0 for these checks. */
+	if (kenv(KENV_GET, "abyss.test.native", word, sizeof(word)) >= 0) {
+		printf("sound: skipped, the native case\n");
+		return (0);
+	}
 	/* The checks below take snd_dummy to be the first sound device. */
 	if (kldfind("snd_dummy") < 0 && access("/dev/dsp0", F_OK) == 0) {
 		printf("sound: skipped, another sound device is unit 0\n");

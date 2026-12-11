@@ -13,6 +13,8 @@
 
 #include <sys/types.h>
 #include <sys/ioctl.h>
+#include <sys/kenv.h>
+#include <kenv.h>
 #include <sys/soundcard.h>
 #include <sys/stat.h>
 
@@ -202,8 +204,15 @@ capture(void)
 int
 main(void)
 {
+	char word[16];
+
 	if (!is_hda()) {
 		printf("hda: skipped, no HD Audio device\n");
+		return (0);
+	}
+	/* The native case plays its own signal into the file, and detaches the device. */
+	if (kenv(KENV_GET, "abyss.test.native", word, sizeof(word)) >= 0) {
+		printf("hda: skipped, the native case\n");
 		return (0);
 	}
 	play();

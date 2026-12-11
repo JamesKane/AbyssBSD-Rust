@@ -252,6 +252,21 @@ supports:
 A client's steady state is: wake, read the clock, write samples into the ring, advance its
 position, sleep. No system call moves audio.
 
+**As built (A3).** The tree's devfs has no way for a request to make a descriptor, so the create
+request *binds the descriptor it is made on*: `open("/dev/sound")` is a control descriptor until
+`SNDIOC_CREATE` makes it a stream (one stream a descriptor); the others' requests (list, gain,
+move) work on any descriptor and name a stream by identity. One block holds the stream page,
+a page the program writes (its position), and the ring; one `mmap` maps all three (the pages'
+direction is by contract: the engine writes only the stream page, reads only the program's
+position, once a cycle, and bounds it, so a program that scribbles hurts only itself). The wake
+is `kevent` on the descriptor (`EVFILT_WRITE` for playback, `EVFILT_READ` for capture and taps),
+ready when a period of frames is due; the `_umtx_op` wait on a word of the page is not done. The
+layouts are in `sys/sound/include/abyss_sound.h`; the engine side is `sys/sound/src/native.rs`
+and the face `kernel/src/sound_native.rs`. A tap whose device leaves moves with the others to
+the default device. Left for later: `kqueue` on the control descriptor for changes of the graph
+(C10), the Rust client library, the clock's rate estimate (the page carries the device's frame
+count and the time of the cycle that moved it, and the nominal deadline).
+
 ### 6.2 The graph, visible
 
 Requests on the control descriptor enumerate devices, streams, and their latencies and formats;
@@ -433,6 +448,19 @@ the HD Audio device, bhyve's `hda` with a host sound back end (the user's decisi
 First `snd` run (2026-12-11, bhyve, 10 runs a side, exit/p11-121-g57d6735d): geometric mean 0.260, gate passed. `snd.ctl` 1.179 (the
 mixer request pair, a diagnostic; not yet looked into), `snd.sndstat` 0.706, `snd.open` 0.064, `snd.write` 0.086. The last two are
 far under FreeBSD's, which is a reason to check what each side's write and open do before trusting the size of the win.
+
+**A3 (2026-12-11).** The native face is in: `/dev/sound` (mode 0666), streams for playback, capture and taps, rerouting
+(explicit, on a change of the default, and when a device leaves: `registry::remove` moves the streams, taps with them,
+in one step so no cycle of the new device sees some and not the others), gain and move on others' streams for the same
+user in the same jail or with the driver privilege, taps only with it. Host tests: eight in `sys/sound` (play and
+position, a lying position, gain, move, detach and orphan and return, tap equals mix, capture, the default). Boot cases
+`x86_64-native` and `aarch64-native` (`tests/user/native.c`, in QEMU with the HD Audio codec as `pcm0` and `snd_dummy` as
+`pcm1`): one client plays on `pcm0` and `ktrace` shows the system calls of a 27-wait window to be exactly 27 `kevent`s
+and nothing else; the signal arrives whole in the file QEMU writes (the A2 check); a second descriptor sets the first's
+gain (the list, the page and a tap show it) and moves it to `pcm1` and back, the first frame on `pcm1` being the one
+after the last on `pcm0` (the tap's samples, one apart); another user is refused both; `devctl detach pcm0` under
+playback moves the stream and the tap to `pcm1`, and a tap that held the ramp across the detach shows no jump. A tap
+equals the mix byte for byte (host test) and within the mixer's rounding (QEMU).
 
 A1 is all that M-D.3 waits on. A3 is what [WINDOWS-GAMES.md](WINDOWS-GAMES.md) stage W4 uses,
 though the games runtime can start on the `sound(4)` face after A2.

@@ -91,6 +91,7 @@ mod signal;
 mod smp;
 mod softclock;
 mod sound;
+mod sound_native;
 mod statclock;
 #[cfg(not(feature = "ktest"))]
 mod stress;
