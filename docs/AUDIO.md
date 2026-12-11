@@ -403,6 +403,11 @@ question 7 arrives at.
 | **A5** | `uaudio`, the asynchronous converter, aggregates | A USB headset works and survives unplugging; an aggregate of two devices holds alignment |
 | **A6** | `sky1-audio`; raw MIDI | Sound from the Orange Pi 6 Plus's jack and over DisplayPort; a USB MIDI keyboard is readable as on FreeBSD |
 
+**A1 is done (2026-12-10).** `lib/pcm`, `lib/data/nv`, `sys/sound`, `kernel/src/sound.rs` (the nodes, `sndstat`, sysctls, events), and `drivers/sound/dummy`
+(`snd_dummy`, loaded by name with `kldload` as `hidraw` is). The requests match the recordings (`soundreq` and `soundflow` run on AbyssBSD diff clean but for
+fresh mixer levels and a `system()` step the boot shell cannot run); `tests/user/sound.c` passes on both instruction sets; the `sound` differential scenario
+(`mixer`, `sndctl`, `cat /dev/sndstat`) matches FreeBSD's output; and the five cases of `sys/sound` that 15.1 passes in its own run pass under kyua.
+
 A1 is all that M-D.3 waits on. A3 is what [WINDOWS-GAMES.md](WINDOWS-GAMES.md) stage W4 uses,
 though the games runtime can start on the `sound(4)` face after A2.
 
