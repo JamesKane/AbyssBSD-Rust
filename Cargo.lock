@@ -1066,6 +1066,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcm"
+version = "0.0.0"
+
+[[package]]
 name = "pt"
 version = "0.0.0"
 dependencies = [
@@ -1321,6 +1325,15 @@ dependencies = [
  "abi",
  "event",
  "mbuf",
+ "sync",
+]
+
+[[package]]
+name = "sound"
+version = "0.0.0"
+dependencies = [
+ "abi",
+ "pcm",
  "sync",
 ]
 
