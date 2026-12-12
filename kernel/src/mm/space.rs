@@ -1365,6 +1365,25 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// Maps the page a resolution (`resolve`) found, in place of what was
+    /// mapped there. A resolution for writing may have given the space its
+    /// own copy of a copy-on-write page; the mapping that still showed the
+    /// page it came from would outlive that page (it is freed once the
+    /// shadow is folded into, `Object::collapse`). The map is locked.
+    fn enter_resolved(&self, r: &fault::Resolved) -> Result<(), FaultError> {
+        let replaced = set_leaf(
+            &mut self.tables.lock(),
+            r.page,
+            r.pfn.addr(),
+            attrs(r.prot, r.attr),
+        )
+        .map_err(|_| FaultError::OutOfMemory)?;
+        if replaced.is_some() {
+            self.flush(r.page, PAGE_SIZE);
+        }
+        Ok(())
+    }
+
     /// Writes `bytes` at `va` through the kernel, faulting the pages in for
     /// writing as user mode would (so copy-on-write applies), whether or
     /// not this space is loaded anywhere. For building a new image.
@@ -1375,16 +1394,7 @@ impl AddressSpace {
             let in_page = (at % PAGE_SIZE) as usize;
             let n = (PAGE_BYTES - in_page).min(bytes.len() - done);
             let (map, r, _) = self.resolve(s, VirtAddr::new(at), Access::Write)?;
-            let replaced = set_leaf(
-                &mut self.tables.lock(),
-                r.page,
-                r.pfn.addr(),
-                attrs(r.prot, r.attr),
-            )
-            .map_err(|_| FaultError::OutOfMemory)?;
-            if replaced.is_some() {
-                self.flush(r.page, PAGE_SIZE);
-            }
+            self.enter_resolved(&r)?;
             // SAFETY: the page is this space's (just resolved for writing,
             // under the map lock), reached through the DMAP.
             unsafe {
@@ -1651,7 +1661,13 @@ impl AddressSpace {
         access: Access,
         any: bool,
     ) -> Result<Option<(Arc<vm::object::Object>, u64)>, FaultError> {
-        let (map, ..) = self.resolve(s, va, access)?;
+        let (map, r, _) = self.resolve(s, va, access)?;
+        // A write lookup may have copied the page: the mapping goes to the
+        // copy, as a fault's would (the old page is let go when the shadow
+        // is next folded into). A read finds the page as it is.
+        if access != Access::Read {
+            self.enter_resolved(&r)?;
+        }
         let e = map.entry(va).ok_or(FaultError::NotMapped)?;
         if !any && e.inherit() != vm::map::Inherit::Share {
             return Ok(None);
@@ -2166,6 +2182,117 @@ pub(crate) fn page_sizes() -> [u64; abi::exec::MAXPAGESIZES] {
         sizes[1] = LARGE;
     }
     sizes
+}
+
+/// Test kernels, on the way to a panic: which live address spaces map the
+/// frame at `pa` (the user mapping of a frame that is being freed), with
+/// where, how, and what their map says is there. Takes no lock it must
+/// wait for: the thread that is freeing may hold some of these.
+#[cfg(feature = "ktest")]
+pub(crate) fn report_mappers(pa: u64) {
+    let me = AddressSpace::with_current(core::ptr::from_ref).unwrap_or(core::ptr::null());
+    let spaces: alloc::vec::Vec<_> = SPACES
+        .lock()
+        .iter()
+        .filter_map(alloc::sync::Weak::upgrade)
+        .collect();
+    kprintln!(
+        "frame {pa:#x}: {} live address spaces, this thread's is {me:p}",
+        spaces.len()
+    );
+    for space in &spaces {
+        let at = Arc::as_ptr(space);
+        let Some(tables) = space.tables.try_lock() else {
+            kprintln!("  space {at:p}: tables busy");
+            continue;
+        };
+        let mut hits = alloc::vec::Vec::new();
+        tables.for_each_leaf(&mut Frames, &mut |va, size, attrs| {
+            if va >= USER_END {
+                return;
+            }
+            let bytes = match size {
+                pt::PageSize::Size4K => 4096,
+                pt::PageSize::Size2M => 2 << 20,
+                pt::PageSize::Size1G => 1 << 30,
+            };
+            hits.push((va, bytes, attrs.write));
+        });
+        let mut found = alloc::vec::Vec::new();
+        for (va, bytes, write) in hits {
+            if let Some(t) = tables.translate(&mut Frames, VirtAddr::new(va))
+                && t.pa.get() <= pa
+                && pa < t.pa.get() + bytes
+            {
+                found.push((va, bytes, write));
+            }
+        }
+        drop(tables);
+        for (va, bytes, write) in found {
+            kprintln!(
+                "  space {at:p} (strong {}): leaf at {va:#x}, {bytes} bytes, write {write}",
+                Arc::strong_count(space)
+            );
+            // This thread's own space has its map locked by this very
+            // thread (it is freeing under the fault or the fork): its
+            // entry is not read here, another's only if it can be had at
+            // once.
+            let guard = if core::ptr::eq(at, me) {
+                None
+            } else {
+                space.map.try_lock()
+            };
+            let Some(map) = guard.as_deref() else {
+                kprintln!("    map not read (this thread's own, or busy)");
+                continue;
+            };
+            let Some(e) = map.entry(VirtAddr::new(va)) else {
+                kprintln!("    no entry at the leaf");
+                continue;
+            };
+            // The page of the leaf that is the frame, then the chain of
+            // objects under the entry: who holds what at that index.
+            let leaf_pa = {
+                let tables = space.tables.lock();
+                tables
+                    .translate(&mut Frames, VirtAddr::new(va))
+                    .map_or(0, |t| t.pa.get() & !(bytes - 1))
+            };
+            let k = (pa - leaf_pa) / PAGE_SIZE;
+            let at_va = VirtAddr::new(va + k * PAGE_SIZE);
+            kprintln!(
+                "    entry {:#x}..{:#x} prot {:?} needs_copy {} offset {}; frame is page {k} of the leaf",
+                e.start().get(),
+                e.end().get(),
+                e.prot(),
+                e.needs_copy(),
+                e.offset()
+            );
+            let mut index = e.index_of(at_va);
+            let mut object = e.object().cloned();
+            let mut depth = 0;
+            while let Some(o) = object {
+                kprintln!(
+                    "    level {depth}: object {:p} strong {} index {index}: own page {:?}",
+                    Arc::as_ptr(&o),
+                    Arc::strong_count(&o),
+                    o.resident_page(index)
+                );
+                let next = o.backing();
+                object = next.map(|(b, off)| {
+                    index += off;
+                    b
+                });
+                depth += 1;
+                if depth > 8 {
+                    break;
+                }
+            }
+        }
+    }
+    // Held on purpose: the last reference of a space dropped here would
+    // run its teardown in the middle of a report.
+    core::mem::forget(spaces);
 }
 
 /// The page-fault hook: resolves faults on user addresses from user mode,

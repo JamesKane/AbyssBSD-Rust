@@ -511,6 +511,9 @@ pub(crate) mod mapped {
         #[cfg(feature = "ktest")]
         if let Some(c) = counts::of(pa.get() / 4096) {
             let n = c.load(core::sync::atomic::Ordering::Relaxed);
+            if n != 0 {
+                super::space::report_mappers(pa.get());
+            }
             assert!(
                 n == 0,
                 "frame {:#x} is freed while {n} user page-table entries map it",

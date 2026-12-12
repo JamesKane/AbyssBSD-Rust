@@ -6496,6 +6496,48 @@ mod user_memory {
         }
     }
 
+    ktest! {
+        /// A key lookup for a umtx word resolves it for writing, which gives
+        /// a copy-on-write page its own copy: the space's mapping goes to
+        /// the copy, not still to the page it came from, which is freed
+        /// when the shadow is next folded into (a fork after the other
+        /// side has gone) and must by then be mapped nowhere.
+        fn key_lookup_maps_the_copy_it_made() {
+            let s = cx();
+            let before = settled_free_pages(&s);
+            let parent = AddressSpace::new().unwrap();
+            enter(&parent);
+            let a = parent.map_anonymous(&s, None, HINT, 4 * PAGE, Prot::RW).unwrap().get();
+            for i in 0..4 {
+                UserPtr::<u64>::new(a + i * PAGE).write(&(100 + i)).unwrap();
+            }
+            let child = parent.fork(&s).unwrap();
+            // Read, the page is the one the child shares.
+            assert_eq!(read_u64(a + PAGE), Ok(101));
+            let shared = parent.translate(VirtAddr::new(a + PAGE));
+            assert!(shared.is_some());
+            parent.object_at(&s, VirtAddr::new(a + PAGE), true).unwrap();
+            assert_ne!(
+                parent.translate(VirtAddr::new(a + PAGE)),
+                shared,
+                "the mapping still shows the page the copy was made from"
+            );
+            assert_eq!(read_u64(a + PAGE), Ok(101));
+            // The child goes; the next fork folds the shadow into its
+            // backing object, freeing the page the copy replaced.
+            leave();
+            drop(child);
+            enter(&parent);
+            let again = parent.fork(&s).unwrap();
+            drop(again);
+            assert_eq!(read_u64(a + PAGE), Ok(101));
+            leave();
+            drop(parent);
+            let after = settled_free_pages(&s);
+            assert_eq!(after, before, "pages leaked: {before:?} then {after:?}");
+        }
+    }
+
     /// [`free_pages`] once it has stopped changing, exited threads
     /// reaped (earlier tests', and the workers that unload spaces).
     fn settled_free_pages(s: &sched::Sleepable) -> Pages {
